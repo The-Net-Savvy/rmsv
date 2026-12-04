@@ -29,13 +29,18 @@ plain text input). Never block a page because a key is missing.
 ### Database
 - Every schema change is a NEW file `supabase/migrations/YYYYMMDDHHMMSS_description.sql`
   (UTC timestamp). Never edit a migration once it has been committed.
-  (`supabase/schema.sql` and `migrations/001_*` are the legacy baseline; Stage 2
-  replaces them with a timestamped baseline migration.)
+  Baseline: `20261204062252_core_schema.sql`. `supabase/legacy/` holds the old
+  single-property schema for reference only; nothing runs it.
 - Every new table ships, in the same migration, with: RLS enabled, at least one
   policy, and explicit `GRANT`s for `anon`, `authenticated` and `service_role`.
 - Business rules that must hold under concurrency (no overlapping bookings, holds,
   availability, totals) live in Postgres: constraints, RPCs, triggers. The client
   never computes availability from a stored counter.
+- RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
+  `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
+  in new policies instead of re-deriving staff scope.
+- Run `npm run db:test` after any migration change, add checks for new policies, and
+  regenerate `supabase/POLICIES.md` with `npm run db:test -- --policies`.
 - `supabase/seed.sql` is pure SQL and must be a no-op when data already exists.
   Default auth users (admin, guest) are created by the `/seed` Edge Function endpoint
   through the Auth Admin API, idempotently.

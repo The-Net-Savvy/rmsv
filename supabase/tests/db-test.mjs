@@ -1,0 +1,249 @@
+// Runs every migration + seed.sql in an in-memory Postgres (PGlite) with a minimal
+// stand-in for Supabase's auth schema and roles, then checks the RLS rules.
+// Usage: npm run db:test            (add --policies to also write supabase/POLICIES.md)
+//
+// This is a fast check that needs no Docker. It is NOT a replacement for
+// `supabase db reset` against the real Supabase image before release.
+
+import { PGlite } from '@electric-sql/pglite'
+import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
+const db = await PGlite.create({ extensions: { btree_gist } })
+
+// --- Supabase stand-in ------------------------------------------------------
+await db.exec(`
+  create role anon nologin;
+  create role authenticated nologin;
+  create role service_role nologin bypassrls;
+  create schema auth;
+  create schema extensions;
+  create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}');
+  create function auth.uid() returns uuid language sql stable as
+    $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+  grant usage on schema auth, extensions, public to anon, authenticated, service_role;
+  grant execute on function auth.uid() to anon, authenticated, service_role;
+  -- Supabase hands new public tables to these roles by default; the migration must revoke that.
+  alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+`)
+
+// --- Migrations + seed --------------------------------------------------------
+const migrations = readdirSync(join(root, 'migrations')).filter((f) => f.endsWith('.sql')).sort()
+for (const f of migrations) {
+  await db.exec(readFileSync(join(root, 'migrations', f), 'utf8'))
+  console.log(`✓ migration ${f}`)
+}
+const seed = readFileSync(join(root, 'seed.sql'), 'utf8')
+await db.exec(seed)
+const counts = async () => (await db.query(`select (select count(*) from hotels)::int h, (select count(*) from room_types)::int t,
+  (select count(*) from rooms)::int r, (select count(*) from bookings)::int b, (select count(*) from services)::int s`)).rows[0]
+const first = await counts()
+await db.exec(seed) // must be a no-op the second time
+const second = await counts()
+console.log(`✓ seed: ${first.h} hotels, ${first.t} room types, ${first.r} rooms, ${first.s} services, ${first.b} bookings`)
+
+// --- Test helpers ---------------------------------------------------------------
+let passed = 0
+const failures = []
+function check(name, ok, detail = '') {
+  if (ok) passed++
+  else failures.push(`${name}${detail ? ` — ${detail}` : ''}`)
+  console.log(`${ok ? '✓' : '✗'} ${name}${!ok && detail ? ` — ${detail}` : ''}`)
+}
+
+/** Run fn inside a transaction as a given role/user, always rolled back. */
+async function as(role, uid, fn) {
+  return db.transaction(async (tx) => {
+    await tx.exec(`set local role ${role}`)
+    await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? ''])
+    try { return await fn(tx) } finally { await tx.rollback() }
+  })
+}
+/** Like `as`, but returns the error (code + message) instead of throwing. */
+async function attempt(role, uid, sql, params = []) {
+  try {
+    const res = await as(role, uid, (tx) => tx.query(sql, params))
+    return { ok: true, rows: res.rows, affected: res.affectedRows ?? 0 }
+  } catch (e) {
+    return { ok: false, code: e.code, message: e.message }
+  }
+}
+const one = async (sql, params) => (await db.query(sql, params)).rows[0]
+
+check('seed is a no-op when hotels exist', JSON.stringify(first) === JSON.stringify(second), JSON.stringify(second))
+check('seed has 9 hotels', first.h === 9)
+
+// --- Users (created the way the /seed endpoint will: auth.users + profile rows) ----
+const U = {
+  main: '00000000-0000-4000-8000-000000000001',
+  ekoAdmin: '00000000-0000-4000-8000-000000000002',
+  alice: '00000000-0000-4000-8000-000000000003',
+  bob: '00000000-0000-4000-8000-000000000004',
+}
+await db.exec(`
+  insert into auth.users (id, email) values
+    ('${U.main}', 'admin@example.com'), ('${U.ekoAdmin}', 'eko.admin@example.com'),
+    ('${U.alice}', 'alice@example.com'), ('${U.bob}', 'bob@example.com');
+  insert into admins (id, email, full_name, role) values
+    ('${U.main}', 'admin@example.com', 'Main Admin', 'main_admin'),
+    ('${U.ekoAdmin}', 'eko.admin@example.com', 'Eko Admin', 'hotel_admin');
+  insert into admin_hotels (admin_id, hotel_id) select '${U.ekoAdmin}', id from hotels where slug = 'eko-bay-suites';
+  insert into users (id, email, full_name) values
+    ('${U.alice}', 'alice@example.com', 'Alice Guest'), ('${U.bob}', 'bob@example.com', 'Bob Guest');
+`)
+const eko = await one(`select id from hotels where slug = 'eko-bay-suites'`)
+const valletta = await one(`select id from hotels where slug = 'harbour-house-valletta'`)
+const marrakech = await one(`select id from hotels where slug = 'medina-riad-marrakech'`)
+const ekoRoom = await one(`select id, hotel_id from rooms where hotel_id = $1 and room_number = '202'`, [eko.id])
+const ekoBooking = await one(`select id from bookings where hotel_id = $1 limit 1`, [eko.id])
+const vallettaBooking = await one(`select id from bookings where hotel_id = $1 limit 1`, [valletta.id])
+
+// --- anon ---------------------------------------------------------------------------
+let r = await attempt('anon', null, `select slug from hotels`)
+check('anon sees the 8 active hotels only', r.ok && r.rows.length === 8 && !r.rows.some((x) => x.slug === 'medina-riad-marrakech'), JSON.stringify(r))
+r = await attempt('anon', null, `select id from room_types where hotel_id = $1`, [marrakech.id])
+check('anon cannot see room types of an inactive hotel', r.ok && r.rows.length === 0)
+r = await attempt('anon', null, `select name, rating, review_count, min_price, max_price from hotels_full order by name`)
+check('anon can read hotels_full with price ranges', r.ok && r.rows.length === 8 && r.rows.every((x) => Number(x.min_price) > 0), r.message)
+r = await attempt('anon', null, `select * from bookings`)
+check('anon cannot read bookings (no grant)', !r.ok && r.code === '42501', r.code)
+r = await attempt('anon', null, `select * from room_blocks`)
+check('anon cannot read room blocks', !r.ok && r.code === '42501', r.code)
+r = await attempt('anon', null, `insert into hotels (slug, name, city, country) values ('x', 'X', 'Y', 'Z')`)
+check('anon cannot create hotels', !r.ok && r.code === '42501', r.code)
+r = await attempt('anon', null, `select * from users`)
+check('anon cannot read users', !r.ok && r.code === '42501', r.code)
+
+// --- guests ---------------------------------------------------------------------------
+const newBooking = (uid, extra = '') => `insert into bookings (hotel_id, room_id, user_id, guest_name, guest_email, check_in, check_out, status_id)
+  values ('${ekoRoom.hotel_id}', '${ekoRoom.id}', '${uid}', 'Alice Guest', 'alice@example.com', current_date + 30, current_date + 33, ${extra || 1}) returning reference`
+r = await attempt('authenticated', U.alice, newBooking(U.alice))
+check('guest can create own pending booking', r.ok && /^RV-[0-9A-F]{8}$/.test(r.rows[0]?.reference), r.message)
+r = await attempt('authenticated', U.alice, newBooking(U.alice, '2'))
+check('guest cannot create a confirmed booking directly', !r.ok && r.code === '42501', r.code)
+r = await attempt('authenticated', U.alice, newBooking(U.bob))
+check('guest cannot book on behalf of another user', !r.ok && r.code === '42501', r.code)
+r = await attempt('authenticated', U.alice, `select count(*)::int n from bookings`)
+check('guest sees no bookings that are not theirs', r.ok && r.rows[0].n === 0)
+r = await attempt('authenticated', U.alice, `update bookings set status_id = 2 where id = '${ekoBooking.id}'`)
+check('guest cannot update bookings', r.ok && r.affected === 0)
+r = await attempt('authenticated', U.alice, `update users set phone = '+1 555 0100' where id = '${U.alice}'`)
+check('guest can update own phone', r.ok && r.affected === 1)
+r = await attempt('authenticated', U.alice, `update users set tier = 'superstar' where id = '${U.alice}'`)
+check('guest cannot upgrade own tier', !r.ok && r.code === '42501', r.code)
+r = await attempt('authenticated', U.alice, `update users set full_name = 'Hacked' where id = '${U.bob}'`)
+check("guest cannot edit another guest's profile", r.ok && r.affected === 0)
+r = await attempt('authenticated', U.alice, `select id from room_blocks`)
+check('guest sees no room blocks', r.ok && r.rows.length === 0)
+
+// Overlapping active bookings on one room are rejected by the exclusion constraint.
+r = await attempt('service_role', null, `
+  insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, status_id)
+  select hotel_id, room_id, 'Overlap Test', 'o@example.com', check_in, check_out, 2 from bookings where id = '${vallettaBooking.id}'`)
+check('overlapping active booking on the same room is rejected (23P01)', !r.ok && r.code === '23P01', r.code)
+r = await attempt('service_role', null, `
+  insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, status_id)
+  select hotel_id, room_id, 'Cancelled Overlap', 'o@example.com', check_in, check_out, 4 from bookings where id = '${vallettaBooking.id}'`)
+check('a cancelled booking may overlap (does not block inventory)', r.ok, r.message)
+
+// Reviews: only for own completed stays, once per booking.
+const aliceBooking = (await db.query(`insert into bookings (hotel_id, room_id, user_id, guest_name, guest_email, check_in, check_out, status_id)
+  values ($1, $2, $3, 'Alice Guest', 'alice@example.com', current_date - 20, current_date - 18, 2) returning id`, [ekoRoom.hotel_id, ekoRoom.id, U.alice])).rows[0]
+const review = `insert into reviews (booking_id, hotel_id, user_id, rating, title) values ('${aliceBooking.id}', '${eko.id}', '${U.alice}', 5, 'Lovely')`
+r = await attempt('authenticated', U.alice, review)
+check('guest cannot review a stay that is not completed', !r.ok && r.code === '42501', r.code)
+await db.query(`update bookings set status_id = 3 where id = $1`, [aliceBooking.id])
+r = await attempt('authenticated', U.bob, review.replace(`'${U.alice}', 5`, `'${U.bob}', 5`))
+check("another guest cannot review Alice's stay", !r.ok && r.code === '42501', r.code)
+await db.exec(review) // as owner, to test uniqueness and the view below
+r = await attempt('authenticated', U.alice, review)
+check('only one review per booking', !r.ok && r.code === '23505', r.code)
+r = await attempt('anon', null, `select rating, review_count from hotels_full where slug = 'eko-bay-suites'`)
+check('hotels_full shows the rating summary', r.ok && Number(r.rows[0].rating) === 5 && r.rows[0].review_count === 1, JSON.stringify(r.rows))
+
+// Wishlists are private.
+await db.query(`insert into wishlists (user_id, hotel_id) values ($1, $2)`, [U.bob, valletta.id])
+r = await attempt('authenticated', U.alice, `select * from wishlists`)
+check("guest cannot see another guest's wishlist", r.ok && r.rows.length === 0)
+r = await attempt('authenticated', U.alice, `insert into wishlists (user_id, hotel_id) values ('${U.alice}', '${valletta.id}')`)
+check('guest can add to own wishlist', r.ok)
+
+// --- hotel admin (Eko only) ---------------------------------------------------------
+r = await attempt('authenticated', U.ekoAdmin, `select distinct hotel_id from bookings`)
+check('hotel admin sees only their hotel’s bookings', r.ok && r.rows.length === 1 && r.rows[0].hotel_id === eko.id, JSON.stringify(r.rows))
+r = await attempt('authenticated', U.ekoAdmin, `update bookings set checked_in_at = now() where id = '${ekoBooking.id}'`)
+check('hotel admin can update their hotel’s booking', r.ok && r.affected === 1, r.message)
+r = await attempt('authenticated', U.ekoAdmin, `update bookings set status_id = 4 where id = '${vallettaBooking.id}'`)
+check('hotel admin cannot update another hotel’s booking', r.ok && r.affected === 0)
+r = await attempt('authenticated', U.ekoAdmin, `update room_types set base_price = 1 where hotel_id = '${valletta.id}'`)
+check('hotel admin cannot change another hotel’s prices', r.ok && r.affected === 0)
+r = await attempt('authenticated', U.ekoAdmin, `update rooms set status = 'maintenance' where hotel_id = '${eko.id}' and room_number = '201'`)
+check('hotel admin can put their own room into maintenance', r.ok && r.affected === 1, r.message)
+r = await attempt('authenticated', U.ekoAdmin, `insert into rooms (hotel_id, room_type_id, room_number) select '${valletta.id}', id, '999' from room_types where hotel_id = '${valletta.id}' limit 1`)
+check('hotel admin cannot add rooms to another hotel', !r.ok && r.code === '42501', r.code)
+r = await attempt('authenticated', U.ekoAdmin, `insert into hotels (slug, name, city, country) values ('new-hotel', 'New Hotel', 'Abuja', 'Nigeria')`)
+check('hotel admin cannot create hotels', !r.ok && r.code === '42501', r.code)
+r = await attempt('authenticated', U.ekoAdmin, `update admins set role = 'main_admin' where id = '${U.ekoAdmin}'`)
+check('hotel admin cannot promote themselves', r.ok && r.affected === 0)
+r = await attempt('authenticated', U.ekoAdmin, `insert into admin_hotels (admin_id, hotel_id) values ('${U.ekoAdmin}', '${valletta.id}')`)
+check('hotel admin cannot widen their own hotel scope', !r.ok && r.code === '42501', r.code)
+r = await attempt('authenticated', U.ekoAdmin, `select id from hotels where id = '${marrakech.id}'`)
+check('hotel admin cannot see an inactive hotel they do not manage', r.ok && r.rows.length === 0)
+r = await attempt('authenticated', U.ekoAdmin, `select id from users`)
+check('hotel admin sees only guests who booked their hotel', r.ok && r.rows.length === 1 && r.rows[0].id === U.alice, JSON.stringify(r.rows))
+r = await attempt('authenticated', U.ekoAdmin, `update users set tier = 'superstar' where id = '${U.alice}'`)
+check('hotel admin cannot edit guest profiles yet (main admin only)', r.ok && r.affected === 0)
+
+// --- main admin ---------------------------------------------------------------------
+r = await attempt('authenticated', U.main, `select count(*)::int n from hotels`)
+check('main admin sees all 9 hotels, including inactive', r.ok && r.rows[0].n === 9)
+r = await attempt('authenticated', U.main, `select count(distinct hotel_id)::int n from bookings`)
+check('main admin sees bookings across hotels', r.ok && r.rows[0].n > 1)
+r = await attempt('authenticated', U.main, `insert into hotels (slug, name, city, country) values ('abuja-central', 'Abuja Central', 'Abuja', 'Nigeria')`)
+check('main admin can create hotels', r.ok, r.message)
+r = await attempt('authenticated', U.main, `update users set tier = 'superstar' where id = '${U.alice}'`)
+check('main admin can change a guest tier', r.ok && r.affected === 1, r.message)
+r = await attempt('authenticated', U.main, `insert into hotels (slug, name, city, country) values ('dup', 'harbour house VALLETTA', 'X', 'Y')`)
+check('hotel names are unique (case-insensitive)', !r.ok && r.code === '23505', r.code)
+
+// --- every public table has RLS and at least one policy ---------------------------------
+const tables = (await db.query(`
+  select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
+  from pg_class c join pg_namespace n on n.oid = c.relnamespace
+  where n.nspname = 'public' and c.relkind = 'r' order by 1`)).rows
+const bad = tables.filter((t) => !t.relrowsecurity || t.policies === 0)
+check(`all ${tables.length} public tables have RLS enabled and a policy`, bad.length === 0, bad.map((t) => t.relname).join(', '))
+const view = await one(`select reloptions from pg_class where relname = 'hotels_full'`)
+check('hotels_full is security_invoker', (view.reloptions ?? []).includes('security_invoker=true'), JSON.stringify(view))
+
+// --- optional: write the policy table --------------------------------------------------
+if (process.argv.includes('--policies')) {
+  const rows = (await db.query(`
+    select tablename, policyname, cmd, array_to_string(roles, ', ') as roles
+    from pg_policies where schemaname = 'public' order by tablename, cmd, policyname`)).rows
+  const grants = (await db.query(`
+    select table_name, grantee, string_agg(privilege_type, ', ' order by privilege_type) as privs
+    from information_schema.role_table_grants
+    where table_schema = 'public' and grantee in ('anon', 'authenticated')
+    group by table_name, grantee order by table_name, grantee`)).rows
+  const byTable = Object.groupBy(rows, (r) => r.tablename)
+  let md = '# RLS policies and grants\n\nGenerated by `npm run db:test -- --policies` from the migrations. Do not edit by hand.\n'
+  for (const [t, ps] of Object.entries(byTable)) {
+    md += `\n## ${t}\n\n| Policy | Command | Roles |\n| --- | --- | --- |\n`
+    for (const p of ps) md += `| ${p.policyname} | ${p.cmd} | ${p.roles} |\n`
+    const g = grants.filter((x) => x.table_name === t)
+    md += `\nGrants: ${g.length ? g.map((x) => `**${x.grantee}**: ${x.privs}`).join(' · ') : 'none for anon/authenticated'}\n`
+  }
+  const vg = grants.filter((x) => x.table_name === 'hotels_full')
+  md += `\n## hotels_full (view, security_invoker)\n\nGrants: ${vg.map((x) => `**${x.grantee}**: ${x.privs}`).join(' · ')}\n`
+  writeFileSync(join(root, 'POLICIES.md'), md)
+  console.log('✓ wrote supabase/POLICIES.md')
+}
+
+console.log(`\n${passed} passed, ${failures.length} failed`)
+if (failures.length) {
+  console.log(failures.map((f) => `  ✗ ${f}`).join('\n'))
+  process.exit(1)
+}

@@ -13,13 +13,23 @@ npm run dev        # http://localhost:5173
 
 With no `.env`, the app runs in **local demo mode**: any email/password signs in, and data (seeded rooms, guests, bookings) is kept in `localStorage`. Use "Reset demo data" in the sidebar to start over.
 
-## Connect Supabase
+## Database (Supabase)
 
-1. Create a Supabase project.
-2. Open **SQL Editor**, paste `supabase/schema.sql`, run it. (Already ran an older copy? Run `supabase/migrations/001_room_beds_and_times.sql` instead to add the newer room columns.) It creates the tables, RLS policies (any signed-in user = staff), a no-double-booking exclusion constraint, and seed data.
-3. In **Authentication → Providers → Email**, turn off "Confirm email" so the one-click demo account can be created on first use (or create `demo@roomsville.app` yourself).
-4. `cp .env.example .env` and fill in `VITE_SUPABASE_URL` and `VITE_SUPABASE_ANON_KEY`.
-5. Restart `npm run dev`. The sidebar shows "Supabase connected".
+The schema lives in timestamped migrations under `supabase/migrations/`, with demo data in
+`supabase/seed.sql` (9 hotels, room types, rooms, amenities, services and guest bookings;
+skipped if hotels already exist). RLS policies and grants per table are listed in
+[`supabase/POLICIES.md`](supabase/POLICIES.md).
+
+```bash
+npm run db:test                 # migrations + seed + RLS checks in in-memory Postgres (no Docker)
+npm run db:test -- --policies   # same, and regenerate supabase/POLICIES.md
+supabase start && supabase db reset   # full local Supabase (needs Docker Desktop running)
+```
+
+> **In transition (Stages 2–4):** the database now uses the multi-hotel model, but the
+> dashboard's Supabase mode still talks to the old single-property tables. Until Stage 4
+> rewires the API layer, run the app in **local demo mode** (no `.env`). The old schema is
+> kept for reference in `supabase/legacy/`.
 
 ## Routes
 
@@ -32,6 +42,7 @@ With no `.env`, the app runs in **local demo mode**: any email/password signs in
 | `/dashboard/rooms/$roomId` | Room details, gallery, facilities, schedule calendar (booked nights blocked), booking form, maintenance toggle |
 | `/dashboard/bookings` | All bookings by status, inline status changes |
 | `/dashboard/guests` | Guest directory with stays and lifetime spend, add guest |
+| `/dashboard/design` | Design system: theme tokens, brand colour editor, toasts, shared components |
 
 ## Structure
 
@@ -43,5 +54,7 @@ src/
   lib/queries.ts        TanStack Query options and mutations
   components/           UI kit, Calendar, room cards
   routes/               landing, login, dashboard/*
-supabase/schema.sql     schema, RLS, seed
+supabase/migrations/    schema, RLS policies, grants (timestamped)
+supabase/seed.sql       demo data (no-op when hotels exist)
+supabase/tests/         db-test.mjs: migration + RLS checks on PGlite
 ```

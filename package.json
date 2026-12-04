@@ -7,7 +7,8 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "preview": "vite preview",
-    "typecheck": "tsc -b"
+    "typecheck": "tsc -b",
+    "db:test": "node supabase/tests/db-test.mjs"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",
@@ -19,6 +20,7 @@
     "sonner": "^2.0.8"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
