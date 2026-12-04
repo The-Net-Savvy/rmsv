@@ -1,46 +1,73 @@
-// Runs every migration + seed.sql in an in-memory Postgres (PGlite) with a minimal
-// stand-in for Supabase's auth schema and roles, then checks the RLS rules.
-// Usage: npm run db:test            (add --policies to also write supabase/POLICIES.md)
+// Checks the schema, seed and RLS rules.
 //
-// This is a fast check that needs no Docker. It is NOT a replacement for
-// `supabase db reset` against the real Supabase image before release.
+//   npm run db:test                       in-memory Postgres (PGlite) with a minimal stand-in
+//                                         for Supabase's auth schema and roles. No Docker.
+//   npm run db:test -- --url <postgres>   against a real database that `supabase db reset`
+//                                         already migrated and seeded, e.g. the local stack:
+//                                         postgresql://postgres:postgres@127.0.0.1:54322/postgres
+//   add --policies                        to also write supabase/POLICIES.md
+//
+// Everything after setup runs inside one transaction that is rolled back at the end,
+// so a real database is left exactly as it was.
 
-import { PGlite } from '@electric-sql/pglite'
-import { btree_gist } from '@electric-sql/pglite/contrib/btree_gist'
 import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const root = new URL('..', import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')
-const db = await PGlite.create({ extensions: { btree_gist } })
-
-// --- Supabase stand-in ------------------------------------------------------
-await db.exec(`
-  create role anon nologin;
-  create role authenticated nologin;
-  create role service_role nologin bypassrls;
-  create schema auth;
-  create schema extensions;
-  create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}');
-  create function auth.uid() returns uuid language sql stable as
-    $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
-  grant usage on schema auth, extensions, public to anon, authenticated, service_role;
-  grant execute on function auth.uid() to anon, authenticated, service_role;
-  -- Supabase hands new public tables to these roles by default; the migration must revoke that.
-  alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
-`)
-
-// --- Migrations + seed --------------------------------------------------------
-const migrations = readdirSync(join(root, 'migrations')).filter((f) => f.endsWith('.sql')).sort()
-for (const f of migrations) {
-  await db.exec(readFileSync(join(root, 'migrations', f), 'utf8'))
-  console.log(`✓ migration ${f}`)
-}
+const urlArg = process.argv.indexOf('--url')
+const url = urlArg > -1 ? process.argv[urlArg + 1] : undefined
 const seed = readFileSync(join(root, 'seed.sql'), 'utf8')
-await db.exec(seed)
+
+/** Same tiny interface over PGlite and node-postgres: exec(sql), query(sql, params) → { rows, affected }. */
+async function connect() {
+  if (url) {
+    const { default: pg } = await import('pg')
+    const client = new pg.Client({ connectionString: url })
+    await client.connect()
+    console.log(`• real database: ${new URL(url).host}`)
+    return {
+      exec: (sql) => client.query(sql),
+      query: async (sql, params) => { const r = await client.query(sql, params); return { rows: r.rows, affected: r.rowCount ?? 0 } },
+      close: () => client.end(),
+    }
+  }
+  const { PGlite } = await import('@electric-sql/pglite')
+  const { btree_gist } = await import('@electric-sql/pglite/contrib/btree_gist')
+  const lite = await PGlite.create({ extensions: { btree_gist } })
+  console.log('• in-memory PGlite with a Supabase stand-in')
+  await lite.exec(`
+    create role anon nologin;
+    create role authenticated nologin;
+    create role service_role nologin bypassrls;
+    create schema auth;
+    create schema extensions;
+    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}');
+    create function auth.uid() returns uuid language sql stable as
+      $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
+    grant usage on schema auth, extensions, public to anon, authenticated, service_role;
+    grant execute on function auth.uid() to anon, authenticated, service_role;
+    -- Supabase hands new public tables to these roles by default; the migration must revoke that.
+    alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+  `)
+  for (const f of readdirSync(join(root, 'migrations')).filter((f) => f.endsWith('.sql')).sort()) {
+    await lite.exec(readFileSync(join(root, 'migrations', f), 'utf8'))
+    console.log(`✓ migration ${f}`)
+  }
+  await lite.exec(seed)
+  return {
+    exec: (sql) => lite.exec(sql),
+    query: async (sql, params) => { const r = await lite.query(sql, params); return { rows: r.rows, affected: r.affectedRows ?? 0 } },
+    close: () => lite.close(),
+  }
+}
+
+const db = await connect()
+await db.exec('begin')
+
 const counts = async () => (await db.query(`select (select count(*) from hotels)::int h, (select count(*) from room_types)::int t,
   (select count(*) from rooms)::int r, (select count(*) from bookings)::int b, (select count(*) from services)::int s`)).rows[0]
 const first = await counts()
-await db.exec(seed) // must be a no-op the second time
+await db.exec(seed) // must be a no-op: hotels already exist
 const second = await counts()
 console.log(`✓ seed: ${first.h} hotels, ${first.t} room types, ${first.r} rooms, ${first.s} services, ${first.b} bookings`)
 
@@ -53,19 +80,22 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? '✓' : '✗'} ${name}${!ok && detail ? ` — ${detail}` : ''}`)
 }
 
-/** Run fn inside a transaction as a given role/user, always rolled back. */
+/** Run fn as a given role/user inside a savepoint that is always rolled back. */
 async function as(role, uid, fn) {
-  return db.transaction(async (tx) => {
-    await tx.exec(`set local role ${role}`)
-    await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? ''])
-    try { return await fn(tx) } finally { await tx.rollback() }
-  })
+  await db.exec('savepoint as_user')
+  try {
+    await db.exec(`set local role ${role}`)
+    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? ''])
+    return await fn(db)
+  } finally {
+    await db.exec('rollback to savepoint as_user')
+  }
 }
 /** Like `as`, but returns the error (code + message) instead of throwing. */
 async function attempt(role, uid, sql, params = []) {
   try {
     const res = await as(role, uid, (tx) => tx.query(sql, params))
-    return { ok: true, rows: res.rows, affected: res.affectedRows ?? 0 }
+    return { ok: true, rows: res.rows, affected: res.affected }
   } catch (e) {
     return { ok: false, code: e.code, message: e.message }
   }
@@ -241,6 +271,9 @@ if (process.argv.includes('--policies')) {
   writeFileSync(join(root, 'POLICIES.md'), md)
   console.log('✓ wrote supabase/POLICIES.md')
 }
+
+await db.exec('rollback') // leave the database exactly as it was
+await db.close()
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {

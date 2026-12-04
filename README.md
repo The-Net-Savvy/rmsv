@@ -23,8 +23,20 @@ skipped if hotels already exist). RLS policies and grants per table are listed i
 ```bash
 npm run db:test                 # migrations + seed + RLS checks in in-memory Postgres (no Docker)
 npm run db:test -- --policies   # same, and regenerate supabase/POLICIES.md
-supabase start && supabase db reset   # full local Supabase (needs Docker Desktop running)
+
+# Full local Supabase (Docker Desktop must be running; first start downloads the images)
+supabase start
+supabase db reset               # recreate the DB, apply migrations, load seed.sql
+npm run db:test -- --url postgresql://postgres:postgres@127.0.0.1:54322/postgres
+supabase db lint --level warning
+supabase stop
 ```
+
+The RLS checks run inside a transaction that is rolled back, so they leave the database
+unchanged. Analytics is disabled in `supabase/config.toml` because its log shipper needs
+the Docker daemon exposed on TCP on Windows and otherwise breaks `start` / `db reset`.
+The local stack binds to all interfaces, so Studio (port 54323) is reachable from your
+network while it runs; stop it with `supabase stop` on untrusted networks.
 
 > **In transition (Stages 2–4):** the database now uses the multi-hotel model, but the
 > dashboard's Supabase mode still talks to the old single-property tables. Until Stage 4

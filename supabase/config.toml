@@ -386,7 +386,9 @@ deno_version = 2
 # secret_key = "env(SECRET_VALUE)"
 
 [analytics]
-enabled = true
+# Off: on Windows the log shipper needs the Docker daemon on tcp://localhost:2375, and its
+# restart loop makes `supabase start` / `db reset` fail. Not needed for local development.
+enabled = false
 port = 54327
 # Configure one of the supported backends: `postgres`, `bigquery`.
 backend = "postgres"
