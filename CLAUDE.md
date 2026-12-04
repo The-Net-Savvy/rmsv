@@ -73,6 +73,15 @@ plain text input). Never block a page because a key is missing.
 - Experiments run against a separate test Supabase project. Never push migrations,
   functions or secrets to production without the owner's explicit approval.
 
+### Edge Function (`supabase/functions/server/index.ts`)
+- One Hono app under `/server`. Add endpoints there; reuse `verifyUserToken`,
+  `getUserRole`, `requireUser`, the param validators and `must()`/`fromDb()`.
+- Query with `clientFor(token)` so RLS applies. Use the service-role `admin` client only
+  when the caller genuinely can't act as themselves, and say why in a comment.
+- Every endpoint validates its input and returns camelCase via `keysToCamel`.
+- After changes: `npm run functions:check`, `npm run functions:test`, and with the local
+  stack running `npm run api:test`. Add checks for new endpoints to both test files.
+
 ### Errors
 - Error messages name the real cause (room taken, hotel inactive, session expired,
   duplicate attempt, network). Never collapse every failure into one generic message.

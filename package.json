@@ -8,7 +8,10 @@
     "build": "tsc -b && vite build",
     "preview": "vite preview",
     "typecheck": "tsc -b",
-    "db:test": "node supabase/tests/db-test.mjs"
+    "db:test": "node supabase/tests/db-test.mjs",
+    "api:test": "node supabase/tests/api-test.mjs",
+    "functions:check": "cd supabase/functions/server && npx --yes deno@2 check --config deno.json index.ts index.test.ts && npx --yes deno@2 lint --config deno.json",
+    "functions:test": "cd supabase/functions/server && npx --yes deno@2 test --config deno.json --allow-env --allow-net=127.0.0.1 index.test.ts"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.120.0",

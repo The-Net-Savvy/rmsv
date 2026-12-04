@@ -1,0 +1,73 @@
+// Unit tests for the parts of the server that need no database: case conversion, CORS,
+// routing and the error shape. Run with `npm run functions:test`.
+// (Locally, Supabase's gateway answers CORS preflights itself, so CORS is only testable here.)
+
+Deno.env.set('SERVER_NO_LISTEN', '1')
+Deno.env.set('SUPABASE_URL', 'http://127.0.0.1:9')
+Deno.env.set('SUPABASE_ANON_KEY', 'test-anon-key')
+Deno.env.set('SUPABASE_SERVICE_ROLE_KEY', 'test-service-key')
+Deno.env.set('ALLOWED_ORIGINS', 'http://localhost:5173,https://app.roomsville.test')
+Deno.env.delete('SEED_ENABLED')
+
+const { app, keysToCamel, keysToSnake } = await import('./index.ts')
+
+function assertEquals(actual: unknown, expected: unknown, msg = '') {
+  const a = JSON.stringify(actual), e = JSON.stringify(expected)
+  if (a !== e) throw new Error(`${msg}\n  expected ${e}\n  actual   ${a}`)
+}
+const req = (path: string, init?: RequestInit) => app.fetch(new Request(`http://local/server${path}`, init))
+
+Deno.test('keysToCamel converts nested objects and arrays, leaves values alone', () => {
+  assertEquals(
+    keysToCamel({ hotel_id: 'a_b', room_types: [{ base_price: 1, max_adults: 2 }], cover_image: null, star_rating: 5 }),
+    { hotelId: 'a_b', roomTypes: [{ basePrice: 1, maxAdults: 2 }], coverImage: null, starRating: 5 },
+  )
+})
+
+Deno.test('keysToSnake is the inverse for API input', () => {
+  const input = { fullName: 'A', addressLine: 'x', nested: [{ postalCode: '1' }] }
+  assertEquals(keysToSnake(input), { full_name: 'A', address_line: 'x', nested: [{ postal_code: '1' }] })
+  assertEquals(keysToCamel(keysToSnake(input)), input)
+})
+
+Deno.test('keys of numbered fields convert cleanly', () => {
+  assertEquals(keysToCamel({ chart_1: 1, address_line_2: 'b' }), { chart1: 1, addressLine2: 'b' })
+})
+
+Deno.test('CORS preflight echoes an allowed origin', async () => {
+  const res = await req('/hotels', {
+    method: 'OPTIONS',
+    headers: { Origin: 'https://app.roomsville.test', 'Access-Control-Request-Method': 'GET', 'Access-Control-Request-Headers': 'authorization,apikey' },
+  })
+  assertEquals(res.status, 204)
+  assertEquals(res.headers.get('access-control-allow-origin'), 'https://app.roomsville.test')
+  assertEquals(/authorization/.test(res.headers.get('access-control-allow-headers') ?? ''), true, 'allows Authorization')
+})
+
+Deno.test('CORS refuses an unknown origin', async () => {
+  const res = await req('/hotels', { method: 'OPTIONS', headers: { Origin: 'https://evil.example', 'Access-Control-Request-Method': 'GET' } })
+  assertEquals(res.headers.get('access-control-allow-origin'), null)
+})
+
+Deno.test('unknown routes return { error } with 404', async () => {
+  const res = await req('/does-not-exist')
+  assertEquals(res.status, 404)
+  assertEquals(await res.json(), { error: 'No such endpoint: GET /server/does-not-exist' })
+})
+
+Deno.test('/seed is refused unless SEED_ENABLED=true', async () => {
+  const res = await req('/seed', { method: 'POST' })
+  assertEquals(res.status, 403)
+  assertEquals(Object.keys(await res.json()), ['error'])
+})
+
+Deno.test('validation errors are 400 with a message naming the parameter', async () => {
+  const res = await req('/hotels?sort=cheapest')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"sort" must be one of: name, price_asc, price_desc, rating' })
+})
+
+Deno.test('a malformed hotel id is a 400, not a database error', async () => {
+  const res = await req('/hotels/Bad_Slug!')
+  assertEquals(res.status, 400)
+})

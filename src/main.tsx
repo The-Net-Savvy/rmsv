@@ -5,6 +5,7 @@ import { RouterProvider } from '@tanstack/react-router'
 import { auth } from './lib/auth'
 import './lib/theme-tokens' // apply cached brand colour overrides before first render
 import { AppToaster } from './components/AppToaster'
+import { SeedLoader } from './components/SeedLoader'
 import { queryClient, router } from './router'
 import './styles.css'
 
@@ -23,6 +24,7 @@ createRoot(document.getElementById('root')!).render(
     <QueryClientProvider client={queryClient}>
       <RouterProvider router={router} />
       <AppToaster />
+      <SeedLoader />
     </QueryClientProvider>
   </StrictMode>,
 )
