@@ -1,0 +1,99 @@
+# Roomsville
+
+Hotel booking platform: a public site where guests search hotels, hold rooms, pay and
+review, plus a staff/admin panel. It started as a single-property staff dashboard and
+is being grown stage by stage, following the RoomQuest build plan (see "Build plan").
+
+## Stack
+
+- React 19 + TypeScript (strict) + Vite, Tailwind CSS 4 via `@tailwindcss/vite`.
+- TanStack Router (code-based routes in `src/router.tsx`) and TanStack Query
+  (`queryOptions` + `useSuspenseQuery`; mutations invalidate the keys they change).
+- Own UI kit in `src/components/ui.tsx` (no shadcn). lucide-react icons.
+- Supabase: Postgres, Auth, Storage, Realtime, Edge Functions (Hono on Deno).
+- Outside services: Paystack (payments), Resend (email), Google Places (addresses).
+
+Commands: `npm run dev` (port 5173), `npm run typecheck`, `npm run build`.
+
+## Demo mode is a first-class backend
+
+Every feature must work with **no env vars set**. `src/lib/api.ts` exposes one `Api`
+interface with two implementations: a localStorage backend (seeded, with simulated
+latency) and Supabase. New features add to both. Outside services follow the same
+pattern: the real integration runs when its keys exist, and demo mode simulates it
+(Paystack test popup → simulated success/failure, Resend → logged email, Places →
+plain text input). Never block a page because a key is missing.
+
+## Rules
+
+### Database
+- Every schema change is a NEW file `supabase/migrations/YYYYMMDDHHMMSS_description.sql`
+  (UTC timestamp). Never edit a migration once it has been committed.
+  (`supabase/schema.sql` and `migrations/001_*` are the legacy baseline; Stage 2
+  replaces them with a timestamped baseline migration.)
+- Every new table ships, in the same migration, with: RLS enabled, at least one
+  policy, and explicit `GRANT`s for `anon`, `authenticated` and `service_role`.
+- Business rules that must hold under concurrency (no overlapping bookings, holds,
+  availability, totals) live in Postgres: constraints, RPCs, triggers. The client
+  never computes availability from a stored counter.
+- `supabase/seed.sql` is pure SQL and must be a no-op when data already exists.
+  Default auth users (admin, guest) are created by the `/seed` Edge Function endpoint
+  through the Auth Admin API, idempotently.
+
+### Naming
+- DB is `snake_case`; API and frontend are `camelCase`. Convert in exactly one place
+  (`keysToCamel` / `keysToSnake` in the API layer). No ad-hoc renames elsewhere.
+
+### Styling
+- Use theme tokens only: `primary`, `bg`, `surface`, `text`, `muted`, `border`,
+  `success`, `warning`, `danger`, `chart-1..5` (defined in `src/styles.css`).
+  Never hard-code hex/rgb colours or Tailwind palette colours in components.
+  Light and dark mode must both work; check contrast in both.
+- Photo banners may use black/white overlays (`black/…`, `white/…`) for legibility.
+
+### Secrets and environments
+- Credentials live in `.env.local` (gitignored). `.env.example` holds placeholders only.
+- Only `VITE_`-prefixed values reach the browser. Anything without the prefix
+  (`PAYSTACK_SECRET_KEY`, `RESEND_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) is server-only
+  and is set with `supabase secrets set`. Never import a service-role key in `src/`.
+- Use Paystack **test** keys only. `PAYSTACK_ALLOW_UNVERIFIED_DEV` defaults to false.
+- Experiments run against a separate test Supabase project. Never push migrations,
+  functions or secrets to production without the owner's explicit approval.
+
+### Errors
+- Error messages name the real cause (room taken, hotel inactive, session expired,
+  duplicate attempt, network). Never collapse every failure into one generic message.
+- Edge Function errors use one JSON shape: `{ "error": "message" }` with a correct
+  HTTP status.
+
+## Git workflow
+
+- One build stage per branch. Branch name: `type/author/rv-<n>-short-description`
+  (e.g. `feat/claude/rv-1-theme-tokens`). Types: feat, fix, docs, chore, refactor.
+- Commit message: `[RV-<n>] Summary` (RV = Roomsville, n = stage or ticket number).
+- Each stage must run in the browser before the next one starts. After each stage,
+  report what was verified and list anything that was not.
+- PRs use `.github/pull_request_template.md` (Story / What changed / Why / How to test).
+
+## Build plan
+
+Stages, in order (one per branch):
+
+0. Project rules (this file)
+1. Theme tokens, dark mode, toasts, shared UI components
+2. Core database: multi-hotel schema, RLS, grants, seed
+3. Edge Function skeleton (Hono): case conversion, auth helpers, `/seed`, read endpoints
+4. API layer and auth: customer vs admin sessions on separate storage keys, register/forgot password
+5. Hotel content model: room images, room units, reopen dates, featured/active hotels, hotel config, lookup lists
+6. Public browsing: search, hotels list, hotel detail, room detail, compare, wishlist
+7. Pricing: one shared function (nights × rooms, child fees, services, taxes) with server recompute
+8. Availability and time-limited holds (Postgres RPCs)
+9. Booking flow and guest checkout
+10. Payments (Paystack), ledger, refunds, confirmation emails (Resend)
+11. User area: profile, my bookings, transactions, wishlist, payment methods, settings
+12. Reviews and moderation
+13. Notifications (Realtime)
+14. Admin panel: KPIs, bookings, guests, hotels, rooms, staff roles, earnings, settings
+15. Brand and content CMS
+16. Environments and deployment
+17. Hardening review
