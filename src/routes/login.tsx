@@ -57,7 +57,7 @@ export function LoginPage() {
         <div className="flex items-center justify-between">
           <Link to="/"><Logo /></Link>
           <div className="flex items-center gap-2">
-            <Link to="/" className="flex items-center gap-1 text-sm font-medium text-slate-500 hover:text-slate-800">
+            <Link to="/" className="flex items-center gap-1 text-sm font-medium text-muted hover:text-text">
               <ChevronLeft className="size-4" /> Home
             </Link>
             <ThemeToggle />
@@ -65,30 +65,30 @@ export function LoginPage() {
         </div>
 
         <div className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center py-12">
-          <h1 className="text-3xl font-bold tracking-tight text-slate-900">
+          <h1 className="text-3xl font-bold tracking-tight text-strong">
             {mode === 'signin' ? 'Welcome back' : 'Create your account'}
           </h1>
-          <p className="mt-2 text-slate-500">Manage rooms, bookings and guests from one calm workspace.</p>
+          <p className="mt-2 text-muted">Manage rooms, bookings and guests from one calm workspace.</p>
 
           <div className="mt-8 rounded-[28px] bg-surface p-6 shadow-card">
             <Button variant="success" size="lg" className="w-full" onClick={demo} loading={busy === 'demo'} disabled={!!busy}>
               <Sparkles className="size-5" /> Continue with demo account
             </Button>
-            <p className="mt-3 text-center text-xs text-slate-400">
-              Signs you in as <span className="font-medium text-slate-500">{DEMO_EMAIL}</span> — no password needed.
+            <p className="mt-3 text-center text-xs text-subtle">
+              Signs you in as <span className="font-medium text-muted">{DEMO_EMAIL}</span> — no password needed.
             </p>
 
-            <div className="my-6 flex items-center gap-3 text-xs text-slate-400">
-              <span className="h-px flex-1 bg-slate-200" /> or use email <span className="h-px flex-1 bg-slate-200" />
+            <div className="my-6 flex items-center gap-3 text-xs text-subtle">
+              <span className="h-px flex-1 bg-border" /> or use email <span className="h-px flex-1 bg-border" />
             </div>
 
-            <div className="mb-5 grid grid-cols-2 rounded-2xl bg-slate-100 p-1 text-sm font-medium">
+            <div className="mb-5 grid grid-cols-2 rounded-2xl bg-surface-3 p-1 text-sm font-medium">
               {(['signin', 'signup'] as const).map((m) => (
                 <button
                   key={m}
                   type="button"
                   onClick={() => { setMode(m); setError(null); setInfo(null) }}
-                  className={cn('h-9 rounded-xl transition', mode === m ? 'bg-surface text-slate-900 shadow-sm' : 'text-slate-500')}
+                  className={cn('h-9 rounded-xl transition', mode === m ? 'bg-surface text-strong shadow-sm' : 'text-muted')}
                 >
                   {m === 'signin' ? 'Sign in' : 'Sign up'}
                 </button>
@@ -108,14 +108,14 @@ export function LoginPage() {
                 <Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="At least 6 characters" autoComplete={mode === 'signin' ? 'current-password' : 'new-password'} />
               </Field>
               {error && <ErrorNote>{error}</ErrorNote>}
-              {info && <p className="rounded-2xl bg-brand-50 px-4 py-3 text-sm text-brand-600">{info}</p>}
+              {info && <p className="rounded-2xl bg-primary-soft px-4 py-3 text-sm text-primary">{info}</p>}
               <Button type="submit" className="w-full" loading={busy === 'form'} disabled={!!busy}>
                 {mode === 'signin' ? 'Sign in' : 'Create account'} <ArrowRight className="size-4" />
               </Button>
             </form>
           </div>
 
-          <p className="mt-6 flex items-start gap-2 text-xs leading-relaxed text-slate-400">
+          <p className="mt-6 flex items-start gap-2 text-xs leading-relaxed text-subtle">
             <Database className="mt-0.5 size-3.5 shrink-0" />
             {auth.mode === 'supabase'
               ? 'Connected to Supabase — accounts and data are stored in your project.'
@@ -127,7 +127,7 @@ export function LoginPage() {
       <div className="relative hidden p-4 lg:block">
         <div className="relative h-full overflow-hidden rounded-[36px]">
           <Img src={IMG.santoriniDome} alt="Blue-domed hotel overlooking the sea" className="absolute inset-0 size-full" />
-          <div className="absolute inset-0 bg-gradient-to-t from-slate-950/40 via-transparent" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/40 via-transparent" />
           <div className="absolute inset-x-8 bottom-8">
             <p className="mb-5 max-w-md text-3xl font-semibold leading-tight text-white">“The front desk finally feels as calm as the view.”</p>
             <RoomInfoCard room={seedRooms[1]!} className="max-w-md" />

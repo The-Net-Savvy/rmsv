@@ -8,6 +8,7 @@ import { roomsQuery, useCreateRoom, useUpdateRoom } from '../../lib/queries'
 import { IMG } from '../../lib/seed'
 import { BED_PRESETS, CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT, type Room, type RoomCategory } from '../../lib/types'
 import { cn, money } from '../../lib/utils'
+import { toast } from '../../lib/toast'
 
 export function RoomsPage() {
   const { data: rooms } = useSuspenseQuery(roomsQuery())
@@ -43,8 +44,8 @@ export function RoomsPage() {
 
       <BannerBar className="flex flex-col gap-2 lg:flex-row lg:items-center">
         <label className="relative lg:w-72">
-          <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-slate-400" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search rooms" className="border-transparent bg-slate-50 pl-10" />
+          <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-subtle" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search rooms" className="border-transparent bg-surface-2 pl-10" />
         </label>
       <div className="no-scrollbar flex gap-2 overflow-x-auto">
         {[{ value: 'all' as const, label: 'All' }, ...CATEGORIES].map((c) => {
@@ -55,11 +56,11 @@ export function RoomsPage() {
               onClick={() => setCat(c.value)}
               className={cn(
                 'inline-flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition',
-                cat === c.value ? 'bg-brand-500 text-white shadow-[0_10px_20px_-10px_var(--color-brand-500)]' : 'bg-slate-50 text-slate-500 hover:text-slate-800',
+                cat === c.value ? 'bg-primary text-white shadow-[0_10px_20px_-10px_var(--color-primary)]' : 'bg-surface-2 text-muted hover:text-text',
               )}
             >
               <BedDouble className="size-4" /> {c.label}
-              <span className={cn('rounded-md px-1.5 text-xs', cat === c.value ? 'bg-white/20' : 'bg-slate-100')}>{count}</span>
+              <span className={cn('rounded-md px-1.5 text-xs', cat === c.value ? 'bg-white/20' : 'bg-surface-3')}>{count}</span>
             </button>
           )
         })}
@@ -67,7 +68,7 @@ export function RoomsPage() {
       </BannerBar>
 
       {filtered.length === 0 ? (
-        <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-slate-500">No rooms match that filter.</p>
+        <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-muted">No rooms match that filter.</p>
       ) : (
         <div className="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map((r) => <RoomCard key={r.id} room={r} />)}
@@ -118,17 +119,22 @@ export function RoomFormModal({ open, onClose, room }: { open: boolean; onClose:
       price: Number(form.price),
       capacity: Number(form.capacity),
     }
-    if (room) {
-      const rest = room.gallery.filter((i) => i !== form.image)
-      await update.mutateAsync({ id: room.id, patch: { ...fields, gallery: [form.image, ...rest] } })
-    } else {
-      await create.mutateAsync({
-        ...fields,
-        rating: 4.5,
-        gallery: [form.image, ...IMAGE_CHOICES.filter((i) => i !== form.image).slice(0, 3)],
-        status: 'available',
-      })
+    try {
+      if (room) {
+        const rest = room.gallery.filter((i) => i !== form.image)
+        await update.mutateAsync({ id: room.id, patch: { ...fields, gallery: [form.image, ...rest] } })
+      } else {
+        await create.mutateAsync({
+          ...fields,
+          rating: 4.5,
+          gallery: [form.image, ...IMAGE_CHOICES.filter((i) => i !== form.image).slice(0, 3)],
+          status: 'available',
+        })
+      }
+    } catch {
+      return // shown inline from mutation.error
     }
+    toast.success(room ? `${fields.name} updated` : `${fields.name} added`)
     onClose()
   }
 
@@ -163,13 +169,13 @@ export function RoomFormModal({ open, onClose, room }: { open: boolean; onClose:
         {timesInvalid && <ErrorNote>Check-out time should be earlier in the day than check-in time.</ErrorNote>}
         <Field label="Description">
           <textarea value={form.description} onChange={(e) => set('description', e.target.value)} rows={3}
-            className="w-full rounded-2xl border border-slate-200 bg-surface px-4 py-3 text-sm text-slate-800 outline-none focus:border-brand-400 focus:ring-4 focus:ring-brand-100" />
+            className="w-full rounded-2xl border border-border bg-surface px-4 py-3 text-sm text-text outline-none focus:border-primary focus:ring-4 focus:ring-focus" />
         </Field>
         <Field label="Cover photo">
           <div className="grid grid-cols-4 gap-2">
             {photos.map((src) => (
               <button type="button" key={src} onClick={() => set('image', src)}
-                className={cn('overflow-hidden rounded-xl ring-offset-2 ring-offset-surface transition', form.image === src ? 'ring-2 ring-brand-500' : 'opacity-70 hover:opacity-100')}>
+                className={cn('overflow-hidden rounded-xl ring-offset-2 ring-offset-surface transition', form.image === src ? 'ring-2 ring-primary' : 'opacity-70 hover:opacity-100')}>
                 <img src={src.replace('w=1200', 'w=200')} alt="" className="aspect-square w-full object-cover" />
               </button>
             ))}
@@ -182,7 +188,7 @@ export function RoomFormModal({ open, onClose, room }: { open: boolean; onClose:
               return (
                 <button type="button" key={id}
                   onClick={() => set('facilities', on ? form.facilities.filter((x) => x !== id) : [...form.facilities, id])}
-                  className={cn('rounded-xl px-3 py-1.5 text-xs font-medium transition', on ? 'bg-brand-500 text-white' : 'bg-slate-100 text-slate-500')}>
+                  className={cn('rounded-xl px-3 py-1.5 text-xs font-medium transition', on ? 'bg-primary text-white' : 'bg-surface-3 text-muted')}>
                   {f.label}
                 </button>
               )

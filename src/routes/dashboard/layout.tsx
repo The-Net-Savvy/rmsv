@@ -2,12 +2,13 @@ import { useState } from 'react'
 import { Link, Outlet, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, BedDouble, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MapPin, RotateCcw, Users,
+  Bell, BedDouble, CalendarDays, Compass, Database, LayoutDashboard, LogOut, Palette, MapPin, RotateCcw, Users,
 } from 'lucide-react'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
 import { auth, useAuth } from '../../lib/auth'
 import { cn } from '../../lib/utils'
+import { toast } from '../../lib/toast'
 
 const NAV = [
   { to: '/dashboard', label: 'Overview', icon: LayoutDashboard, exact: true },
@@ -30,9 +31,15 @@ export function DashboardLayout() {
   async function resetData() {
     if (!api.resetDemoData) return
     setResetting(true)
-    await api.resetDemoData()
-    await qc.invalidateQueries()
-    setResetting(false)
+    try {
+      await api.resetDemoData()
+      await qc.invalidateQueries()
+      toast.info('Demo data reset', { description: 'Rooms, guests and bookings are back to the starting set.' })
+    } catch (err) {
+      toast.fromError(err, 'Could not reset the demo data')
+    } finally {
+      setResetting(false)
+    }
   }
 
   return (
@@ -47,35 +54,41 @@ export function DashboardLayout() {
                 key={to}
                 to={to}
                 activeOptions={{ exact }}
-                className="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-slate-500 transition hover:bg-slate-50 hover:text-slate-900 data-[status=active]:bg-brand-500 data-[status=active]:text-white data-[status=active]:shadow-[0_12px_24px_-12px_var(--color-brand-500)]"
+                className="group flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-strong data-[status=active]:bg-primary data-[status=active]:text-white data-[status=active]:shadow-[0_12px_24px_-12px_var(--color-primary)]"
               >
                 <Icon className="size-5" /> {label}
               </Link>
             ))}
           </nav>
+          <Link
+            to="/dashboard/design"
+            className="mt-6 flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-strong data-[status=active]:bg-primary-soft data-[status=active]:text-primary"
+          >
+            <Palette className="size-5" /> Design system
+          </Link>
 
           <div className="mt-auto space-y-3">
-            <div className="rounded-2xl bg-slate-50 p-4 text-xs text-slate-500">
-              <p className="flex items-center gap-2 font-semibold text-slate-700">
-                <Database className="size-4 text-brand-500" />
+            <div className="rounded-2xl bg-surface-2 p-4 text-xs text-muted">
+              <p className="flex items-center gap-2 font-semibold text-text">
+                <Database className="size-4 text-primary" />
                 {backendMode === 'supabase' ? 'Supabase connected' : 'Local demo data'}
               </p>
               <p className="mt-1.5 leading-relaxed">
                 {backendMode === 'supabase' ? 'Changes are saved to your Supabase project.' : 'Changes are saved in this browser only.'}
               </p>
               {api.resetDemoData && (
-                <button onClick={resetData} disabled={resetting} className="mt-3 inline-flex items-center gap-1.5 font-semibold text-accent-500 hover:text-accent-600 disabled:opacity-50">
+                <button onClick={resetData} disabled={resetting} className="mt-3 inline-flex items-center gap-1.5 font-semibold text-accent hover:text-accent disabled:opacity-50">
                   <RotateCcw className={cn('size-3.5', resetting && 'animate-spin')} /> Reset demo data
                 </button>
               )}
             </div>
-            <div className="flex items-center gap-3 rounded-2xl border border-slate-200 p-3">
+            <div className="flex items-center gap-3 rounded-2xl border border-border p-3">
               <Avatar name={user?.name ?? 'User'} className="size-10 rounded-xl" />
               <div className="min-w-0 flex-1">
-                <p className="truncate text-sm font-semibold text-slate-800">{user?.name}</p>
-                <p className="truncate text-xs text-slate-400">{user?.email}</p>
+                <p className="truncate text-sm font-semibold text-text">{user?.name}</p>
+                <p className="truncate text-xs text-subtle">{user?.email}</p>
               </div>
-              <button onClick={signOut} aria-label="Sign out" title="Sign out" className="grid size-9 place-items-center rounded-xl text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+              <button onClick={signOut} aria-label="Sign out" title="Sign out" className="grid size-9 place-items-center rounded-xl text-subtle hover:bg-surface-3 hover:text-text">
                 <LogOut className="size-4" />
               </button>
             </div>
@@ -84,20 +97,24 @@ export function DashboardLayout() {
       </aside>
 
       {/* Top bar */}
-      <header className="sticky top-0 z-20 bg-canvas/85 backdrop-blur-xl">
+      <header className="sticky top-0 z-20 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-8">
           <Link to="/" className="lg:hidden"><Logo /></Link>
-          <span className="hidden items-center gap-2 rounded-2xl border border-slate-200 bg-surface px-4 py-2.5 text-sm text-slate-600 lg:inline-flex">
-            <MapPin className="size-4 text-accent-500" /> Roomsville Collection
+          <span className="hidden items-center gap-2 rounded-2xl border border-border bg-surface px-4 py-2.5 text-sm text-muted lg:inline-flex">
+            <MapPin className="size-4 text-accent" /> Roomsville Collection
           </span>
           <div className="flex items-center gap-2">
-            <span className="hidden text-sm text-slate-400 sm:block">
+            <span className="hidden text-sm text-subtle sm:block">
               {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
             </span>
             <ThemeToggle />
-            <button aria-label="Notifications" className="relative grid size-11 place-items-center rounded-2xl border border-slate-200 bg-surface text-slate-600">
+            <Link to="/dashboard/design" aria-label="Design system" title="Design system"
+              className="grid size-11 shrink-0 place-items-center rounded-2xl border border-border bg-surface text-muted transition hover:border-border-strong hover:text-strong lg:hidden">
+              <Palette className="size-5" />
+            </Link>
+            <button aria-label="Notifications" className="relative grid size-11 place-items-center rounded-2xl border border-border bg-surface text-muted">
               <Bell className="size-5" />
-              <span className="absolute right-3 top-3 size-2 rounded-full bg-accent-500 ring-2 ring-surface" />
+              <span className="absolute right-3 top-3 size-2 rounded-full bg-accent ring-2 ring-surface" />
             </button>
             <button onClick={signOut} className="lg:hidden" aria-label="Sign out" title="Sign out">
               <Avatar name={user?.name ?? 'User'} />
@@ -118,7 +135,7 @@ export function DashboardLayout() {
             to={to}
             activeOptions={{ exact }}
             aria-label={label}
-            className="grid size-11 place-items-center rounded-full text-slate-300 transition data-[status=active]:bg-brand-500 data-[status=active]:text-white"
+            className="grid size-11 place-items-center rounded-full text-subtle transition data-[status=active]:bg-primary data-[status=active]:text-white"
           >
             {i === 0 ? <Compass className="size-5" strokeWidth={2.4} /> : <Icon className="size-5" />}
           </Link>

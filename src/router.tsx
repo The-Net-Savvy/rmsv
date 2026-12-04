@@ -13,6 +13,7 @@ import { BookingsPage } from './routes/dashboard/bookings'
 import { GuestsPage } from './routes/dashboard/guests'
 import { bookingsQuery, guestsQuery, roomQuery, roomsQuery } from './lib/queries'
 import { Logo } from './components/ui'
+import { DesignSystemPage } from './routes/dashboard/design'
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false } },
@@ -87,10 +88,16 @@ const guestsRoute = createRoute({
   component: GuestsPage,
 })
 
+const designRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/design',
+  component: DesignSystemPage,
+})
+
 const routeTree = rootRoute.addChildren([
   landingRoute,
   loginRoute,
-  dashboardRoute.addChildren([overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute]),
+  dashboardRoute.addChildren([overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, designRoute]),
 ])
 
 export const router = createRouter({
@@ -102,8 +109,8 @@ export const router = createRouter({
   defaultPendingComponent: PagePending,
   defaultErrorComponent: ({ error }) => (
     <div className="mx-auto max-w-md p-10 text-center">
-      <p className="text-lg font-semibold text-slate-800">Something went wrong</p>
-      <p className="mt-2 text-sm text-slate-500">{error instanceof Error ? error.message : String(error)}</p>
+      <p className="text-lg font-semibold text-text">Something went wrong</p>
+      <p className="mt-2 text-sm text-muted">{error instanceof Error ? error.message : String(error)}</p>
     </div>
   ),
 })
@@ -117,7 +124,7 @@ declare module '@tanstack/react-router' {
 function PagePending() {
   return (
     <div className="grid min-h-[40vh] place-items-center">
-      <span className="size-8 animate-spin rounded-full border-[3px] border-brand-100 border-t-brand-500" />
+      <span className="size-8 animate-spin rounded-full border-[3px] border-focus border-t-brand-500" />
     </div>
   )
 }
@@ -127,9 +134,9 @@ function NotFound() {
     <div className="grid min-h-screen place-items-center p-6 text-center">
       <div>
         <Logo />
-        <p className="mt-8 text-5xl font-bold text-slate-900">404</p>
-        <p className="mt-2 text-slate-500">This room doesn’t exist — yet.</p>
-        <Link to="/" className="mt-6 inline-block font-semibold text-brand-500">Back home →</Link>
+        <p className="mt-8 text-5xl font-bold text-strong">404</p>
+        <p className="mt-2 text-muted">This room doesn’t exist — yet.</p>
+        <Link to="/" className="mt-6 inline-block font-semibold text-primary">Back home →</Link>
       </div>
     </div>
   )

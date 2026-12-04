@@ -45,11 +45,19 @@ plain text input). Never block a page because a key is missing.
   (`keysToCamel` / `keysToSnake` in the API layer). No ad-hoc renames elsewhere.
 
 ### Styling
-- Use theme tokens only: `primary`, `bg`, `surface`, `text`, `muted`, `border`,
-  `success`, `warning`, `danger`, `chart-1..5` (defined in `src/styles.css`).
-  Never hard-code hex/rgb colours or Tailwind palette colours in components.
-  Light and dark mode must both work; check contrast in both.
+- Use theme tokens only (defined in `src/styles/theme.css`; Tailwind's default palette
+  is disabled, so palette classes like `slate-500` don't exist):
+  - brand inputs, four per mode: `primary`, `bg`, `surface`, `text`
+  - derived: `strong`, `muted`, `subtle`, `surface-2`, `surface-3`, `hover`, `border`,
+    `border-strong`, `primary-hover`, `primary-soft`, `primary-tint`, `focus`
+  - fixed: `success`, `warning`, `danger`, `accent` (+ `-soft`), `highlight`, `chart-1..5`
+  Never hard-code hex/rgb colours in components. Light and dark mode must both work;
+  check contrast in both. Brand colours can be overridden at runtime (`lib/theme-tokens.ts`).
 - Photo banners may use black/white overlays (`black/…`, `white/…`) for legibility.
+- Shared UI lives in `src/components/shared/` (LoadingSpinner, ToneBadge, StarRating,
+  Breadcrumb, ListPagination, ImageSlider, RichTextEditor). Toasts go through
+  `lib/toast.ts`, never `sonner` directly. Rich text is sanitised with `lib/sanitize.ts`
+  on save and on render. `/dashboard/design` shows all tokens and components.
 
 ### Secrets and environments
 - Credentials live in `.env.local` (gitignored). `.env.example` holds placeholders only.

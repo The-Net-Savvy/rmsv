@@ -7,13 +7,19 @@ const media = window.matchMedia('(prefers-color-scheme: dark)')
 const listeners = new Set<() => void>()
 
 function stored(): Theme | null {
-  const v = localStorage.getItem(KEY)
-  return v === 'light' || v === 'dark' ? v : null
+  try {
+    const v = localStorage.getItem(KEY)
+    return v === 'light' || v === 'dark' ? v : null
+  } catch {
+    return null // storage blocked (private mode, sandboxed iframe): follow the system
+  }
 }
 
 /** The saved choice, or the system preference when nothing has been picked yet. */
+let memory: Theme | null = null
+
 function current(): Theme {
-  return stored() ?? (media.matches ? 'dark' : 'light')
+  return stored() ?? memory ?? (media.matches ? 'dark' : 'light')
 }
 
 function apply() {
@@ -24,12 +30,15 @@ function apply() {
 }
 
 // Follow the OS setting until the user picks a theme themselves.
-media.addEventListener('change', () => { if (!stored()) apply() })
+media.addEventListener('change', () => { if (!stored() && !memory) apply() })
 apply()
 
 export const theme = {
   get: current,
-  set(t: Theme) { localStorage.setItem(KEY, t); apply() },
+  set(t: Theme) {
+    try { localStorage.setItem(KEY, t) } catch { memory = t }
+    apply()
+  },
   toggle() { theme.set(current() === 'dark' ? 'light' : 'dark') },
 }
 

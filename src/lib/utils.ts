@@ -29,12 +29,12 @@ export const initials = (name: string) =>
   name.split(/\s+/).filter(Boolean).slice(0, 2).map((p) => p[0]!.toUpperCase()).join('')
 
 const AVATAR_TONES = [
-  'bg-sky-100 text-sky-700',
-  'bg-amber-100 text-amber-700',
-  'bg-emerald-100 text-emerald-700',
-  'bg-violet-100 text-violet-700',
-  'bg-rose-100 text-rose-700',
-  'bg-teal-100 text-teal-700',
+  'bg-chart-1/15 text-chart-1',
+  'bg-chart-2/15 text-chart-2',
+  'bg-chart-3/15 text-chart-3',
+  'bg-chart-4/15 text-chart-4',
+  'bg-chart-5/15 text-chart-5',
+  'bg-accent-soft text-accent',
 ]
 export const avatarTone = (seed: string) => {
   let h = 0

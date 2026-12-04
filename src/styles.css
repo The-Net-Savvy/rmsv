@@ -1,90 +1,14 @@
 @import "tailwindcss";
+@import "./styles/theme.css";
 
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
   --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-
-  --color-brand-50: #eef5ff;
-  --color-brand-100: #dbe8fe;
-  --color-brand-200: #bfd6fe;
-  --color-brand-400: #60a0fa;
-  --color-brand-500: #3b82f6;
-  --color-brand-600: #2b6de0;
-  --color-brand-700: #2357bd;
-
-  --color-accent-50: #fff4ee;
-  --color-accent-100: #ffe6d8;
-  --color-accent-500: #f2773b;
-  --color-accent-600: #dd622a;
-
-  --color-mint-500: #4cbf7b;
-  --color-mint-600: #3daa6a;
-
-  --color-lime-glow: #d6f56b;
-  --color-rose-note: #fdecec;
-  --color-canvas: #eceef2;
-  /* Cards, bars, inputs: white in light mode, deep slate in dark mode. */
-  --color-surface: #ffffff;
-
-  --shadow-soft: 0 18px 40px -18px rgb(15 23 42 / 0.18);
-  --shadow-card: 0 6px 24px -10px rgb(15 23 42 / 0.12);
-}
-
-/*
- * Dark mode swaps the palette instead of adding dark: classes everywhere.
- * The slate scale is mirrored (900 = lightest text), surfaces go deep navy and
- * the pale status tints become translucent washes. slate-950 and white are left
- * alone so photo overlays, frosted glass and text on photos look the same in both themes.
- */
-.dark {
-  --color-canvas: #0b0f17;
-  --color-surface: #141a26;
-
-  --color-slate-50: #1a2130;
-  --color-slate-100: #222a3b;
-  --color-slate-200: #2c3547;
-  --color-slate-300: #3b4559;
-  --color-slate-400: #7f8aa0;
-  --color-slate-500: #9aa4b6;
-  --color-slate-600: #b3bccb;
-  --color-slate-700: #cbd2de;
-  --color-slate-800: #e1e6ee;
-  --color-slate-900: #f3f5f9;
-
-  --color-brand-50: rgb(59 130 246 / 0.14);
-  --color-brand-100: rgb(59 130 246 / 0.22);
-  --color-brand-200: rgb(59 130 246 / 0.34);
-  --color-brand-600: #5b9bff;
-  --color-brand-700: #8db8ff;
-  --color-accent-50: rgb(242 119 59 / 0.14);
-  --color-accent-100: rgb(242 119 59 / 0.24);
-  --color-emerald-50: rgb(16 185 129 / 0.14);
-  --color-emerald-100: rgb(16 185 129 / 0.22);
-  --color-emerald-600: #34d399;
-  --color-emerald-700: #6ee7b7;
-  --color-amber-50: rgb(245 158 11 / 0.14);
-  --color-amber-100: rgb(245 158 11 / 0.22);
-  --color-amber-600: #fbbf24;
-  --color-amber-700: #fcd34d;
-  --color-rose-50: rgb(244 63 94 / 0.14);
-  --color-rose-100: rgb(244 63 94 / 0.22);
-  --color-rose-note: rgb(244 63 94 / 0.12);
-  --color-rose-500: #fb7185;
-  --color-violet-50: rgb(139 92 246 / 0.16);
-  --color-violet-100: rgb(139 92 246 / 0.24);
-  --color-sky-100: rgb(14 165 233 / 0.2);
-  --color-sky-700: #7dd3fc;
-  --color-teal-100: rgb(20 184 166 / 0.2);
-  --color-teal-700: #5eead4;
-  --color-violet-700: #c4b5fd;
-
-  --shadow-soft: 0 18px 40px -18px rgb(0 0 0 / 0.7);
-  --shadow-card: 0 6px 24px -10px rgb(0 0 0 / 0.55);
 }
 
 html { -webkit-font-smoothing: antialiased; }
-body { @apply bg-canvas text-slate-800 font-sans; transition: background-color .25s ease; }
+body { @apply bg-bg text-text font-sans; transition: background-color .25s ease; }
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }
@@ -95,3 +19,17 @@ body { @apply bg-canvas text-slate-800 font-sans; transition: background-color .
 @keyframes kenburns { from { transform: scale(1.12); } to { transform: scale(1); } }
 .animate-kenburns { animation: kenburns 14s cubic-bezier(.2,.6,.2,1) both; }
 @media (prefers-reduced-motion: reduce) { .animate-kenburns, .animate-rise { animation: none; } }
+
+/* Toasts: coloured bar on the left from --toast-color (set per type / per call in lib/toast.ts). */
+.app-toast { position: relative; overflow: hidden; }
+.app-toast::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 4px; background: var(--toast-color); }
+
+/* Rich text written in RichTextEditor and rendered with <RichText>. */
+.rich-text { line-height: 1.65; overflow-wrap: anywhere; }
+.rich-text > * + * { margin-top: .6em; }
+.rich-text h2 { font-size: 1.15em; font-weight: 700; color: var(--color-strong); }
+.rich-text h3 { font-weight: 700; color: var(--color-strong); }
+.rich-text ul { list-style: disc; padding-left: 1.4em; }
+.rich-text ol { list-style: decimal; padding-left: 1.4em; }
+.rich-text blockquote { border-left: 3px solid var(--color-border-strong); padding-left: .9em; color: var(--color-muted); }
+.rich-text a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }

@@ -1,0 +1,109 @@
+/*
+ * Roomsville theme tokens.
+ *
+ * Four brand colours per mode (primary, bg, surface, text) are the only inputs.
+ * Everything else is derived from them with color-mix(), so changing a brand colour
+ * (here or at runtime via src/lib/theme-tokens.ts) restyles the whole app.
+ * success / warning / danger / accent / highlight and the chart palette are fixed.
+ *
+ * Tailwind's default palette is disabled: only these tokens (plus white/black for
+ * photo overlays) exist as colour utilities.
+ */
+
+:root {
+  --primary: #3b82f6;
+  --bg: #eceef2;
+  --surface: #ffffff;
+  --text: #1e293b;
+  /* Direction to push colours for "stronger" / "hover": darker in light mode. */
+  --contrast: #000000;
+
+  --success: #2f9e5f;
+  --warning: #d98a06;
+  --danger: #e11d48;
+  --accent: #f2773b;
+  --highlight: #d6f56b;
+
+  /* Okabe–Ito: distinguishable with the common forms of colour blindness. */
+  --chart-1: #0072b2;
+  --chart-2: #e69f00;
+  --chart-3: #009e73;
+  --chart-4: #cc79a7;
+  --chart-5: #56b4e9;
+
+  --shadow-alpha: 0.16;
+}
+
+.dark {
+  --primary: #4f8ff7;
+  --bg: #0b0f17;
+  --surface: #141a26;
+  --text: #e1e6ee;
+  --contrast: #ffffff;
+
+  --success: #3fcf86;
+  --warning: #f5b83d;
+  --danger: #fb7185;
+  --accent: #f58a55;
+
+  --chart-1: #3aa0e6;
+  --chart-2: #f0b232;
+  --chart-3: #2cc595;
+  --chart-4: #e08fbd;
+  --chart-5: #8ccff3;
+
+  --shadow-alpha: 0.6;
+}
+
+@theme {
+  --color-*: initial;
+
+  --color-white: #ffffff;
+  --color-black: #000000;
+
+  /* Brand inputs */
+  --color-primary: var(--primary);
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-text: var(--text);
+
+  /* Derived text */
+  --color-strong: color-mix(in oklab, var(--text) 72%, var(--contrast));
+  --color-muted: color-mix(in oklab, var(--text) 68%, var(--surface));
+  --color-subtle: color-mix(in oklab, var(--text) 48%, var(--surface));
+
+  /* Derived surfaces and lines */
+  --color-surface-2: color-mix(in oklab, var(--text) 4%, var(--surface));
+  --color-surface-3: color-mix(in oklab, var(--text) 8%, var(--surface));
+  --color-hover: color-mix(in oklab, var(--text) 6%, var(--surface));
+  --color-border: color-mix(in oklab, var(--text) 13%, var(--surface));
+  --color-border-strong: color-mix(in oklab, var(--text) 24%, var(--surface));
+
+  /* Derived primary */
+  --color-primary-hover: color-mix(in oklab, var(--primary) 86%, var(--contrast));
+  --color-primary-soft: color-mix(in oklab, var(--primary) 12%, var(--surface));
+  --color-primary-tint: color-mix(in oklab, var(--primary) 24%, var(--surface));
+  --color-focus: color-mix(in oklab, var(--primary) 30%, var(--surface));
+
+  /* Fixed status colours */
+  --color-success: var(--success);
+  --color-success-hover: color-mix(in oklab, var(--success) 86%, var(--contrast));
+  --color-success-soft: color-mix(in oklab, var(--success) 14%, var(--surface));
+  --color-warning: var(--warning);
+  --color-warning-soft: color-mix(in oklab, var(--warning) 14%, var(--surface));
+  --color-danger: var(--danger);
+  --color-danger-soft: color-mix(in oklab, var(--danger) 12%, var(--surface));
+  --color-accent: var(--accent);
+  --color-accent-soft: color-mix(in oklab, var(--accent) 14%, var(--surface));
+  --color-highlight: var(--highlight);
+
+  /* Charts */
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+
+  --shadow-soft: 0 18px 40px -18px rgb(0 0 0 / var(--shadow-alpha));
+  --shadow-card: 0 6px 24px -10px rgb(0 0 0 / calc(var(--shadow-alpha) * 0.75));
+}
