@@ -16,12 +16,15 @@ export interface Room {
   description: string
   facilities: string[]
   status: RoomStatus
+  /** Supabase mode: the hotel and door number this physical room belongs to. */
+  hotelName?: string
+  roomNumber?: string
   /** Free-text bed layout, e.g. "1 king bed". Null → derived from capacity. */
   beds: string | null
   /** "HH:MM" (24h). Null → house default. */
-  check_in_time: string | null
-  check_out_time: string | null
-  created_at: string
+  checkInTime: string | null
+  checkOutTime: string | null
+  createdAt: string
 }
 
 export const DEFAULT_CHECK_IN = '15:00'
@@ -38,23 +41,27 @@ export const BED_PRESETS = [
 
 export interface Guest {
   id: string
-  full_name: string
+  fullName: string
   email: string
   phone: string | null
   tier: GuestTier
-  created_at: string
+  createdAt: string
+  /** false = contact details from a booking made without an account. */
+  registered?: boolean
 }
 
 export interface Booking {
   id: string
-  room_id: string
-  guest_id: string
-  check_in: string // YYYY-MM-DD
-  check_out: string // YYYY-MM-DD (exclusive)
+  roomId: string
+  guestId: string
+  checkIn: string // YYYY-MM-DD
+  checkOut: string // YYYY-MM-DD (exclusive)
   status: BookingStatus
   total: number
   notes: string | null
-  created_at: string
+  createdAt: string
+  /** Human-friendly reference, e.g. RV-1A2B3C4D (Supabase mode). */
+  reference?: string
 }
 
 export interface BookingWithRelations extends Booking {
@@ -62,13 +69,13 @@ export interface BookingWithRelations extends Booking {
   guest: Guest
 }
 
-export type NewRoom = Omit<Room, 'id' | 'created_at'>
-export type NewGuest = Pick<Guest, 'full_name' | 'email' | 'phone' | 'tier'>
+export type NewRoom = Omit<Room, 'id' | 'createdAt'>
+export type NewGuest = Pick<Guest, 'fullName' | 'email' | 'phone' | 'tier'>
 export interface NewBooking {
-  room_id: string
-  guest_id: string
-  check_in: string
-  check_out: string
+  roomId: string
+  guestId: string
+  checkIn: string
+  checkOut: string
   notes?: string
 }
 
@@ -85,4 +92,97 @@ export const STATUS_LABEL: Record<BookingStatus, string> = {
   checked_in: 'Checked in',
   checked_out: 'Checked out',
   cancelled: 'Cancelled',
+}
+
+/* ------------------------------------------------------------------ accounts (Stage 4) */
+
+export type Role = 'user' | 'main_admin' | 'hotel_admin'
+export const isStaffRole = (r: Role | null | undefined) => r === 'main_admin' || r === 'hotel_admin'
+
+/** A customer's profile (public.users), as the API returns it. */
+export interface Profile {
+  fullName: string
+  email?: string
+  phone: string | null
+  addressLine: string | null
+  city: string | null
+  state: string | null
+  postalCode: string | null
+  country: string | null
+  tier?: GuestTier
+}
+export type ProfilePatch = Partial<Omit<Profile, 'email' | 'tier'>>
+
+export interface SessionUser {
+  id: string
+  email: string
+  name: string
+  role: Role
+  /** Customer profile; null for staff. */
+  profile: Profile | null
+  /** Staff only: the hotels a hotel admin manages (null = all, for the main admin). */
+  hotelIds: string[] | null
+  isDemo: boolean
+}
+
+export interface RegisterInput {
+  fullName: string
+  email: string
+  password: string
+  phone: string
+  addressLine: string
+  city: string
+  state: string | null
+  postalCode: string | null
+  country: string
+}
+
+/** GET /me */
+export interface MeResponse {
+  user: { id: string; email: string | null }
+  role: Role | null
+  profile: (Profile & { role?: Role }) | null
+  hotelIds: string[] | null
+}
+
+/* ------------------------------------------------------------ staff API shapes (Stage 4) */
+
+export interface AdminRoom {
+  id: string
+  hotelId: string
+  roomNumber: string
+  floor: number | null
+  status: RoomStatus
+  isActive: boolean
+  createdAt: string
+  hotel: { id: string; slug: string; name: string; city: string; country: string; coverImage: string | null; starRating: number | null; rating: number | null }
+  roomType: {
+    id: string; name: string; description: string; basePrice: number; maxAdults: number; maxChildren: number
+    beds: string | null; sizeSqm: number | null; images: string[]; amenities: string[]
+  }
+}
+export interface AdminGuest {
+  id: string
+  fullName: string
+  email: string
+  phone: string | null
+  tier: GuestTier
+  createdAt: string
+  registered: boolean
+}
+export interface AdminBooking {
+  id: string
+  reference: string
+  roomId: string
+  guestId: string
+  checkIn: string
+  checkOut: string
+  status: BookingStatus
+  total: number
+  notes: string | null
+  createdAt: string
+  checkedInAt: string | null
+  checkedOutAt: string | null
+  room: AdminRoom
+  guest: AdminGuest
 }

@@ -2,22 +2,26 @@ import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
-import { auth } from './lib/auth'
+import { customerAuth, staffAuth } from './lib/auth'
 import './lib/theme-tokens' // apply cached brand colour overrides before first render
 import { AppToaster } from './components/AppToaster'
 import { SeedLoader } from './components/SeedLoader'
 import { queryClient, router } from './router'
 import './styles.css'
 
-// Re-run route guards whenever the session changes (sign in / sign out / token refresh).
-let lastUserId = auth.user?.id
-auth.subscribe(() => {
-  if (auth.user?.id !== lastUserId) {
-    lastUserId = auth.user?.id
-    if (!auth.user) queryClient.clear()
+// Re-run route guards whenever either session changes (sign in / sign out).
+// Dashboard data belongs to the staff session, so it is dropped when that session ends.
+for (const store of [customerAuth, staffAuth]) {
+  let lastUserId = store.user?.id
+  store.subscribe(() => {
+    if (store.user?.id === lastUserId) return
+    lastUserId = store.user?.id
+    if (store === staffAuth && !store.user) {
+      for (const key of ['rooms', 'bookings', 'guests']) queryClient.removeQueries({ queryKey: [key] })
+    }
     router.invalidate()
-  }
-})
+  })
+}
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>

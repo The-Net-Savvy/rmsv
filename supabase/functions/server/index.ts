@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.3.0'
+export const VERSION = '0.4.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -98,6 +98,8 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case '22008': return new ApiError(400, `Invalid ${what}: ${err.message ?? 'bad value'}`)
     case 'PGRST301':
     case 'PGRST302': return new ApiError(401, 'Your session has expired. Sign in again.')
+    // Claims check failed, e.g. a token issued "in the future" because the server clocks disagree.
+    case 'PGRST303': return new ApiError(401, 'Your session token was rejected (its time claims did not check out). Sign in again.')
   }
   console.error('Unhandled database error', err)
   return new ApiError(500, `Could not load ${what} (database error ${err.code ?? 'unknown'})`)
@@ -291,7 +293,8 @@ app.post('/seed', async (c) => {
         password: acct.password,
         email_confirm: true,
         user_metadata: { full_name: acct.fullName },
-        app_metadata: { seeded: true },
+        // staff: true stops the sign-up trigger from also creating a customer profile.
+        app_metadata: acct.kind === 'main_admin' ? { seeded: true, staff: true } : { seeded: true },
       })
       if (res.error) {
         // Another tab may have created it between our lookup and now.
@@ -441,6 +444,274 @@ app.get('/amenities', async (c) => {
   let query = clientFor().from('amenities').select('id, code, name, icon, scope, sort_order').order('sort_order')
   if (scope !== 'all') query = query.in('scope', [scope, 'both'])
   return c.json(keysToCamel({ items: must(await query, 'amenities') }))
+})
+
+// ---------------------------------------------------------------------------
+// Request bodies
+// ---------------------------------------------------------------------------
+
+async function jsonBody(c: Context): Promise<Record<string, unknown>> {
+  if (!(c.req.header('Content-Type') ?? '').includes('application/json')) {
+    throw new ApiError(400, 'Send the request body as JSON (Content-Type: application/json)')
+  }
+  const body = await c.req.json() // a SyntaxError becomes a 400 in onError
+  if (!body || typeof body !== 'object' || Array.isArray(body)) throw new ApiError(400, 'Request body must be a JSON object')
+  return body as Record<string, unknown>
+}
+
+function onlyFields(body: Record<string, unknown>, allowed: readonly string[]) {
+  const extra = Object.keys(body).filter((k) => !allowed.includes(k))
+  if (extra.length) throw new ApiError(400, `Unknown field${extra.length > 1 ? 's' : ''}: ${extra.join(', ')} (allowed: ${allowed.join(', ')})`)
+}
+
+const digitCount = (s: string) => s.replace(/\D/g, '').length
+
+// --- update my profile ---------------------------------------------------------
+
+/** Editable customer profile fields and their maximum lengths. Email and tier are not editable here. */
+const PROFILE_FIELDS = { fullName: 80, phone: 30, addressLine: 160, city: 80, state: 80, postalCode: 20, country: 80 } as const
+
+app.patch('/me', async (c) => {
+  const { user, token } = await requireUser(c)
+  const body = await jsonBody(c)
+  onlyFields(body, Object.keys(PROFILE_FIELDS))
+
+  const patch: Record<string, string | null> = {}
+  for (const [field, max] of Object.entries(PROFILE_FIELDS)) {
+    if (!(field in body)) continue
+    const v = body[field]
+    if (v !== null && typeof v !== 'string') throw new ApiError(400, `"${field}" must be text or null`)
+    const text = typeof v === 'string' ? v.trim() : ''
+    if (text.length > max) throw new ApiError(400, `"${field}" is too long (max ${max} characters)`)
+    patch[field] = text || null
+  }
+  if (!Object.keys(patch).length) throw new ApiError(400, 'Nothing to update: send at least one profile field')
+  if ('fullName' in patch && !patch.fullName) throw new ApiError(400, 'Full name cannot be empty')
+  if (patch.phone && digitCount(patch.phone) < 7) throw new ApiError(400, 'Phone number needs at least 7 digits')
+
+  const role = await getUserRole(user.id)
+  if (role === 'main_admin' || role === 'hotel_admin') throw new ApiError(403, 'Staff profiles are managed in the admin panel, not here')
+  if (!role) throw new ApiError(404, 'This account has no guest profile yet')
+
+  const row = must(await clientFor(token).from('users').update(keysToSnake<Record<string, string | null>>(patch)).eq('id', user.id).select('*').single(), 'profile')
+  return c.json(keysToCamel({ profile: row }))
+})
+
+// ---------------------------------------------------------------------------
+// Staff (dashboard) endpoints. Every query runs as the staff member, so RLS
+// limits a hotel admin to their own hotels; the main admin sees all of them.
+// ---------------------------------------------------------------------------
+
+async function requireStaff(c: Context) {
+  const auth = await requireUser(c)
+  const role = await getUserRole(auth.user.id)
+  if (role !== 'main_admin' && role !== 'hotel_admin') {
+    throw new ApiError(403, 'This needs a staff account. Sign in through the staff login.')
+  }
+  return { ...auth, role, db: clientFor(auth.token) }
+}
+
+const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, is_active, created_at, ' +
+  'room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, images, ' +
+  'amenities:room_type_amenities(amenity:amenities(name, sort_order)), ' +
+  'hotel:hotels(id, slug, name, city, country, cover_image, star_rating))'
+
+type Row = Record<string, unknown>
+interface RawRoom extends Row {
+  room_number: string
+  room_type: Row & { amenities: { amenity: { name: string; sort_order: number } }[]; hotel: Row & { id: string; name: string } }
+}
+
+/** Average review rating per hotel, from the hotels_full view. */
+async function hotelRatings(db: SupabaseClient): Promise<Map<string, number | null>> {
+  const rows = must(await db.from('hotels_full').select('id, rating'), 'hotel ratings') as { id: string; rating: number | null }[]
+  return new Map(rows.map((r) => [r.id, r.rating]))
+}
+
+function shapeAdminRoom(raw: RawRoom, ratings: Map<string, number | null>) {
+  const { room_type: rt, ...room } = raw
+  const { amenities, hotel, ...type } = rt
+  return {
+    ...room,
+    hotel: { ...hotel, rating: ratings.get(hotel.id) ?? null },
+    room_type: {
+      ...type,
+      amenities: [...amenities].sort((a, b) => a.amenity.sort_order - b.amenity.sort_order).map((a) => a.amenity.name),
+    },
+  }
+}
+const byHotelThenNumber = (a: RawRoom, b: RawRoom) =>
+  a.room_type.hotel.name.localeCompare(b.room_type.hotel.name) || a.room_number.localeCompare(b.room_number, undefined, { numeric: true })
+
+app.get('/admin/rooms', async (c) => {
+  const { db } = await requireStaff(c)
+  const [rooms, ratings] = await Promise.all([db.from('rooms').select(ADMIN_ROOM_SELECT), hotelRatings(db)])
+  const items = (must(rooms, 'rooms') as unknown as RawRoom[]).sort(byHotelThenNumber).map((r) => shapeAdminRoom(r, ratings))
+  return c.json(keysToCamel({ items }))
+})
+
+app.get('/admin/rooms/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
+  const { db } = await requireStaff(c)
+  const [room, ratings] = await Promise.all([db.from('rooms').select(ADMIN_ROOM_SELECT).eq('id', id).maybeSingle(), hotelRatings(db)])
+  const row = must(room, 'room') as unknown as RawRoom | null
+  if (!row) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel(shapeAdminRoom(row, ratings)))
+})
+
+const ROOM_STATUSES = ['available', 'maintenance'] as const
+
+/** Until the admin panel (Stage 14), staff can only switch a room in and out of maintenance. */
+app.patch('/admin/rooms/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['status'])
+  if (!ROOM_STATUSES.includes(body.status as typeof ROOM_STATUSES[number])) {
+    throw new ApiError(400, `"status" must be one of: ${ROOM_STATUSES.join(', ')}`)
+  }
+  const res = await db.from('rooms').update({ status: body.status }).eq('id', id).select(ADMIN_ROOM_SELECT).maybeSingle()
+  const row = must(res, 'room') as unknown as RawRoom | null
+  if (!row) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel(shapeAdminRoom(row, await hotelRatings(db))))
+})
+
+// --- bookings at the front desk ---------------------------------------------------
+
+/**
+ * The front desk works with five states. In the database a stay in progress is "confirmed"
+ * (status 2) with checked_in_at set, and a finished stay is "completed" (3).
+ */
+const DESK_STATUSES = ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled'] as const
+type DeskStatus = typeof DESK_STATUSES[number]
+const DESK_LABEL: Record<DeskStatus, string> = {
+  pending: 'pending', confirmed: 'confirmed', checked_in: 'checked in', checked_out: 'checked out', cancelled: 'cancelled',
+}
+
+function deskStatus(b: { status_id: number; checked_in_at: string | null }): DeskStatus | 'failed' | 'expired' {
+  switch (b.status_id) {
+    case 1: return 'pending'
+    case 2: return b.checked_in_at ? 'checked_in' : 'confirmed'
+    case 3: return 'checked_out'
+    case 4: return 'cancelled'
+    case 5: return 'failed'
+    default: return 'expired'
+  }
+}
+
+/** Which moves the front desk may make. Anything else is refused with a 409 that says why. */
+const DESK_MOVES: Record<DeskStatus, DeskStatus[]> = {
+  pending: ['confirmed', 'checked_in', 'cancelled'],
+  confirmed: ['pending', 'checked_in', 'cancelled'],
+  checked_in: ['confirmed', 'checked_out'],
+  checked_out: ['checked_in'],
+  cancelled: ['pending', 'confirmed'],
+}
+
+const BOOKING_SELECT = 'id, reference, hotel_id, room_id, user_id, guest_name, guest_email, guest_phone, check_in, check_out, ' +
+  'adults, children, status_id, total, currency, notes, checked_in_at, checked_out_at, created_at, ' +
+  `user:users(id, full_name, email, phone, tier, created_at), room:rooms(${ADMIN_ROOM_SELECT})`
+
+interface RawBooking extends Row {
+  status_id: number
+  checked_in_at: string | null
+  guest_name: string
+  guest_email: string
+  guest_phone: string | null
+  created_at: string
+  user: (Row & { id: string }) | null
+  room: RawRoom
+}
+
+/** Guests are registered users, or (for bookings made without an account) the booking's contact details. */
+const contactGuestId = (email: string) => `contact:${email.toLowerCase()}`
+
+function shapeBooking(raw: RawBooking, ratings: Map<string, number | null>) {
+  const { user, room, ...b } = raw
+  const guest = user
+    ? { ...user, registered: true }
+    : {
+      id: contactGuestId(b.guest_email), full_name: b.guest_name, email: b.guest_email, phone: b.guest_phone,
+      tier: 'member', created_at: b.created_at, registered: false,
+    }
+  return { ...b, guest_id: guest.id, status: deskStatus(raw), room: shapeAdminRoom(room, ratings), guest }
+}
+
+app.get('/admin/bookings', async (c) => {
+  const { db } = await requireStaff(c)
+  // Failed and expired checkouts never held a room; they appear in the admin panel's payment views (Stage 14).
+  const [rows, ratings] = await Promise.all([
+    db.from('bookings').select(BOOKING_SELECT).in('status_id', [1, 2, 3, 4]).order('check_in', { ascending: false }),
+    hotelRatings(db),
+  ])
+  const items = (must(rows, 'bookings') as unknown as RawBooking[]).map((b) => shapeBooking(b, ratings))
+  return c.json(keysToCamel({ items }))
+})
+
+app.patch('/admin/bookings/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Booking id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['status'])
+  const to = body.status as DeskStatus
+  if (!DESK_STATUSES.includes(to)) throw new ApiError(400, `"status" must be one of: ${DESK_STATUSES.join(', ')}`)
+
+  const current = must(
+    await db.from('bookings').select('id, reference, status_id, checked_in_at').eq('id', id).maybeSingle(), 'booking',
+  ) as { reference: string; status_id: number; checked_in_at: string | null } | null
+  if (!current) throw new ApiError(404, 'Booking not found (or it belongs to a hotel you do not manage)')
+
+  const from = deskStatus(current)
+  if (from === 'failed' || from === 'expired') {
+    throw new ApiError(409, `Booking ${current.reference} ${from === 'failed' ? 'failed at payment' : 'expired before payment'} and can't be changed`)
+  }
+  if (from !== to && !DESK_MOVES[from].includes(to)) {
+    const hint = to === 'checked_out' ? ' Check the guest in first.' : ''
+    throw new ApiError(409, `Booking ${current.reference} is ${DESK_LABEL[from]}, so it can't be marked ${DESK_LABEL[to]}.${hint}`)
+  }
+
+  const now = new Date().toISOString()
+  const patch = {
+    pending: { status_id: 1, checked_in_at: null, checked_out_at: null },
+    confirmed: { status_id: 2, checked_in_at: null, checked_out_at: null },
+    checked_in: { status_id: 2, checked_in_at: current.checked_in_at ?? now, checked_out_at: null },
+    checked_out: { status_id: 3, checked_out_at: now },
+    cancelled: { status_id: 4 },
+  }[to]
+
+  // Re-confirming a cancelled booking can collide with a newer one; the exclusion constraint answers 409.
+  const [updated, ratings] = await Promise.all([
+    db.from('bookings').update(patch).eq('id', id).select(BOOKING_SELECT).single(),
+    hotelRatings(db),
+  ])
+  return c.json(keysToCamel(shapeBooking(must(updated, 'booking') as unknown as RawBooking, ratings)))
+})
+
+// --- guests -----------------------------------------------------------------------
+
+app.get('/admin/guests', async (c) => {
+  const { db } = await requireStaff(c)
+  const [users, contacts] = await Promise.all([
+    db.from('users').select('id, full_name, email, phone, tier, created_at'),
+    db.from('bookings').select('guest_name, guest_email, guest_phone, created_at').is('user_id', null).order('created_at'),
+  ])
+  const registered = (must(users, 'guests') as (Row & { email: string; full_name: string })[]).map((u) => ({ ...u, registered: true }))
+  const seen = new Set(registered.map((u) => u.email.toLowerCase()))
+  const walkIns: Row[] = []
+  for (const b of must(contacts, 'guests') as { guest_name: string; guest_email: string; guest_phone: string | null; created_at: string }[]) {
+    const key = b.guest_email.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    walkIns.push({
+      id: contactGuestId(b.guest_email), full_name: b.guest_name, email: b.guest_email, phone: b.guest_phone,
+      tier: 'member', created_at: b.created_at, registered: false,
+    })
+  }
+  const items = [...registered, ...walkIns].sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)))
+  return c.json(keysToCamel({ items }))
 })
 
 export { app }

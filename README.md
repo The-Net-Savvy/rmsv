@@ -11,7 +11,24 @@ npm install
 npm run dev        # http://localhost:5173
 ```
 
-With no `.env`, the app runs in **local demo mode**: any email/password signs in, and data (seeded rooms, guests, bookings) is kept in `localStorage`. Use "Reset demo data" in the sidebar to start over.
+With no `.env.local`, the app runs in **demo mode**: accounts, sessions and data (seeded rooms, guests, bookings) are kept in `localStorage`, and emails are written to the browser console instead of being sent. Use "Reset demo data" in the sidebar to start over.
+
+### Two kinds of account
+
+| Who | Sign in at | Lands on | Demo button |
+| --- | --- | --- | --- |
+| Guests (customers) | `/login`, `/register` | `/account` | "Continue as demo guest" |
+| Hotel staff | `/admin/login` | `/dashboard` | "Continue as demo manager" |
+
+The two sessions are stored under **separate keys** (`roomsville-auth-customer` and
+`roomsville-auth-staff` with Supabase, `roomsville:session:customer` / `:staff` in demo mode), so
+a guest and a staff member can be signed in side by side and signing out of one leaves the other.
+A staff account is refused on the guest login and vice versa. In demo mode any new email signs
+in; a registered demo account checks its password.
+
+To run against the local Supabase stack, put the local URL and anon key in `.env.local`
+(`supabase status -o env` prints `API_URL` and `ANON_KEY`), keep `supabase functions serve`
+running, and restart `npm run dev`.
 
 ## Database (Supabase)
 
@@ -38,10 +55,19 @@ the Docker daemon exposed on TCP on Windows and otherwise breaks `start` / `db r
 The local stack binds to all interfaces, so Studio (port 54323) is reachable from your
 network while it runs; stop it with `supabase stop` on untrusted networks.
 
-> **In transition (Stages 2–4):** the database now uses the multi-hotel model, but the
-> dashboard's Supabase mode still talks to the old single-property tables. Until Stage 4
-> rewires the API layer, run the app in **local demo mode** (no `.env`). The old schema is
+Registration stores name, phone (at least 7 digits) and address in the auth user's metadata;
+the `on_auth_user_created` trigger copies them into `public.users` in the same transaction.
+Accounts created with `app_metadata.staff = true` (service role only) get no guest profile.
+
+> **Dashboard with Supabase (since Stage 4):** the dashboard reads rooms, bookings and guests from
+> the multi-hotel schema through the staff endpoints below, and can check guests in and out, change
+> booking status and toggle maintenance. Adding or editing rooms, adding guests and front-desk
+> bookings are demo-mode only until the admin panel (Stage 14). The old single-property schema is
 > kept for reference in `supabase/legacy/`.
+
+> **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
+> "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
+> token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
 
 ## API (Edge Function `server`)
 
@@ -54,6 +80,12 @@ RLS decides what each caller sees.
 | --- | --- | --- | --- |
 | GET | `/health` | none | `{ status, version, database }` |
 | GET | `/me` | user | Signed-in user, role (`main_admin` / `hotel_admin` / `user`), profile |
+| PATCH | `/me` | guest | Update own profile: `fullName`, `phone` (≥ 7 digits), `addressLine`, `city`, `state`, `postalCode`, `country` |
+| GET | `/admin/rooms`, `/admin/rooms/:id` | staff | Physical rooms with room type and hotel (RLS: a hotel admin sees only their hotels) |
+| PATCH | `/admin/rooms/:id` | staff | `{ status: "available" \| "maintenance" }` only, until Stage 14 |
+| GET | `/admin/bookings` | staff | Bookings with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
+| PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
+| GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
 | GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice`, `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50) |
 | GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (with room count) + services |
@@ -70,7 +102,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed locally
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 37 end-to-end checks against the local stack
+npm run api:test          # 68 end-to-end checks against the local stack
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
 ```
@@ -78,6 +110,11 @@ npm run functions:check   # deno check + lint
 The frontend's `SeedLoader` calls `POST /seed` once per browser session when Supabase is
 configured. Default local accounts: `admin@roomsville.test` / `roomsville-admin` (main admin)
 and `guest@roomsville.test` / `roomsville-guest` (guest with a saved address).
+
+Email links (confirmation, password reset) and OAuth return to `/auth/callback`;
+`supabase/config.toml` allows `http://localhost:5173/**` for that. Reset emails land in the local
+mail catcher at http://127.0.0.1:54324. Google sign-in needs the Google provider enabled in the
+project; until then the button says so instead of redirecting.
 
 > Locally, Supabase's gateway answers CORS preflights itself with `*`. On hosted projects the
 > function's own allow-list (`ALLOWED_ORIGINS`) applies, which is why CORS is covered by the
@@ -104,7 +141,12 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | Path | What |
 | --- | --- |
 | `/` | Landing page |
-| `/login` | Sign in / sign up / "Continue with demo account" |
+| `/login` | Guest sign-in (email, Google, demo guest) |
+| `/register` | Guest registration: name, email, phone, password, address |
+| `/forgot-password`, `/reset-password` | Request a reset link; choose a new password |
+| `/auth/callback` | Finishes email-link and OAuth sign-ins, then goes to `next` or `/account` |
+| `/account` | Guest profile (view and edit) |
+| `/admin/login` | Staff sign-in (demo manager) |
 | `/dashboard` | Overview: occupancy, arrivals/departures with check-in/out, 14-day forecast, recent bookings |
 | `/dashboard/rooms` | Room inventory with category filters, search, add room |
 | `/dashboard/rooms/$roomId` | Room details, gallery, facilities, schedule calendar (booked nights blocked), booking form, maintenance toggle |
@@ -117,11 +159,14 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 ```
 src/
   router.tsx            route tree, guards, loaders (ensureQueryData)
-  lib/api.ts            one Api interface, two backends: localStorage + Supabase
-  lib/auth.ts           auth store (Supabase or local) + useAuth hook
+  lib/api.ts            one Api interface, two backends: localStorage + Edge Function
+  lib/auth.ts           guest + staff sessions (separate storage), useAuth / useStaffAuth
+  lib/http.ts           fetchAPI + authHeaders for the Edge Function
+  lib/case.ts           the client's only snake_case ⇄ camelCase converter
+  lib/types.ts          shared interfaces (dashboard, accounts, API shapes)
   lib/queries.ts        TanStack Query options and mutations
   components/           UI kit, Calendar, room cards
-  routes/               landing, login, dashboard/*
+  routes/               landing, auth/*, account/*, dashboard/*
 supabase/migrations/    schema, RLS policies, grants (timestamped)
 supabase/seed.sql       demo data (no-op when hotels exist)
 supabase/tests/         db-test.mjs (migration + RLS), api-test.mjs (Edge Function end-to-end)

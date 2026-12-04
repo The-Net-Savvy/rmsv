@@ -10,12 +10,12 @@
 import { execSync } from 'node:child_process'
 
 function stackEnv() {
-  if (process.env.API_URL && process.env.ANON_KEY) return { API_URL: process.env.API_URL, ANON_KEY: process.env.ANON_KEY }
+  if (process.env.API_URL && process.env.ANON_KEY) return { API_URL: process.env.API_URL, ANON_KEY: process.env.ANON_KEY, SERVICE_KEY: process.env.SERVICE_ROLE_KEY }
   const out = execSync('supabase status -o env', { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
   const get = (k) => out.match(new RegExp(`^${k}="?([^"\\n]*)"?`, 'm'))?.[1]
-  return { API_URL: get('API_URL'), ANON_KEY: get('ANON_KEY') }
+  return { API_URL: get('API_URL'), ANON_KEY: get('ANON_KEY'), SERVICE_KEY: get('SERVICE_ROLE_KEY') }
 }
-const { API_URL, ANON_KEY } = stackEnv()
+const { API_URL, ANON_KEY, SERVICE_KEY } = stackEnv()
 if (!API_URL || !ANON_KEY) throw new Error('Could not find API_URL / ANON_KEY. Is `supabase start` running?')
 const BASE = `${API_URL}/functions/v1/server`
 const ADMIN = { email: process.env.SEED_ADMIN_EMAIL ?? 'admin@roomsville.test', password: process.env.SEED_ADMIN_PASSWORD ?? 'roomsville-admin' }
@@ -29,11 +29,14 @@ function check(name, ok, detail = '') {
   console.log(`${ok ? '✓' : '✗'} ${name}${!ok && detail ? ` — ${detail}` : ''}`)
 }
 
-async function call(path, { method = 'GET', token = ANON_KEY, headers = {}, body } = {}) {
+async function call(path, { method = 'GET', token = ANON_KEY, headers = {}, body, json: payload } = {}) {
   const res = await fetch(`${BASE}${path}`, {
     method,
-    headers: { apikey: ANON_KEY, ...(token ? { Authorization: `Bearer ${token}` } : {}), ...headers },
-    body,
+    headers: {
+      apikey: ANON_KEY, ...(token ? { Authorization: `Bearer ${token}` } : {}),
+      ...(payload !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers,
+    },
+    body: payload !== undefined ? JSON.stringify(payload) : body,
   })
   const text = await res.text()
   let json
@@ -151,6 +154,101 @@ r = await call('/amenities?scope=room')
 check('scope=room → room + both amenities only', r.status === 200 && r.json.items.length > 0 && r.json.items.every((a) => a.scope !== 'hotel'), show(r))
 r = await call('/amenities?scope=spaceship')
 check('invalid scope → 400', isErr(r, 400, /scope/), show(r))
+
+// --- my profile (Stage 4) ---------------------------------------------------------------
+r = await call('/me', { method: 'PATCH', token: null, json: { city: 'Abuja' } })
+check('PATCH /me without a token → 401', isErr(r, 401, /sign in/i), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, json: { phone: '12-34' } })
+check('PATCH /me with a short phone → 400 naming the 7-digit rule', isErr(r, 400, /7 digits/), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, json: { tier: 'superstar' } })
+check('PATCH /me cannot set tier (unknown field → 400)', isErr(r, 400, /Unknown field: tier/), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, body: 'city=Abuja' })
+check('PATCH /me without JSON → 400', isErr(r, 400, /JSON/), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, json: { city: 'Abuja', addressLine: '  2 Unity Close  ' } })
+check('PATCH /me updates and trims the guest profile', r.status === 200 && r.json.profile?.city === 'Abuja' && r.json.profile.addressLine === '2 Unity Close', show(r))
+await call('/me', { method: 'PATCH', token: guestToken, json: { city: 'Lagos', addressLine: '18 Adeola Odeku Street' } })
+r = await call('/me', { method: 'PATCH', token: adminToken, json: { fullName: 'X' } })
+check('PATCH /me as staff → 403 (managed in the admin panel)', isErr(r, 403, /admin panel/), show(r))
+
+// --- registration: metadata becomes the users row (sign-up trigger) ------------------------
+const regEmail = `reg-${Date.now()}@roomsville.test`
+const signup = await fetch(`${API_URL}/auth/v1/signup`, {
+  method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' },
+  body: JSON.stringify({
+    email: regEmail, password: 'register-test-1',
+    data: { full_name: 'Reg Tester', phone: '+234 803 000 1111', address_line: '9 Broad Street', city: 'Lagos', state: 'Lagos', postal_code: '100001', country: 'Nigeria' },
+  }),
+}).then((x) => x.json())
+const regToken = signup.access_token ?? signup.session?.access_token
+const regId = signup.user?.id ?? signup.id
+check('sign-up returns a session (email confirmation off locally)', !!regToken, JSON.stringify(signup).slice(0, 160))
+if (regToken) {
+  r = await call('/me', { token: regToken })
+  check('new account → role user with phone and address from registration', r.status === 200 && r.json.role === 'user' &&
+    r.json.profile?.fullName === 'Reg Tester' && r.json.profile.phone === '+234 803 000 1111' && r.json.profile.addressLine === '9 Broad Street' && r.json.profile.country === 'Nigeria', show(r))
+}
+if (regId && SERVICE_KEY) {
+  const del = await fetch(`${API_URL}/auth/v1/admin/users/${regId}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
+  check('test account cleaned up', del.ok, String(del.status))
+}
+
+// --- staff: rooms ---------------------------------------------------------------------------
+r = await call('/admin/rooms', { token: guestToken })
+check('GET /admin/rooms as a guest → 403', isErr(r, 403, /staff/), show(r))
+r = await call('/admin/rooms', { token: null })
+check('GET /admin/rooms signed out → 401', isErr(r, 401), show(r))
+r = await call('/admin/rooms', { token: adminToken })
+const rooms = r.json.items ?? []
+check('GET /admin/rooms as main admin → all 61 rooms', r.status === 200 && rooms.length === 61, show(r))
+check('rooms carry hotel + roomType (camelCase, amenity names)', rooms.every((x) => x.hotel?.name && x.roomType?.basePrice !== undefined && Array.isArray(x.roomType.amenities) && typeof (x.roomType.amenities[0] ?? '') === 'string' && 'roomNumber' in x))
+const room = rooms.find((x) => x.status === 'available')
+r = await call(`/admin/rooms/${room.id}`, { token: adminToken })
+check('GET /admin/rooms/:id → the room', r.status === 200 && r.json.id === room.id && r.json.hotel.id === room.hotel.id, show(r))
+r = await call('/admin/rooms/nope', { token: adminToken })
+check('GET /admin/rooms/:id with a bad id → 400', isErr(r, 400, /UUID/), show(r))
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { status: 'maintenance' } })
+check('PATCH /admin/rooms/:id → maintenance', r.status === 200 && r.json.status === 'maintenance', show(r))
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { status: 'available' } })
+check('PATCH /admin/rooms/:id → back to available', r.status === 200 && r.json.status === 'available', show(r))
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { roomNumber: '999' } })
+check('PATCH /admin/rooms/:id refuses other fields until Stage 14', isErr(r, 400, /Unknown field: roomNumber/), show(r))
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { status: 'closed' } })
+check('PATCH /admin/rooms/:id with a bad status → 400', isErr(r, 400, /available, maintenance/), show(r))
+
+// --- staff: bookings ---------------------------------------------------------------------------
+r = await call('/admin/bookings', { token: guestToken })
+check('GET /admin/bookings as a guest → 403', isErr(r, 403), show(r))
+r = await call('/admin/bookings', { token: adminToken })
+const bookings = r.json.items ?? []
+const DESK = ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled']
+check('GET /admin/bookings → seeded bookings with desk status, room and guest', r.status === 200 && bookings.length >= 11 &&
+  bookings.every((b) => DESK.includes(b.status) && b.room?.hotel && b.guest?.email && b.guestId === b.guest.id), show(r))
+const conf = bookings.find((b) => b.status === 'confirmed')
+r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'checked_in' } })
+check('confirmed → checked_in sets checkedInAt', r.status === 200 && r.json.status === 'checked_in' && r.json.statusId === 2 && !!r.json.checkedInAt, show(r))
+r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'checked_out' } })
+check('checked_in → checked_out completes the stay (status 3)', r.status === 200 && r.json.status === 'checked_out' && r.json.statusId === 3 && !!r.json.checkedOutAt, show(r))
+r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'cancelled' } })
+check('checked_out → cancelled is refused with a 409 naming the states', isErr(r, 409, /is checked out, so it can't be marked cancelled/), show(r))
+await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'checked_in' } })
+r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'confirmed' } })
+check('booking restored to confirmed (checkedInAt cleared)', r.status === 200 && r.json.status === 'confirmed' && r.json.checkedInAt === null, show(r))
+r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'done' } })
+check('invalid booking status → 400 listing the states', isErr(r, 400, /pending, confirmed, checked_in/), show(r))
+r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: guestToken, json: { status: 'cancelled' } })
+check('a guest cannot change bookings through the staff endpoint → 403', isErr(r, 403), show(r))
+r = await call('/admin/bookings/00000000-0000-4000-8000-000000000000', { method: 'PATCH', token: adminToken, json: { status: 'cancelled' } })
+check('unknown booking → 404', isErr(r, 404, /Booking not found/), show(r))
+
+// --- staff: guests -----------------------------------------------------------------------------
+r = await call('/admin/guests', { token: adminToken })
+const guests = r.json.items ?? []
+check('GET /admin/guests → registered users and walk-in contacts, deduped by email', r.status === 200 &&
+  guests.some((g) => g.email === GUEST.email && g.registered) &&
+  new Set(guests.map((g) => g.email.toLowerCase())).size === guests.length, show(r))
+check('every booking guest appears in the guest list', bookings.every((b) => guests.some((g) => g.id === b.guestId)))
+r = await call('/admin/guests', { token: guestToken })
+check('GET /admin/guests as a guest → 403', isErr(r, 403), show(r))
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {

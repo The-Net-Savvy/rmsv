@@ -41,7 +41,7 @@ async function connect() {
     create role service_role nologin bypassrls;
     create schema auth;
     create schema extensions;
-    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}');
+    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}', raw_app_meta_data jsonb default '{}');
     create function auth.uid() returns uuid language sql stable as
       $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth, extensions, public to anon, authenticated, service_role;
@@ -113,16 +113,39 @@ const U = {
   bob: '00000000-0000-4000-8000-000000000004',
 }
 await db.exec(`
-  insert into auth.users (id, email) values
-    ('${U.main}', 'admin@example.com'), ('${U.ekoAdmin}', 'eko.admin@example.com'),
-    ('${U.alice}', 'alice@example.com'), ('${U.bob}', 'bob@example.com');
+  insert into auth.users (id, email, raw_app_meta_data) values
+    ('${U.main}', 'admin@example.com', '{"staff": true}'), ('${U.ekoAdmin}', 'eko.admin@example.com', '{"staff": true}'),
+    ('${U.alice}', 'alice@example.com', '{}'), ('${U.bob}', 'bob@example.com', '{}');
   insert into admins (id, email, full_name, role) values
     ('${U.main}', 'admin@example.com', 'Main Admin', 'main_admin'),
     ('${U.ekoAdmin}', 'eko.admin@example.com', 'Eko Admin', 'hotel_admin');
   insert into admin_hotels (admin_id, hotel_id) select '${U.ekoAdmin}', id from hotels where slug = 'eko-bay-suites';
-  insert into users (id, email, full_name) values
-    ('${U.alice}', 'alice@example.com', 'Alice Guest'), ('${U.bob}', 'bob@example.com', 'Bob Guest');
+  -- The sign-up trigger already created these profiles; give them proper names.
+  update users set full_name = 'Alice Guest' where id = '${U.alice}';
+  update users set full_name = 'Bob Guest' where id = '${U.bob}';
 `)
+
+// --- sign-up trigger (Stage 4) -------------------------------------------------------
+check('sign-up trigger creates a profile for each customer', (await one(`select count(*)::int n from users where id in ('${U.alice}', '${U.bob}')`)).n === 2)
+check('sign-up trigger skips staff accounts', (await one(`select count(*)::int n from users where id in ('${U.main}', '${U.ekoAdmin}')`)).n === 0)
+const carol = '00000000-0000-4000-8000-000000000005'
+await db.exec('savepoint signup')
+await db.exec(`insert into auth.users (id, email, raw_user_meta_data) values ('${carol}', 'carol@example.com',
+  '{"full_name": "Carol Lee", "phone": "+234 802 111 2233", "address_line": "4 Marina", "city": "Lagos", "state": "Lagos", "postal_code": "101001", "country": "Nigeria"}')`)
+const carolRow = await one(`select full_name, phone, address_line, city, country from users where id = '${carol}'`)
+check('registration metadata (name, phone, address) lands in the users row',
+  carolRow?.full_name === 'Carol Lee' && carolRow.phone === '+234 802 111 2233' && carolRow.address_line === '4 Marina' && carolRow.country === 'Nigeria', JSON.stringify(carolRow))
+await db.exec('rollback to savepoint signup')
+await db.exec(`insert into auth.users (id, email, raw_user_meta_data) values ('${carol}', 'carol@example.com', '{"phone": "12-34"}')`)
+const carolShort = await one(`select full_name, phone from users where id = '${carol}'`)
+check('a too-short phone in metadata does not block sign-up (stored as null)', carolShort?.phone === null && carolShort.full_name === 'carol', JSON.stringify(carolShort))
+await db.exec('rollback to savepoint signup')
+let t = await attempt('authenticated', U.alice, `update users set phone = '123' where id = '${U.alice}'`)
+check('profile phone needs at least 7 digits', !t.ok && t.code === '23514', t.code)
+t = await attempt('authenticated', U.alice, `update users set phone = '+1 (415) 555-0100', address_line = '1 Market St' where id = '${U.alice}'`)
+check('guest can update own phone and address', t.ok && t.affected === 1, t.message)
+t = await attempt('authenticated', U.alice, `select app.handle_new_auth_user()`)
+check('clients cannot call the sign-up trigger function', !t.ok, t.message)
 const eko = await one(`select id from hotels where slug = 'eko-bay-suites'`)
 const valletta = await one(`select id from hotels where slug = 'harbour-house-valletta'`)
 const marrakech = await one(`select id from hotels where slug = 'medina-riad-marrakech'`)

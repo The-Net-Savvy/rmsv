@@ -71,3 +71,23 @@ Deno.test('a malformed hotel id is a 400, not a database error', async () => {
   const res = await req('/hotels/Bad_Slug!')
   assertEquals(res.status, 400)
 })
+
+Deno.test('staff endpoints need a signed-in user (401 before anything else)', async () => {
+  for (const path of ['/admin/rooms', '/admin/bookings', '/admin/guests']) {
+    const res = await req(path)
+    assertEquals(res.status, 401, path)
+    assertEquals(Object.keys(await res.json()), ['error'])
+  }
+})
+
+Deno.test('PATCH /me without a token is a 401 asking the user to sign in', async () => {
+  const res = await req('/me', { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: '{"city":"Abuja"}' })
+  assertEquals(res.status, 401)
+  assertEquals(await res.json(), { error: 'Sign in to continue' })
+})
+
+Deno.test('malformed ids on staff routes are rejected before any database call', async () => {
+  const res = await req('/admin/rooms/not-a-uuid')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Room id must be a UUID' })
+})

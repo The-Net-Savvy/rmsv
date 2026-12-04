@@ -4,6 +4,7 @@ import { Mail, Phone, Plus, Search } from 'lucide-react'
 import { Avatar, Button, Card, ErrorNote, Field, Input, Modal, Select, TierBadge } from '../../components/ui'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
 import { bookingsQuery, guestsQuery, useCreateGuest } from '../../lib/queries'
+import { api } from '../../lib/api'
 import { IMG } from '../../lib/seed'
 import type { Guest, GuestTier } from '../../lib/types'
 import { fmtDate, money } from '../../lib/utils'
@@ -17,18 +18,18 @@ export function GuestsPage() {
   const [adding, setAdding] = useState(false)
 
   const stats = (id: string) => {
-    const mine = bookings.filter((b) => b.guest_id === id && b.status !== 'cancelled')
+    const mine = bookings.filter((b) => b.guestId === id && b.status !== 'cancelled')
     return {
       stays: mine.length,
       spent: mine.reduce((s, b) => s + Number(b.total), 0),
-      last: mine.map((b) => b.check_in).sort().at(-1),
+      last: mine.map((b) => b.checkIn).sort().at(-1),
     }
   }
 
   const inHouse = bookings.filter((b) => b.status === 'checked_in').length
   const lifetime = bookings.filter((b) => b.status !== 'cancelled').reduce((s, b) => s + Number(b.total), 0)
 
-  const filtered = guests.filter((g) => (g.full_name + ' ' + g.email).toLowerCase().includes(q.trim().toLowerCase()))
+  const filtered = guests.filter((g) => (g.fullName + ' ' + g.email).toLowerCase().includes(q.trim().toLowerCase()))
   const pager = usePagination(filtered, 6, q)
 
   return (
@@ -40,7 +41,7 @@ export function GuestsPage() {
         title="Every guest,"
         accent="remembered."
         subtitle="Stays, lifetime spend and membership tier for everyone who has booked with you."
-        action={<BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add guest</BannerButton>}
+        action={api.supports.addGuests && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add guest</BannerButton>}
         aside={<BannerStats items={[
           { label: 'Guests', value: guests.length },
           { label: 'Superstars', value: guests.filter((g) => g.tier === 'superstar').length },
@@ -62,9 +63,9 @@ export function GuestsPage() {
           return (
             <Card key={g.id} className="p-5">
               <div className="flex items-start gap-3">
-                <Avatar name={g.full_name} className="size-14" />
+                <Avatar name={g.fullName} className="size-14" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-text">{g.full_name}</p>
+                  <p className="truncate font-medium text-text">{g.fullName}</p>
                   <p className="truncate text-xs text-subtle">{g.email}</p>
                   <div className="mt-2"><TierBadge tier={g.tier} /></div>
                 </div>
@@ -92,7 +93,7 @@ export function GuestsPage() {
 
 export function AddGuestModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated?: (g: Guest) => void }) {
   const create = useCreateGuest()
-  const [form, setForm] = useState({ full_name: '', email: '', phone: '', tier: 'member' as GuestTier })
+  const [form, setForm] = useState({ fullName: '', email: '', phone: '', tier: 'member' as GuestTier })
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -102,9 +103,9 @@ export function AddGuestModal({ open, onClose, onCreated }: { open: boolean; onC
     } catch {
       return // shown inline from create.error
     }
-    toast.success(`${g.full_name} added to guests`)
+    toast.success(`${g.fullName} added to guests`)
     onCreated?.(g)
-    setForm({ full_name: '', email: '', phone: '', tier: 'member' })
+    setForm({ fullName: '', email: '', phone: '', tier: 'member' })
     create.reset()
     onClose()
   }
@@ -112,7 +113,7 @@ export function AddGuestModal({ open, onClose, onCreated }: { open: boolean; onC
   return (
     <Modal open={open} onClose={onClose} title="Add a guest">
       <form onSubmit={submit} className="space-y-4">
-        <Field label="Full name"><Input required value={form.full_name} onChange={(e) => setForm({ ...form, full_name: e.target.value })} /></Field>
+        <Field label="Full name"><Input required value={form.fullName} onChange={(e) => setForm({ ...form, fullName: e.target.value })} /></Field>
         <Field label="Email"><Input type="email" required value={form.email} onChange={(e) => setForm({ ...form, email: e.target.value })} /></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Phone"><Input value={form.phone} onChange={(e) => setForm({ ...form, phone: e.target.value })} placeholder="Optional" /></Field>

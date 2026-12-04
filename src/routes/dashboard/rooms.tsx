@@ -5,6 +5,7 @@ import { RoomCard } from '../../components/RoomCard'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
 import { Button, ErrorNote, FACILITIES, Field, Input, Modal, Select } from '../../components/ui'
 import { roomsQuery, useCreateRoom, useUpdateRoom } from '../../lib/queries'
+import { api } from '../../lib/api'
 import { IMG } from '../../lib/seed'
 import { BED_PRESETS, CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT, type Room, type RoomCategory } from '../../lib/types'
 import { cn, money } from '../../lib/utils'
@@ -33,7 +34,7 @@ export function RoomsPage() {
         title="Every room,"
         accent="ready to book."
         subtitle={`${rooms.length} rooms across ${new Set(rooms.map((r) => r.location)).size} locations, from courtyard standards to overwater villas.`}
-        action={<BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add room</BannerButton>}
+        action={api.supports.editRooms && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add room</BannerButton>}
         aside={<BannerStats items={[
           { label: 'Rooms', value: rooms.length },
           { label: 'Avg / night', value: money(avgRate) },
@@ -96,8 +97,8 @@ export function RoomFormModal({ open, onClose, room }: { open: boolean; onClose:
     image: room?.image ?? IMAGE_CHOICES[0]!,
     facilities: room?.facilities ?? (['wifi', 'ac'] as string[]),
     beds: room ? room.beds ?? '' : BED_PRESETS[0]!,
-    check_in_time: room?.check_in_time?.slice(0, 5) ?? DEFAULT_CHECK_IN,
-    check_out_time: room?.check_out_time?.slice(0, 5) ?? DEFAULT_CHECK_OUT,
+    checkInTime: room?.checkInTime?.slice(0, 5) ?? DEFAULT_CHECK_IN,
+    checkOutTime: room?.checkOutTime?.slice(0, 5) ?? DEFAULT_CHECK_OUT,
   })
   const [form, setForm] = useState(initial)
   const [wasOpen, setWasOpen] = useState(open)
@@ -106,7 +107,7 @@ export function RoomFormModal({ open, onClose, room }: { open: boolean; onClose:
     setWasOpen(open)
     if (open) { setForm(initial()); mutation.reset() }
   }
-  const timesInvalid = form.check_out_time >= form.check_in_time
+  const timesInvalid = form.checkOutTime >= form.checkInTime
   const set = <K extends keyof typeof form>(k: K, v: (typeof form)[K]) => setForm((f) => ({ ...f, [k]: v }))
   const photos = room && !IMAGE_CHOICES.includes(room.image) ? [room.image, ...IMAGE_CHOICES] : IMAGE_CHOICES
 
@@ -160,10 +161,10 @@ export function RoomFormModal({ open, onClose, room }: { open: boolean; onClose:
         </Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label="Check-in from">
-            <Input type="time" required value={form.check_in_time} onChange={(e) => set('check_in_time', e.target.value)} />
+            <Input type="time" required value={form.checkInTime} onChange={(e) => set('checkInTime', e.target.value)} />
           </Field>
           <Field label="Check-out by">
-            <Input type="time" required value={form.check_out_time} onChange={(e) => set('check_out_time', e.target.value)} />
+            <Input type="time" required value={form.checkOutTime} onChange={(e) => set('checkOutTime', e.target.value)} />
           </Field>
         </div>
         {timesInvalid && <ErrorNote>Check-out time should be earlier in the day than check-in time.</ErrorNote>}

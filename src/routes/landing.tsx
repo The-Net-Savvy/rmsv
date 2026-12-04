@@ -36,8 +36,8 @@ function Nav() {
         </nav>
         <div className="flex items-center gap-2">
           <ThemeToggle className="border-transparent bg-transparent hover:bg-surface" />
-          <Link to="/login" className="hidden rounded-2xl px-4 py-2.5 text-sm font-semibold text-muted hover:bg-surface sm:block">Sign in</Link>
-          <Link to="/login" className="inline-flex items-center gap-2 rounded-2xl bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-12px_var(--color-primary)] transition hover:bg-primary-hover">
+          <Link to="/login" className="hidden rounded-2xl px-4 py-2.5 text-sm font-semibold text-muted hover:bg-surface sm:block">Guest sign in</Link>
+          <Link to="/admin/login" className="inline-flex items-center gap-2 rounded-2xl bg-primary px-4 py-2.5 text-sm font-semibold text-white shadow-[0_10px_24px_-12px_var(--color-primary)] transition hover:bg-primary-hover">
             Try the demo <ArrowRight className="size-4" />
           </Link>
         </div>
@@ -92,7 +92,7 @@ function Hero() {
                 Rooms, availability, bookings and guests in one calm workspace — built for boutique hotels that care how things feel.
               </p>
               <div className="mt-8 flex flex-wrap items-center gap-3">
-                <Link to="/login" className="group inline-flex h-14 items-center gap-3 rounded-full bg-highlight pl-7 pr-2 font-bold text-black transition hover:brightness-105">
+                <Link to="/admin/login" className="group inline-flex h-14 items-center gap-3 rounded-full bg-highlight pl-7 pr-2 font-bold text-black transition hover:brightness-105">
                   Open the demo
                   <span className="grid size-10 place-items-center rounded-full bg-black text-highlight transition group-hover:translate-x-0.5">
                     <ArrowRight className="size-5" />
@@ -149,7 +149,7 @@ function Hero() {
             { icon: CalendarDays, label: 'Check out', value: day(5) },
             { icon: Users, label: 'Guests', value: '2 adults' },
           ].map(({ icon: Icon, label, value }) => (
-            <Link key={label} to="/login" className="flex items-center gap-3 rounded-2xl px-4 py-3 transition hover:bg-surface-2">
+            <Link key={label} to="/admin/login" className="flex items-center gap-3 rounded-2xl px-4 py-3 transition hover:bg-surface-2">
               <span className="hidden size-10 shrink-0 place-items-center rounded-xl bg-primary-soft text-primary sm:grid"><Icon className="size-4" /></span>
               <span className="min-w-0">
                 <span className="block text-[11px] font-medium uppercase tracking-wider text-subtle">{label}</span>
@@ -157,7 +157,7 @@ function Hero() {
               </span>
             </Link>
           ))}
-          <Link to="/login" className="col-span-2 inline-flex h-14 items-center justify-center gap-2 rounded-[20px] bg-primary px-7 font-semibold text-white transition hover:bg-primary-hover md:col-span-1 md:h-auto">
+          <Link to="/admin/login" className="col-span-2 inline-flex h-14 items-center justify-center gap-2 rounded-[20px] bg-primary px-7 font-semibold text-white transition hover:bg-primary-hover md:col-span-1 md:h-auto">
             <Search className="size-4" /> Check availability
           </Link>
         </div>
@@ -176,7 +176,7 @@ function Showcase() {
           <p className="text-sm font-semibold text-accent">Room inventory</p>
           <h2 className="mt-2 text-3xl font-bold tracking-tight text-strong">Category</h2>
         </div>
-        <Link to="/login" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
+        <Link to="/admin/login" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
       </div>
       <div className="no-scrollbar -mx-4 mt-6 flex gap-3 overflow-x-auto px-4 sm:mx-0 sm:px-0">
         {[{ value: 'all' as const, label: 'All rooms' }, ...CATEGORIES].map((c) => (
@@ -258,7 +258,7 @@ function Destinations() {
     <section id="destinations" className="mx-auto max-w-7xl scroll-mt-24 px-4 pt-20 sm:px-6">
       <div className="flex items-end justify-between">
         <h2 className="text-3xl font-bold tracking-tight text-strong">Popular Destination</h2>
-        <Link to="/login" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
+        <Link to="/admin/login" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
       </div>
       <div className="mt-6 grid gap-4 md:grid-cols-3">
         {picks.map((r) => <RoomRow key={r.id} room={r} />)}
@@ -281,7 +281,7 @@ function Cta() {
           <h2 className="text-3xl font-bold tracking-tight sm:text-4xl">See it with real data in one click.</h2>
           <p className="mx-auto mt-3 max-w-lg text-primary-tint">No sign-up needed — the demo account comes with rooms, guests and a full booking calendar.</p>
           <div className="mt-8 flex flex-wrap justify-center gap-3">
-            <Link to="/login" className="inline-flex h-14 items-center gap-2 rounded-2xl bg-surface px-7 font-semibold text-primary transition hover:bg-primary-soft">
+            <Link to="/admin/login" className="inline-flex h-14 items-center gap-2 rounded-2xl bg-surface px-7 font-semibold text-primary transition hover:bg-primary-soft">
               Launch demo <ArrowRight className="size-5" />
             </Link>
             <span className="inline-flex h-14 items-center gap-2 rounded-2xl bg-white/15 px-5 text-sm backdrop-blur">

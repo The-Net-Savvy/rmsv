@@ -2,9 +2,15 @@ import { QueryClient } from '@tanstack/react-query'
 import {
   Link, Outlet, createRootRouteWithContext, createRoute, createRouter, redirect,
 } from '@tanstack/react-router'
-import { auth } from './lib/auth'
+import { customerAuth, staffAuth } from './lib/auth'
 import { LandingPage } from './routes/landing'
-import { LoginPage } from './routes/login'
+import { LoginPage } from './routes/auth/login'
+import { RegisterPage } from './routes/auth/register'
+import { ForgotPasswordPage } from './routes/auth/forgot-password'
+import { ResetPasswordPage } from './routes/auth/reset-password'
+import { AuthCallbackPage, safeNext } from './routes/auth/callback'
+import { AdminLoginPage } from './routes/auth/admin-login'
+import { AccountPage } from './routes/account/account'
 import { DashboardLayout } from './routes/dashboard/layout'
 import { OverviewPage } from './routes/dashboard/overview'
 import { RoomsPage } from './routes/dashboard/rooms'
@@ -26,22 +32,72 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
 
 const landingRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: LandingPage })
 
+/** `?redirect=/somewhere` brings a guest back after signing in (same-site paths only). */
+const redirectSearch = (s: Record<string, unknown>): { redirect?: string } => ({ redirect: safeNext(s.redirect) })
+
+// --- guest (customer) auth -------------------------------------------------------------
+
 const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  beforeLoad: async () => {
-    await auth.ready()
-    if (auth.user) throw redirect({ to: '/dashboard' })
+  validateSearch: redirectSearch,
+  beforeLoad: async ({ search }) => {
+    await customerAuth.ready()
+    if (customerAuth.user) throw redirect({ to: search.redirect ?? '/account' })
   },
   component: LoginPage,
+})
+
+const registerRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/register',
+  validateSearch: redirectSearch,
+  beforeLoad: async ({ search }) => {
+    await customerAuth.ready()
+    if (customerAuth.user) throw redirect({ to: search.redirect ?? '/account' })
+  },
+  component: RegisterPage,
+})
+
+const forgotPasswordRoute = createRoute({ getParentRoute: () => rootRoute, path: '/forgot-password', component: ForgotPasswordPage })
+
+const resetPasswordRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/reset-password',
+  validateSearch: (s: Record<string, unknown>): { email?: string } => ({ email: typeof s.email === 'string' ? s.email : undefined }),
+  component: ResetPasswordPage,
+})
+
+const authCallbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/auth/callback', component: AuthCallbackPage })
+
+const accountRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/account',
+  beforeLoad: async ({ location }) => {
+    await customerAuth.ready()
+    if (!customerAuth.user) throw redirect({ to: '/login', search: { redirect: location.href } })
+  },
+  component: AccountPage,
+})
+
+// --- staff auth and dashboard --------------------------------------------------------
+
+const adminLoginRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/admin/login',
+  beforeLoad: async () => {
+    await staffAuth.ready()
+    if (staffAuth.user) throw redirect({ to: '/dashboard' })
+  },
+  component: AdminLoginPage,
 })
 
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/dashboard',
   beforeLoad: async () => {
-    await auth.ready()
-    if (!auth.user) throw redirect({ to: '/login' })
+    await staffAuth.ready()
+    if (!staffAuth.user) throw redirect({ to: '/admin/login' })
   },
   component: DashboardLayout,
 })
@@ -97,6 +153,12 @@ const designRoute = createRoute({
 const routeTree = rootRoute.addChildren([
   landingRoute,
   loginRoute,
+  registerRoute,
+  forgotPasswordRoute,
+  resetPasswordRoute,
+  authCallbackRoute,
+  accountRoute,
+  adminLoginRoute,
   dashboardRoute.addChildren([overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, designRoute]),
 ])
 

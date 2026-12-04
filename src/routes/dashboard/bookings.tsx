@@ -24,7 +24,7 @@ const FILTERS: { value: Filter; label: string }[] = [
 
 const matches = (b: BookingWithRelations, f: Filter, today: string) => {
   switch (f) {
-    case 'upcoming': return (b.status === 'pending' || b.status === 'confirmed') && b.check_out >= today
+    case 'upcoming': return (b.status === 'pending' || b.status === 'confirmed') && b.checkOut >= today
     case 'in_house': return b.status === 'checked_in'
     case 'past': return b.status === 'checked_out'
     case 'cancelled': return b.status === 'cancelled'
@@ -42,7 +42,7 @@ export function BookingsPage() {
     .reduce((s, b) => s + Number(b.total), 0)
   const rows = bookings
     .filter((b) => matches(b, filter, today))
-    .sort((a, b) => (filter === 'upcoming' ? a.check_in.localeCompare(b.check_in) : b.check_in.localeCompare(a.check_in)))
+    .sort((a, b) => (filter === 'upcoming' ? a.checkIn.localeCompare(b.checkIn) : b.checkIn.localeCompare(a.checkIn)))
   const pager = usePagination(rows, PAGE_SIZE, filter)
 
   return (
@@ -99,22 +99,22 @@ export function BookingsPage() {
                   <tr key={b.id} className="transition hover:bg-surface-2/60">
                     <td className="px-6 py-3.5">
                       <div className="flex items-center gap-3">
-                        <Avatar name={b.guest.full_name} className="size-10 rounded-xl" />
+                        <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
                         <div className="min-w-0">
-                          <p className="truncate font-medium text-text">{b.guest.full_name}</p>
+                          <p className="truncate font-medium text-text">{b.guest.fullName}</p>
                           <p className="truncate text-xs text-subtle">{b.guest.email}</p>
                         </div>
                       </div>
                     </td>
                     <td className="px-4 py-3.5">
-                      <Link to="/dashboard/rooms/$roomId" params={{ roomId: b.room_id }} className="flex items-center gap-3 hover:text-primary">
+                      <Link to="/dashboard/rooms/$roomId" params={{ roomId: b.roomId }} className="flex items-center gap-3 hover:text-primary">
                         <Img src={b.room.image.replace('w=1200', 'w=120')} alt="" className="size-10 rounded-xl" />
                         <span className="font-medium">{b.room.name}</span>
                       </Link>
                     </td>
                     <td className="whitespace-nowrap px-4 py-3.5 text-muted">
-                      {fmtRange(b.check_in, b.check_out)}
-                      <span className="block text-xs text-subtle">{nightsBetween(b.check_in, b.check_out)} nights</span>
+                      {fmtRange(b.checkIn, b.checkOut)}
+                      <span className="block text-xs text-subtle">{nightsBetween(b.checkIn, b.checkOut)} nights</span>
                     </td>
                     <td className="px-4 py-3.5 text-right font-semibold text-text">{money(Number(b.total))}</td>
                     <td className="px-4 py-3.5"><StatusBadge status={b.status} /></td>
@@ -128,10 +128,10 @@ export function BookingsPage() {
               {pager.pageItems.map((b) => (
                 <li key={b.id} className="space-y-3 p-4">
                   <div className="flex items-center gap-3">
-                    <Avatar name={b.guest.full_name} className="size-10 rounded-xl" />
+                    <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
                     <div className="min-w-0 flex-1">
-                      <p className="truncate font-medium text-text">{b.guest.full_name}</p>
-                      <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.check_in, b.check_out)}</p>
+                      <p className="truncate font-medium text-text">{b.guest.fullName}</p>
+                      <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
                     </div>
                     <p className="font-semibold text-text">{money(Number(b.total))}</p>
                   </div>

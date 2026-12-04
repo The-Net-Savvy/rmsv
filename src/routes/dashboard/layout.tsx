@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
-import { auth, useAuth } from '../../lib/auth'
+import { useStaffAuth } from '../../lib/auth'
 import { cn } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 
@@ -18,14 +18,14 @@ const NAV = [
 ] as const
 
 export function DashboardLayout() {
-  const { user } = useAuth()
+  const { user, logout } = useStaffAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [resetting, setResetting] = useState(false)
 
   async function signOut() {
-    await auth.signOut()
-    navigate({ to: '/' })
+    await logout()
+    navigate({ to: '/admin/login' })
   }
 
   async function resetData() {

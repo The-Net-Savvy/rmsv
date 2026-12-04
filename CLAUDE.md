@@ -82,6 +82,13 @@ plain text input). Never block a page because a key is missing.
 - After changes: `npm run functions:check`, `npm run functions:test`, and with the local
   stack running `npm run api:test`. Add checks for new endpoints to both test files.
 
+### Auth
+- Guests and staff have separate sessions: `customerAuth` / `useAuth()` (`/login`, `/account`) and
+  `staffAuth` / `useStaffAuth()` (`/admin/login`, `/dashboard`), each with its own storage key.
+  Dashboard code uses the staff session only. Roles come from `GET /me`, never from the client.
+- The client calls the Edge Function through `fetchAPI` (`lib/http.ts`); dashboard calls pass the
+  staff token so RLS scopes them. Guest profiles are created by the `on_auth_user_created` trigger.
+
 ### Errors
 - Error messages name the real cause (room taken, hotel inactive, session expired,
   duplicate attempt, network). Never collapse every failure into one generic message.

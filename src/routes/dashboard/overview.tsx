@@ -5,7 +5,7 @@ import { RoomRow } from '../../components/RoomCard'
 import { Avatar, Button, Card, StatusBadge } from '../../components/ui'
 import { BannerButtonInner, PageBanner, bannerButtonClass } from '../../components/PageBanner'
 import { IMG } from '../../lib/seed'
-import { useAuth } from '../../lib/auth'
+import { useStaffAuth } from '../../lib/auth'
 import { bookingsQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/queries'
 import type { BookingWithRelations } from '../../lib/types'
 import { addDays, cn, fmtRange, money, parseISO, toISO, todayISO } from '../../lib/utils'
@@ -14,24 +14,24 @@ import { toast } from '../../lib/toast'
 const isActive = (b: BookingWithRelations) => b.status !== 'cancelled' && b.status !== 'checked_out'
 
 export function OverviewPage() {
-  const { user } = useAuth()
+  const { user } = useStaffAuth()
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const { data: bookings } = useSuspenseQuery(bookingsQuery())
   const today = todayISO()
 
   const bookable = rooms.filter((r) => r.status === 'available')
   const occupiedOn = (iso: string) =>
-    new Set(bookings.filter((b) => isActive(b) && b.check_in <= iso && iso < b.check_out).map((b) => b.room_id)).size
+    new Set(bookings.filter((b) => isActive(b) && b.checkIn <= iso && iso < b.checkOut).map((b) => b.roomId)).size
   const occupiedToday = occupiedOn(today)
   const occupancy = bookable.length ? Math.round((occupiedToday / bookable.length) * 100) : 0
 
-  const arrivals = bookings.filter((b) => b.check_in === today && (b.status === 'pending' || b.status === 'confirmed'))
-  const departures = bookings.filter((b) => b.check_out === today && b.status === 'checked_in')
+  const arrivals = bookings.filter((b) => b.checkIn === today && (b.status === 'pending' || b.status === 'confirmed'))
+  const departures = bookings.filter((b) => b.checkOut === today && b.status === 'checked_in')
   const inHouse = bookings.filter((b) => b.status === 'checked_in')
 
   const monthKey = today.slice(0, 7)
   const revenue = bookings
-    .filter((b) => b.status !== 'cancelled' && b.check_in.startsWith(monthKey))
+    .filter((b) => b.status !== 'cancelled' && b.checkIn.startsWith(monthKey))
     .reduce((s, b) => s + Number(b.total), 0)
 
   const forecast = Array.from({ length: 14 }, (_, i) => {
@@ -39,7 +39,7 @@ export function OverviewPage() {
     return { iso, pct: bookable.length ? occupiedOn(iso) / bookable.length : 0 }
   })
 
-  const recent = [...bookings].sort((a, b) => b.created_at.localeCompare(a.created_at)).slice(0, 5)
+  const recent = [...bookings].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5)
   const topRooms = [...rooms].sort((a, b) => b.rating - a.rating || b.price - a.price).slice(0, 2)
 
   return (
@@ -109,10 +109,10 @@ export function OverviewPage() {
           <ul className="mt-4 divide-y divide-border">
             {recent.map((b) => (
               <li key={b.id} className="flex items-center gap-3 py-3">
-                <Avatar name={b.guest.full_name} className="size-10 rounded-xl" />
+                <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-text">{b.guest.full_name}</p>
-                  <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.check_in, b.check_out)}</p>
+                  <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
+                  <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
                 </div>
                 <span className="hidden text-sm font-semibold text-text sm:block">{money(Number(b.total))}</span>
                 <StatusBadge status={b.status} />
@@ -183,9 +183,9 @@ function DeskRow({ booking: b, kind }: { booking: BookingWithRelations; kind: 'a
   const update = useUpdateBookingStatus()
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-border/80 p-3">
-      <Avatar name={b.guest.full_name} className="size-10 rounded-xl" />
+      <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
       <div className="min-w-0 flex-1">
-        <p className="truncate text-sm font-medium text-text">{b.guest.full_name}</p>
+        <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
         <p className="truncate text-xs text-subtle">{kind === 'arrival' ? 'Arriving' : 'Departing'} · {b.room.name}</p>
       </div>
       <Button
@@ -193,7 +193,7 @@ function DeskRow({ booking: b, kind }: { booking: BookingWithRelations; kind: 'a
         variant={kind === 'arrival' ? 'success' : 'outline'}
         loading={update.isPending}
         onClick={() => update.mutate({ id: b.id, status: kind === 'arrival' ? 'checked_in' : 'checked_out' }, {
-          onSuccess: () => toast.success(`${b.guest.full_name} ${kind === 'arrival' ? 'checked in' : 'checked out'}`, { description: b.room.name }),
+          onSuccess: () => toast.success(`${b.guest.fullName} ${kind === 'arrival' ? 'checked in' : 'checked out'}`, { description: b.room.name }),
           onError: (err) => toast.fromError(err, kind === 'arrival' ? 'Check-in failed' : 'Check-out failed'),
         })}
       >

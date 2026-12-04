@@ -1,7 +1,10 @@
-import { isSupabaseConfigured, supabase } from './supabase'
+import { staffAuth } from './auth'
+import { ApiRequestError, fetchAPI } from './http'
+import { isSupabaseConfigured } from './supabase'
 import { makeSeedBookings, seedGuests, seedRooms } from './seed'
 import type {
-  Booking, BookingStatus, BookingWithRelations, Guest, NewBooking, NewGuest, NewRoom, Room,
+  AdminBooking, AdminGuest, AdminRoom, Booking, BookingStatus, BookingWithRelations, Guest, NewBooking, NewGuest, NewRoom,
+  Room, RoomCategory,
 } from './types'
 import { nightsBetween, overlaps, uid } from './utils'
 
@@ -16,6 +19,8 @@ export interface Api {
   createBooking(input: NewBooking): Promise<Booking>
   updateBookingStatus(id: string, status: BookingStatus): Promise<Booking>
   resetDemoData?(): Promise<void>
+  /** What this backend lets the dashboard do. With Supabase, editing arrives with the admin panel (Stage 14). */
+  supports: { editRooms: boolean; addGuests: boolean; createBookings: boolean }
 }
 
 export class BookingConflictError extends Error {
@@ -25,20 +30,21 @@ export class BookingConflictError extends Error {
 }
 
 const assertNoConflict = (existing: Booking[], input: NewBooking) => {
-  if (input.check_out <= input.check_in) throw new Error('Check-out must be after check-in.')
+  if (input.checkOut <= input.checkIn) throw new Error('Check-out must be after check-in.')
   const clash = existing.some(
-    (b) => b.room_id === input.room_id && b.status !== 'cancelled' &&
-      overlaps(b.check_in, b.check_out, input.check_in, input.check_out),
+    (b) => b.roomId === input.roomId && b.status !== 'cancelled' &&
+      overlaps(b.checkIn, b.checkOut, input.checkIn, input.checkOut),
   )
   if (clash) throw new BookingConflictError()
 }
 
-const byCheckInDesc = (a: Booking, b: Booking) => b.check_in.localeCompare(a.check_in)
+const byCheckInDesc = (a: Booking, b: Booking) => b.checkIn.localeCompare(a.checkIn)
 
 /* ---------------------------------------------------------------- local (browser) */
 
 interface LocalDb { rooms: Room[]; guests: Guest[]; bookings: Booking[] }
-const DB_KEY = 'roomsville:db:v1'
+const DB_KEY = 'roomsville:db:v2'
+try { localStorage.removeItem('roomsville:db:v1') } catch { /* v1 used snake_case fields */ }
 
 const freshDb = (): LocalDb => ({
   rooms: structuredClone(seedRooms),
@@ -69,7 +75,7 @@ const localApi: Api = {
   },
   async createRoom(input) {
     const db = load()
-    const room: Room = { ...input, id: uid(), created_at: new Date().toISOString() }
+    const room: Room = { ...input, id: uid(), createdAt: new Date().toISOString() }
     db.rooms.push(room); save(db)
     return latency(room)
   },
@@ -81,13 +87,13 @@ const localApi: Api = {
     return latency(room)
   },
   async listGuests() {
-    return latency([...load().guests].sort((a, b) => a.full_name.localeCompare(b.full_name)))
+    return latency([...load().guests].sort((a, b) => a.fullName.localeCompare(b.fullName)))
   },
   async createGuest(input) {
     const db = load()
     if (db.guests.some((g) => g.email.toLowerCase() === input.email.toLowerCase()))
       throw new Error('A guest with that email already exists.')
-    const guest: Guest = { ...input, id: uid(), created_at: new Date().toISOString() }
+    const guest: Guest = { ...input, id: uid(), createdAt: new Date().toISOString() }
     db.guests.push(guest); save(db)
     return latency(guest)
   },
@@ -96,8 +102,8 @@ const localApi: Api = {
     const rows = db.bookings
       .map((b) => ({
         ...b,
-        room: db.rooms.find((r) => r.id === b.room_id)!,
-        guest: db.guests.find((g) => g.id === b.guest_id)!,
+        room: db.rooms.find((r) => r.id === b.roomId)!,
+        guest: db.guests.find((g) => g.id === b.guestId)!,
       }))
       .filter((b) => b.room && b.guest)
       .sort(byCheckInDesc)
@@ -106,12 +112,12 @@ const localApi: Api = {
   async createBooking(input) {
     const db = load()
     assertNoConflict(db.bookings, input)
-    const room = db.rooms.find((r) => r.id === input.room_id)
+    const room = db.rooms.find((r) => r.id === input.roomId)
     if (!room) throw new Error('Room not found')
     const booking: Booking = {
       id: uid(), ...input, notes: input.notes ?? null, status: 'confirmed',
-      total: room.price * nightsBetween(input.check_in, input.check_out),
-      created_at: new Date().toISOString(),
+      total: room.price * nightsBetween(input.checkIn, input.checkOut),
+      createdAt: new Date().toISOString(),
     }
     db.bookings.push(booking); save(db)
     return latency(booking)
@@ -124,46 +130,83 @@ const localApi: Api = {
     return latency(b)
   },
   async resetDemoData() { save(freshDb()) },
+  supports: { editRooms: true, addGuests: true, createBookings: true },
 }
 
-/* ---------------------------------------------------------------- supabase */
+/* ---------------------------------------------------------------- supabase (via the Edge Function) */
 
-function must<T>(res: { data: T | null; error: { message: string; code?: string } | null }): T {
-  if (res.error) {
-    if (res.error.code === '23P01') throw new BookingConflictError() // exclusion_violation
-    throw new Error(res.error.message)
+/** Every dashboard call runs as the signed-in staff member, so RLS scopes it to their hotels. */
+async function staffToken() {
+  const token = await staffAuth.token()
+  if (!token) throw new ApiRequestError(401, 'Your staff session has expired. Sign in again.')
+  return token
+}
+const staffGet = async <T,>(path: string) => fetchAPI<T>(path, { token: await staffToken() })
+const staffPatch = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'PATCH', body, token: await staffToken() })
+
+const demoOnly = (what: string) =>
+  new Error(`${what} is only available in demo mode for now. With Supabase it arrives with the admin panel (Stage 14).`)
+
+/** The dashboard's room card describes a physical room through its room type and hotel. */
+function categoryOf(typeName: string): RoomCategory {
+  const n = typeName.toLowerCase()
+  if (n.includes('villa')) return 'villa'
+  if (n.includes('suite')) return 'suite'
+  if (n.includes('deluxe') || n.includes('premium') || n.includes('loft')) return 'deluxe'
+  return 'standard'
+}
+
+function toRoom(r: AdminRoom): Room {
+  const t = r.roomType
+  return {
+    id: r.id,
+    name: `${t.name} · ${r.roomNumber}`,
+    location: `${r.hotel.name}, ${r.hotel.city}`,
+    category: categoryOf(t.name),
+    price: Number(t.basePrice),
+    rating: Number(r.hotel.rating ?? r.hotel.starRating ?? 0),
+    capacity: t.maxAdults + t.maxChildren,
+    image: t.images[0] ?? r.hotel.coverImage ?? '',
+    gallery: t.images.length ? t.images : r.hotel.coverImage ? [r.hotel.coverImage] : [],
+    description: t.description,
+    facilities: t.amenities,
+    status: r.status,
+    hotelName: r.hotel.name,
+    roomNumber: r.roomNumber,
+    beds: t.beds,
+    checkInTime: null, // hotel check-in/out times arrive with hotel config (Stage 5)
+    checkOutTime: null,
+    createdAt: r.createdAt,
   }
-  return res.data as T
 }
 
-const sb = () => supabase!
+const toGuest = (g: AdminGuest): Guest => ({
+  id: g.id, fullName: g.fullName, email: g.email, phone: g.phone, tier: g.tier, createdAt: g.createdAt, registered: g.registered,
+})
+
+function toBooking(b: AdminBooking): BookingWithRelations {
+  return {
+    id: b.id, reference: b.reference, roomId: b.roomId, guestId: b.guestId, checkIn: b.checkIn, checkOut: b.checkOut,
+    status: b.status, total: Number(b.total), notes: b.notes, createdAt: b.createdAt,
+    room: toRoom(b.room), guest: toGuest(b.guest),
+  }
+}
 
 const supabaseApi: Api = {
-  async listRooms() { return must(await sb().from('rooms').select('*').order('created_at')) },
-  async getRoom(id) { return must(await sb().from('rooms').select('*').eq('id', id).single()) },
-  async createRoom(input) { return must(await sb().from('rooms').insert(input).select().single()) },
-  async updateRoom(id, patch) { return must(await sb().from('rooms').update(patch).eq('id', id).select().single()) },
-  async listGuests() { return must(await sb().from('guests').select('*').order('full_name')) },
-  async createGuest(input) { return must(await sb().from('guests').insert(input).select().single()) },
-  async listBookings() {
-    return must(
-      await sb().from('bookings').select('*, room:rooms(*), guest:guests(*)').order('check_in', { ascending: false }),
-    ) as BookingWithRelations[]
+  async listRooms() { return (await staffGet<{ items: AdminRoom[] }>('/admin/rooms')).items.map(toRoom) },
+  async getRoom(id) { return toRoom(await staffGet<AdminRoom>(`/admin/rooms/${id}`)) },
+  async createRoom() { throw demoOnly('Adding rooms') },
+  async updateRoom(id, patch) {
+    const fields = Object.keys(patch)
+    if (fields.length !== 1 || fields[0] !== 'status') throw demoOnly('Editing room details')
+    return toRoom(await staffPatch<AdminRoom>(`/admin/rooms/${id}`, { status: patch.status }))
   },
-  async createBooking(input) {
-    const existing = must(
-      await sb().from('bookings').select('*').eq('room_id', input.room_id).neq('status', 'cancelled'),
-    ) as Booking[]
-    assertNoConflict(existing, input)
-    const room = await supabaseApi.getRoom(input.room_id)
-    const total = room.price * nightsBetween(input.check_in, input.check_out)
-    return must(
-      await sb().from('bookings').insert({ ...input, status: 'confirmed', total }).select().single(),
-    )
-  },
-  async updateBookingStatus(id, status) {
-    return must(await sb().from('bookings').update({ status }).eq('id', id).select().single())
-  },
+  async listGuests() { return (await staffGet<{ items: AdminGuest[] }>('/admin/guests')).items.map(toGuest) },
+  async createGuest() { throw demoOnly('Adding guests') },
+  async listBookings() { return (await staffGet<{ items: AdminBooking[] }>('/admin/bookings')).items.map(toBooking) },
+  async createBooking() { throw demoOnly('Creating bookings from the dashboard') },
+  async updateBookingStatus(id, status) { return toBooking(await staffPatch<AdminBooking>(`/admin/bookings/${id}`, { status })) },
+  supports: { editRooms: false, addGuests: false, createBookings: false },
 }
 
 export const api: Api = isSupabaseConfigured ? supabaseApi : localApi

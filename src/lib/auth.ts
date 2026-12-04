@@ -1,115 +1,464 @@
+/**
+ * Authentication for two audiences that never share a session:
+ *   • customer: guests on the public site (/login, /register, /account)
+ *   • staff:    hotel staff in the dashboard (/admin/login → /dashboard)
+ *
+ * With Supabase each audience has its own client and storage key (see supabase.ts), and after
+ * sign-in GET /me decides the role. In demo mode both are simulated in localStorage under separate keys.
+ */
 import { useSyncExternalStore } from 'react'
-import { DEMO_EMAIL, DEMO_PASSWORD, isSupabaseConfigured, supabase } from './supabase'
+import type { Session, SupabaseClient } from '@supabase/supabase-js'
+import { keysToSnake } from './case'
+import { ApiRequestError, fetchAPI } from './http'
+import { DEMO_GUEST, DEMO_STAFF, isSupabaseConfigured, supabase, supabaseStaff, supabaseUrl, anonKey } from './supabase'
+import { toast } from './toast'
+import {
+  isStaffRole, type MeResponse, type Profile, type ProfilePatch, type RegisterInput, type Role, type SessionUser,
+} from './types'
 
-export interface AuthUser {
-  id: string
-  email: string
-  name: string
-  isDemo: boolean
-}
-interface AuthState { ready: boolean; user: AuthUser | null }
+export type Audience = 'customer' | 'staff'
 
-let state: AuthState = { ready: false, user: null }
-const listeners = new Set<() => void>()
-const set = (next: Partial<AuthState>) => {
-  state = { ...state, ...next }
-  listeners.forEach((l) => l())
+interface SessionState {
+  ready: boolean
+  user: SessionUser | null
+  accessToken: string | null
 }
 
 const nameFromEmail = (email: string) =>
   email.split('@')[0]!.replace(/[._-]+/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())
 
-const SESSION_KEY = 'roomsville:session'
+export const digitCount = (s: string) => s.replace(/\D/g, '').length
 
-let resolveReady!: () => void
-const readyPromise = new Promise<void>((r) => (resolveReady = r))
+/** Client-side checks that mirror the database (users_phone_digits) and the API. */
+export function validateRegistration(input: RegisterInput): string | null {
+  if (!input.fullName.trim()) return 'Enter your full name.'
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(input.email.trim())) return 'Enter a valid email address.'
+  if (input.password.length < 6) return 'Password must be at least 6 characters.'
+  if (digitCount(input.phone) < 7) return 'Phone number needs at least 7 digits.'
+  if (!input.addressLine.trim()) return 'Enter your street address.'
+  if (!input.city.trim()) return 'Enter your city.'
+  if (!input.country.trim()) return 'Enter your country.'
+  return null
+}
 
-function init() {
-  if (supabase) {
-    const toUser = (u: { id: string; email?: string; user_metadata?: Record<string, unknown> } | null | undefined): AuthUser | null =>
-      u ? {
-        id: u.id,
-        email: u.email ?? '',
-        name: (u.user_metadata?.full_name as string) || nameFromEmail(u.email ?? 'guest'),
-        isDemo: u.email === DEMO_EMAIL,
-      } : null
-    supabase.auth.getSession().then(({ data }) => {
-      set({ ready: true, user: toUser(data.session?.user) })
-      resolveReady()
-    })
-    supabase.auth.onAuthStateChange((_e, session) => set({ user: toUser(session?.user) }))
-  } else {
-    try {
-      const raw = localStorage.getItem(SESSION_KEY)
-      set({ ready: true, user: raw ? (JSON.parse(raw) as AuthUser) : null })
-    } catch {
-      set({ ready: true, user: null })
-    }
-    resolveReady()
+/** Supabase's auth messages, made specific to what happened. */
+function authError(message: string, audience: Audience): Error {
+  if (/invalid login credentials/i.test(message)) {
+    return new Error(audience === 'staff'
+      ? 'Wrong email or password for a staff account.'
+      : 'Wrong email or password. If you registered recently, check your inbox for the confirmation email.')
+  }
+  if (/email not confirmed/i.test(message)) return new Error('Confirm your email first. The link is in the message we sent when you registered.')
+  if (/already registered|already exists/i.test(message)) return new Error('An account with this email already exists. Sign in instead, or reset your password.')
+  if (/rate limit|too many/i.test(message)) return new Error('Too many attempts. Wait a minute, then try again.')
+  if (/failed to fetch|network/i.test(message)) return new Error("Can't reach the sign-in service. Check your connection and try again.")
+  return new Error(message)
+}
+
+/* ------------------------------------------------------------------ demo (localStorage) */
+
+interface LocalAccount {
+  email: string
+  passwordHash: string
+  role: Role
+  profile: Profile | null
+}
+const ACCOUNTS_KEY = 'roomsville:accounts'
+const sessionKey = (a: Audience) => `roomsville:session:${a}`
+
+const store = {
+  get<T>(k: string): T | null {
+    try { const raw = localStorage.getItem(k); return raw ? (JSON.parse(raw) as T) : null } catch { return null }
+  },
+  set(k: string, v: unknown) { try { localStorage.setItem(k, JSON.stringify(v)) } catch { /* storage unavailable */ } },
+  remove(k: string) { try { localStorage.removeItem(k) } catch { /* storage unavailable */ } },
+}
+
+async function hashPassword(email: string, password: string): Promise<string> {
+  // Demo mode only: never a real credential store, but no plain-text passwords in localStorage either.
+  const bytes = new TextEncoder().encode(`roomsville-demo:${email.toLowerCase()}:${password}`)
+  if (!crypto.subtle) return btoa(String.fromCharCode(...bytes))
+  const digest = await crypto.subtle.digest('SHA-256', bytes)
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+const accounts = {
+  all: () => store.get<Record<string, LocalAccount>>(ACCOUNTS_KEY) ?? {},
+  find: (email: string) => accounts.all()[email.toLowerCase()] ?? null,
+  save(a: LocalAccount) { store.set(ACCOUNTS_KEY, { ...accounts.all(), [a.email.toLowerCase()]: a }) },
+}
+
+const DEMO_GUEST_PROFILE: Profile = {
+  fullName: 'Demo Guest', email: DEMO_GUEST.email, phone: '+234 800 555 0100', addressLine: '18 Adeola Odeku Street',
+  city: 'Lagos', state: 'Lagos', postalCode: '101241', country: 'Nigeria', tier: 'member',
+}
+
+function localUser(a: LocalAccount, isDemo: boolean): SessionUser {
+  return {
+    id: `local-${a.email.toLowerCase()}`,
+    email: a.email,
+    name: a.profile?.fullName || (isStaffRole(a.role) ? 'Demo Manager' : nameFromEmail(a.email)),
+    role: a.role,
+    profile: a.profile,
+    hotelIds: null,
+    isDemo,
   }
 }
-init()
 
-function localSignIn(email: string, isDemo: boolean) {
-  const user: AuthUser = { id: `local-${email}`, email, name: isDemo ? 'Demo Manager' : nameFromEmail(email), isDemo }
-  try { localStorage.setItem(SESSION_KEY, JSON.stringify(user)) } catch { /* ignore */ }
-  set({ user })
+/* ------------------------------------------------------------------ one store per audience */
+
+function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
+  let state: SessionState = { ready: false, user: null, accessToken: null }
+  const listeners = new Set<() => void>()
+  const set = (next: Partial<SessionState>) => {
+    state = { ...state, ...next }
+    listeners.forEach((l) => l())
+  }
+  let resolveReady!: () => void
+  const readyPromise = new Promise<void>((r) => (resolveReady = r))
+
+  const wrongAudience = (role: Role) => (audience === 'staff'
+    ? !isStaffRole(role)
+    : isStaffRole(role))
+  const wrongAudienceMessage = audience === 'staff'
+    ? 'This is a guest account. Staff sign in with a staff account; guests use the guest sign-in.'
+    : 'This is a staff account. Use the staff sign-in to open the dashboard.'
+
+  /** Ask the API who this session belongs to. */
+  async function loadUser(session: Session): Promise<SessionUser> {
+    const me = await fetchAPI<MeResponse>('/me', { token: session.access_token })
+    if (!me.role) throw new ApiRequestError(404, 'Your account has no profile yet. Try registering again, or contact support.')
+    const meta = session.user.user_metadata ?? {}
+    const profile = me.role === 'user' ? (me.profile as Profile) : null
+    return {
+      id: me.user.id,
+      email: me.user.email ?? session.user.email ?? '',
+      name: me.profile?.fullName || (meta.full_name as string | undefined) || nameFromEmail(session.user.email ?? 'guest'),
+      role: me.role,
+      profile,
+      hotelIds: me.hotelIds,
+      isDemo: [DEMO_GUEST.email, DEMO_STAFF.email].includes((session.user.email ?? '').toLowerCase()),
+    }
+  }
+
+  /** Turn a Supabase session into a signed-in user, refusing the wrong audience. */
+  let hydrating: { token: string; promise: Promise<SessionUser> } | null = null
+  async function hydrate(session: Session): Promise<SessionUser> {
+    if (hydrating?.token !== session.access_token) {
+      hydrating = { token: session.access_token, promise: loadUser(session) }
+    }
+    const user = await hydrating.promise
+    if (wrongAudience(user.role)) {
+      await sb!.auth.signOut({ scope: 'local' })
+      set({ user: null, accessToken: null })
+      throw new Error(wrongAudienceMessage)
+    }
+    set({ user, accessToken: session.access_token })
+    return user
+  }
+
+  function init() {
+    if (sb) {
+      sb.auth.getSession().then(async ({ data }) => {
+        try {
+          if (data.session) await hydrate(data.session)
+        } catch (err) {
+          // A stored session that no longer works: say why instead of silently showing a login page.
+          set({ user: null, accessToken: null })
+          if ((err as ApiRequestError).status === 401) await sb.auth.signOut({ scope: 'local' })
+          else toast.error(`Couldn't restore your ${audience === 'staff' ? 'staff ' : ''}session: ${(err as Error).message}`)
+        } finally {
+          set({ ready: true })
+          resolveReady()
+        }
+      })
+      sb.auth.onAuthStateChange((event, session) => {
+        if (event === 'SIGNED_OUT' || !session) return set({ user: null, accessToken: null })
+        if (event === 'TOKEN_REFRESHED') return set({ accessToken: session.access_token })
+        // SIGNED_IN from an email link or OAuth redirect: load the profile. (USER_UPDATED needs nothing:
+        // updateUser() already stores the saved profile, and a password change doesn't alter it.)
+        // Deferred, because supabase-js must not be awaited inside this callback.
+        // Skipped while login()/register() runs: they hydrate themselves and show their own errors.
+        if (event === 'SIGNED_IN' && state.user?.id !== session.user.id) {
+          setTimeout(() => {
+            if (explicitSignIn) return
+            hydrate(session).catch((err) => toast.fromError(err, 'Could not load your account'))
+          }, 0)
+        }
+      })
+    } else {
+      store.remove('roomsville:session') // pre-Stage-4 single session
+      set({ ready: true, user: store.get<SessionUser>(sessionKey(audience)) })
+      resolveReady()
+    }
+  }
+
+  function localSignIn(a: LocalAccount, isDemo: boolean) {
+    const user = localUser(a, isDemo)
+    store.set(sessionKey(audience), user)
+    set({ user })
+    return user
+  }
+
+  /** True while this tab is signing in on purpose (password or sign-up), so the listener stays quiet. */
+  let explicitSignIn = false
+  async function quietly<T>(fn: () => Promise<T>): Promise<T> {
+    explicitSignIn = true
+    try { return await fn() } finally { explicitSignIn = false }
+  }
+
+  async function passwordSignIn(email: string, password: string) {
+    return quietly(async () => {
+      const { data, error } = await sb!.auth.signInWithPassword({ email, password })
+      if (error) throw authError(error.message, audience)
+      try {
+        return await hydrate(data.session)
+      } catch (err) {
+        // Signed in to Supabase but the profile could not be loaded: don't leave a half-open session behind.
+        await sb!.auth.signOut({ scope: 'local' })
+        set({ user: null, accessToken: null })
+        throw err
+      }
+    })
+  }
+
+  const api = {
+    audience,
+    ready: () => readyPromise,
+    get user() { return state.user },
+    subscribe(l: () => void) { listeners.add(l); return () => { listeners.delete(l) } },
+    snapshot: () => state,
+
+    /** A current access token for API calls (refreshed by supabase-js when needed). null in demo mode. */
+    async token(): Promise<string | null> {
+      if (!sb) return null
+      const { data } = await sb.auth.getSession()
+      return data.session?.access_token ?? null
+    },
+
+    async login(email: string, password: string) {
+      email = email.trim()
+      if (sb) return passwordSignIn(email, password)
+      if (password.length < 6) throw new Error('Password must be at least 6 characters.')
+      const existing = accounts.find(email)
+      if (existing) {
+        if (existing.passwordHash !== await hashPassword(email, password)) throw authError('Invalid login credentials', audience)
+        if (wrongAudience(existing.role)) throw new Error(wrongAudienceMessage)
+        return localSignIn(existing, false)
+      }
+      // Demo mode: any new email signs in. Staff get a manager account, guests a bare profile.
+      const account: LocalAccount = {
+        email, passwordHash: await hashPassword(email, password),
+        role: audience === 'staff' ? 'main_admin' : 'user',
+        profile: audience === 'staff' ? null : { fullName: nameFromEmail(email), email, phone: null, addressLine: null, city: null, state: null, postalCode: null, country: null, tier: 'member' },
+      }
+      accounts.save(account)
+      return localSignIn(account, false)
+    },
+
+    /** The one-click demo account for this audience. */
+    async loginDemo() {
+      const demo = audience === 'staff' ? DEMO_STAFF : DEMO_GUEST
+      if (sb) {
+        try {
+          return await passwordSignIn(demo.email, demo.password)
+        } catch (err) {
+          if (/wrong email or password/i.test((err as Error).message)) {
+            throw new Error(`The demo ${audience === 'staff' ? 'staff' : 'guest'} account (${demo.email}) doesn't exist in this project. It is created by POST /seed when SEED_ENABLED=true (local and test projects only).`)
+          }
+          throw err
+        }
+      }
+      return localSignIn({
+        email: demo.email, passwordHash: '', role: audience === 'staff' ? 'main_admin' : 'user',
+        profile: audience === 'staff' ? null : (accounts.find(demo.email)?.profile ?? DEMO_GUEST_PROFILE),
+      }, true)
+    },
+
+    async logout() {
+      if (sb) {
+        const { error } = await sb.auth.signOut({ scope: 'local' })
+        if (error) console.warn('Sign-out did not reach the server:', error.message) // the local session is cleared anyway
+      }
+      store.remove(sessionKey(audience))
+      set({ user: null, accessToken: null })
+    },
+
+    /** For the customer-only actions below. */
+    _internal: { sb, set, get state() { return state }, hydrate, localSignIn, quietly },
+  }
+
+  init()
+  return api
 }
 
-export const auth = {
-  ready: () => readyPromise,
-  get user() { return state.user },
-  subscribe(l: () => void) {
-    listeners.add(l)
-    return () => listeners.delete(l)
-  },
-  snapshot: () => state,
+const customerStore = createSessionStore('customer', supabase)
+const staffStore = createSessionStore('staff', supabaseStaff)
 
-  async signIn(email: string, password: string) {
-    if (!supabase) {
-      if (password.length < 6) throw new Error('Password must be at least 6 characters.')
-      return localSignIn(email, email === DEMO_EMAIL)
+/* ------------------------------------------------------------------ customer-only actions */
+
+const origin = () => window.location.origin
+
+// Object.assign keeps the store's live `user` getter (a spread would copy its current value).
+export const customerAuth = Object.assign(customerStore, {
+  async register(input: RegisterInput): Promise<{ needsConfirmation: boolean }> {
+    const problem = validateRegistration(input)
+    if (problem) throw new Error(problem)
+    const email = input.email.trim()
+    const profile: Profile = {
+      fullName: input.fullName.trim(), phone: input.phone.trim(), addressLine: input.addressLine.trim(),
+      city: input.city.trim(), state: input.state?.trim() || null, postalCode: input.postalCode?.trim() || null, country: input.country.trim(),
     }
-    const { error } = await supabase.auth.signInWithPassword({ email, password })
-    if (error) throw new Error(error.message)
-  },
-
-  async signUp(email: string, password: string, fullName: string) {
-    if (!supabase) {
-      if (password.length < 6) throw new Error('Password must be at least 6 characters.')
-      localSignIn(email, false)
-      set({ user: { ...state.user!, name: fullName || state.user!.name } })
-      return { needsConfirmation: false }
+    const sb = customerStore._internal.sb
+    if (sb) {
+      // The metadata is copied into public.users by the sign-up trigger (same transaction).
+      return customerStore._internal.quietly(async () => {
+        const { data, error } = await sb.auth.signUp({
+          email, password: input.password,
+          options: { data: keysToSnake(profile), emailRedirectTo: `${origin()}/auth/callback` },
+        })
+        if (error) throw authError(error.message, 'customer')
+        // With "Confirm email" on, Supabase returns a user with no identities for an existing address.
+        if (data.user && data.user.identities?.length === 0) throw authError('already registered', 'customer')
+        if (!data.session) return { needsConfirmation: true }
+        await customerStore._internal.hydrate(data.session)
+        return { needsConfirmation: false }
+      })
     }
-    const { data, error } = await supabase.auth.signUp({
-      email, password, options: { data: { full_name: fullName } },
-    })
-    if (error) throw new Error(error.message)
-    return { needsConfirmation: !data.session }
+    if (accounts.find(email)) throw authError('already registered', 'customer')
+    const account: LocalAccount = { email, passwordHash: await hashPassword(email, input.password), role: 'user', profile: { ...profile, email, tier: 'member' } }
+    accounts.save(account)
+    customerStore._internal.localSignIn(account, false)
+    return { needsConfirmation: false }
   },
 
-  /** One-click demo login. In Supabase mode the demo account is created on first use. */
-  async signInDemo() {
-    if (!supabase) return localSignIn(DEMO_EMAIL, true)
-    const first = await supabase.auth.signInWithPassword({ email: DEMO_EMAIL, password: DEMO_PASSWORD })
-    if (!first.error) return
-    const created = await supabase.auth.signUp({
-      email: DEMO_EMAIL, password: DEMO_PASSWORD, options: { data: { full_name: 'Demo Manager' } },
-    })
-    if (created.error) throw new Error(created.error.message)
-    if (!created.data.session)
-      throw new Error('Demo account created but needs email confirmation. Disable "Confirm email" in Supabase Auth settings, or confirm the user in the dashboard.')
+  /** Google OAuth. Demo mode signs in a simulated Google user. */
+  async loginWithGoogle() {
+    const sb = customerStore._internal.sb
+    if (!sb) {
+      const email = 'google.demo@roomsville.test'
+      const account: LocalAccount = accounts.find(email) ?? {
+        email, passwordHash: '', role: 'user',
+        profile: { fullName: 'Google Demo', email, phone: null, addressLine: null, city: null, state: null, postalCode: null, country: null, tier: 'member' },
+      }
+      accounts.save(account)
+      toast.info('Demo mode: signed in with a simulated Google account.')
+      return customerStore._internal.localSignIn(account, true)
+    }
+    // Check first, so a disabled provider is a clear message here instead of a raw JSON error page.
+    const settings = await fetch(`${supabaseUrl}/auth/v1/settings`, { headers: { apikey: anonKey! } })
+      .then((r) => r.json() as Promise<{ external?: Record<string, boolean> }>)
+      .catch(() => { throw new Error("Can't reach the sign-in service. Check your connection and try again.") })
+    if (!settings.external?.google) {
+      throw new Error('Google sign-in is not enabled for this project yet (Supabase → Authentication → Providers → Google).')
+    }
+    const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: `${origin()}/auth/callback` } })
+    if (error) throw authError(error.message, 'customer')
+    return null // the browser is redirecting to Google
   },
 
-  async signOut() {
-    if (supabase) await supabase.auth.signOut()
-    try { localStorage.removeItem(SESSION_KEY) } catch { /* ignore */ }
-    set({ user: null })
+  /** Sends a reset link. Demo mode "sends" it to the console and returns the link to show. */
+  async forgotPassword(email: string): Promise<{ demoLink: string | null }> {
+    email = email.trim()
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new Error('Enter a valid email address.')
+    const sb = customerStore._internal.sb
+    if (sb) {
+      const { error } = await sb.auth.resetPasswordForEmail(email, { redirectTo: `${origin()}/auth/callback?next=/reset-password` })
+      if (error) throw authError(error.message, 'customer')
+      return { demoLink: null }
+    }
+    const link = `/reset-password?email=${encodeURIComponent(email)}`
+    console.info(`[demo email] To: ${email}\nSubject: Reset your Roomsville password\nOpen ${origin()}${link} to choose a new password.`)
+    return { demoLink: accounts.find(email) ? link : null }
   },
 
-  mode: isSupabaseConfigured ? ('supabase' as const) : ('local' as const),
-}
+  /** Sets a new password: with Supabase for the recovery session from the email link; in demo mode for `email`. */
+  async resetPassword(password: string, email?: string) {
+    if (password.length < 6) throw new Error('Password must be at least 6 characters.')
+    const sb = customerStore._internal.sb
+    if (sb) {
+      const { data } = await sb.auth.getSession()
+      if (!data.session) throw new Error('This reset link has expired or was already used. Request a new one.')
+      const { error } = await sb.auth.updateUser({ password })
+      if (error) {
+        if (/different from the old/i.test(error.message)) throw new Error('Choose a password different from your current one.')
+        throw authError(error.message, 'customer')
+      }
+      return
+    }
+    const account = email ? accounts.find(email) : null
+    if (!account) throw new Error('No demo account uses this email. Register first, or check the link.')
+    accounts.save({ ...account, passwordHash: await hashPassword(account.email, password) })
+  },
 
+  /** Update the signed-in guest's profile (users row) and keep the auth metadata in step. */
+  async updateUser(patch: ProfilePatch) {
+    const { sb, state, set } = customerStore._internal
+    const user = state.user
+    if (!user) throw new Error('Your session has ended. Sign in again to update your profile.')
+    if (patch.phone != null && patch.phone.trim() && digitCount(patch.phone) < 7) throw new Error('Phone number needs at least 7 digits.')
+    if (patch.fullName !== undefined && !patch.fullName.trim()) throw new Error('Full name cannot be empty.')
+    if (sb) {
+      const token = await customerStore.token()
+      if (!token) throw new Error('Your session has expired. Sign in again.')
+      const { profile } = await fetchAPI<{ profile: Profile }>('/me', { method: 'PATCH', token, body: patch })
+      set({ user: { ...user, profile, name: profile.fullName } })
+      // Metadata is a convenience copy; the users row (saved above) is the source of truth.
+      const { error } = await sb.auth.updateUser({ data: keysToSnake(patch) })
+      if (error) console.warn('Profile saved, but auth metadata was not updated:', error.message)
+      return profile
+    }
+    const clean = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, typeof v === 'string' ? v.trim() || null : v]))
+    const profile = { ...(user.profile as Profile), ...clean } as Profile
+    const account = accounts.find(user.email)
+    if (account) accounts.save({ ...account, profile })
+    const next = { ...user, profile, name: profile.fullName }
+    store.set(sessionKey('customer'), next)
+    set({ user: next })
+    return profile
+  },
+})
+
+export const staffAuth = staffStore
+
+export const authMode = isSupabaseConfigured ? ('supabase' as const) : ('local' as const)
+
+/* ------------------------------------------------------------------ hooks */
+
+/** The guest's session and actions (public site). */
 export function useAuth() {
-  return useSyncExternalStore(auth.subscribe, auth.snapshot)
+  const s = useSyncExternalStore(customerStore.subscribe, customerStore.snapshot)
+  const staff = useSyncExternalStore(staffStore.subscribe, staffStore.snapshot)
+  return {
+    ready: s.ready,
+    user: s.user,
+    isAuthenticated: !!s.user,
+    /** True when a staff session exists in this browser (separate from the guest session). */
+    isAdmin: !!staff.user,
+    accessToken: s.accessToken,
+    login: customerAuth.login,
+    loginDemo: customerAuth.loginDemo,
+    loginWithGoogle: customerAuth.loginWithGoogle,
+    loginAsAdmin: staffAuth.login,
+    register: customerAuth.register,
+    forgotPassword: customerAuth.forgotPassword,
+    resetPassword: customerAuth.resetPassword,
+    logout: customerAuth.logout,
+    updateUser: customerAuth.updateUser,
+  }
+}
+
+/** The staff session (dashboard). */
+export function useStaffAuth() {
+  const s = useSyncExternalStore(staffStore.subscribe, staffStore.snapshot)
+  return {
+    ready: s.ready,
+    user: s.user,
+    isAuthenticated: !!s.user,
+    isAdmin: !!s.user && isStaffRole(s.user.role),
+    accessToken: s.accessToken,
+    login: staffAuth.login,
+    loginDemo: staffAuth.loginDemo,
+    logout: staffAuth.logout,
+  }
 }

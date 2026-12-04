@@ -8,6 +8,7 @@ import { Calendar } from '../../components/Calendar'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
 import { CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT } from '../../lib/types'
 import { Avatar, Button, Card, ErrorNote, FacilityIcon, Img, Select, StatusBadge, TierBadge } from '../../components/ui'
+import { api } from '../../lib/api'
 import { bookingsQuery, guestsQuery, roomQuery, useCreateBooking, useUpdateRoom } from '../../lib/queries'
 import { cn, fmtRange, fmtTime, money, nightsBetween, parseISO, toISO, todayISO, addDays } from '../../lib/utils'
 import { AddGuestModal } from './guests'
@@ -43,13 +44,13 @@ export function RoomDetailPage() {
   const [editing, setEditing] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
 
-  const roomBookings = bookings.filter((b) => b.room_id === room.id)
+  const roomBookings = bookings.filter((b) => b.roomId === room.id)
   const blocking = roomBookings.filter((b) => b.status !== 'cancelled' && b.status !== 'checked_out')
 
   const blocked = useMemo(() => {
     const s = new Set<string>()
     for (const b of blocking) {
-      for (let d = parseISO(b.check_in); toISO(d) < b.check_out; d = addDays(d, 1)) s.add(toISO(d))
+      for (let d = parseISO(b.checkIn); toISO(d) < b.checkOut; d = addDays(d, 1)) s.add(toISO(d))
     }
     return s
   }, [blocking])
@@ -77,17 +78,17 @@ export function RoomDetailPage() {
   async function book() {
     if (!start || !end || !guestId) return
     try {
-      await create.mutateAsync({ room_id: room.id, guest_id: guestId, check_in: start, check_out: end })
+      await create.mutateAsync({ roomId: room.id, guestId: guestId, checkIn: start, checkOut: end })
     } catch {
       return // shown inline from create.error
     }
-    toast.success('Booking created', { description: `${guest?.full_name} · ${fmtRange(start, end)}` })
-    setSuccess(`Booked ${room.name} for ${guest?.full_name}, ${fmtRange(start, end)}.`)
+    toast.success('Booking created', { description: `${guest?.fullName} · ${fmtRange(start, end)}` })
+    setSuccess(`Booked ${room.name} for ${guest?.fullName}, ${fmtRange(start, end)}.`)
     clear()
   }
 
   const gallery = room.gallery.length ? room.gallery : [room.image]
-  const upcoming = roomBookings.filter((b) => b.check_out >= todayISO() && b.status !== 'cancelled').sort((a, b) => a.check_in.localeCompare(b.check_in))
+  const upcoming = roomBookings.filter((b) => b.checkOut >= todayISO() && b.status !== 'cancelled').sort((a, b) => a.checkIn.localeCompare(b.checkIn))
 
   return (
     <div className="space-y-6">
@@ -105,10 +106,12 @@ export function RoomDetailPage() {
             className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
             <ChevronLeft className="size-5" />
           </Link>
-          <button type="button" onClick={() => setEditing(true)} aria-label="Edit room" title="Edit room"
-            className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
-            <Pencil className="size-4" />
-          </button>
+          {api.supports.editRooms && (
+            <button type="button" onClick={() => setEditing(true)} aria-label="Edit room" title="Edit room"
+              className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
+              <Pencil className="size-4" />
+            </button>
+          )}
           <BannerButton
             disabled={updateRoom.isPending}
             onClick={() => updateRoom.mutate({ id: room.id, patch: { status: maintenance ? 'available' : 'maintenance' } }, {
@@ -159,7 +162,7 @@ export function RoomDetailPage() {
               <span className={cn('rounded-lg px-2.5 py-1 text-xs font-semibold', maintenance ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success')}>
                 {maintenance ? 'Maintenance' : 'Available'}
               </span>
-              <Button variant="outline" size="sm" onClick={() => setEditing(true)}><Pencil className="size-3.5" /> Edit</Button>
+              {api.supports.editRooms && <Button variant="outline" size="sm" onClick={() => setEditing(true)}><Pencil className="size-3.5" /> Edit</Button>}
             </div>
           </div>
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -167,8 +170,8 @@ export function RoomDetailPage() {
               { icon: BedDouble, label: 'Category', value: CATEGORY_LABEL[room.category]?.replace(/s$/, '') ?? room.category },
               { icon: Users, label: 'Sleeps', value: `Up to ${room.capacity}` },
               { icon: BedSingle, label: 'Beds', value: room.beds || bedSetup(room.capacity) },
-              { icon: LogIn, label: 'Check-in', value: `From ${fmtTime(room.check_in_time ?? DEFAULT_CHECK_IN)}` },
-              { icon: LogOut, label: 'Check-out', value: `By ${fmtTime(room.check_out_time ?? DEFAULT_CHECK_OUT)}` },
+              { icon: LogIn, label: 'Check-in', value: `From ${fmtTime(room.checkInTime ?? DEFAULT_CHECK_IN)}` },
+              { icon: LogOut, label: 'Check-out', value: `By ${fmtTime(room.checkOutTime ?? DEFAULT_CHECK_OUT)}` },
               { icon: MapPin, label: 'Location', value: room.location },
             ].map(({ icon: Icon, label, value }) => (
               <div key={label} className="flex items-start gap-3 rounded-2xl bg-surface-2 p-3.5">
@@ -221,6 +224,15 @@ export function RoomDetailPage() {
           </p>
         </Card>
 
+        {!api.supports.createBookings ? (
+          <Card className="p-5 sm:p-6">
+            <h2 className="text-lg font-medium text-text">Order details</h2>
+            <p className="mt-3 rounded-2xl bg-surface-2 px-4 py-3 text-sm leading-relaxed text-muted">
+              Guests book this room on the public site. Front-desk bookings, room edits and new guests arrive with the admin panel;
+              for now you can check guests in and out and pause the room for maintenance.
+            </p>
+          </Card>
+        ) : (
         <Card className="p-5 sm:p-6">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-medium text-text">Order details</h2>
@@ -230,9 +242,9 @@ export function RoomDetailPage() {
           <div className="mt-4 rounded-3xl border border-border/80 p-4">
             {guest ? (
               <div className="flex items-start gap-3">
-                <Avatar name={guest.full_name} className="size-14" />
+                <Avatar name={guest.fullName} className="size-14" />
                 <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-text">{guest.full_name}</p>
+                  <p className="truncate font-medium text-text">{guest.fullName}</p>
                   <p className="truncate text-xs text-subtle">{guest.email}</p>
                   <div className="mt-2"><TierBadge tier={guest.tier} /></div>
                 </div>
@@ -241,7 +253,7 @@ export function RoomDetailPage() {
               <p className="text-sm text-subtle">No guests yet — add one to start booking.</p>
             )}
             <Select wrapperClassName="mt-4" value={guestId} onChange={(e) => setGuestId(e.target.value)} aria-label="Guest">
-              {guests.map((g) => <option key={g.id} value={g.id}>{g.full_name} — {g.email}</option>)}
+              {guests.map((g) => <option key={g.id} value={g.id}>{g.fullName} — {g.email}</option>)}
             </Select>
           </div>
 
@@ -272,6 +284,7 @@ export function RoomDetailPage() {
             </Button>
           </div>
         </Card>
+        )}
 
         <Card className="p-5 sm:p-6">
           <h2 className="text-lg font-medium text-text">Upcoming stays</h2>
@@ -281,10 +294,10 @@ export function RoomDetailPage() {
             <ul className="mt-3 divide-y divide-border">
               {upcoming.map((b) => (
                 <li key={b.id} className="flex items-center gap-3 py-3">
-                  <Avatar name={b.guest.full_name} className="size-9 rounded-xl text-xs" />
+                  <Avatar name={b.guest.fullName} className="size-9 rounded-xl text-xs" />
                   <div className="min-w-0 flex-1">
-                    <p className="truncate text-sm font-medium text-text">{b.guest.full_name}</p>
-                    <p className="text-xs text-subtle">{fmtRange(b.check_in, b.check_out)}</p>
+                    <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
+                    <p className="text-xs text-subtle">{fmtRange(b.checkIn, b.checkOut)}</p>
                   </div>
                   <StatusBadge status={b.status} />
                 </li>
