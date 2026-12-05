@@ -120,3 +120,28 @@ Deno.test('featured filter only accepts true, false or any', async () => {
   assertEquals(res.status, 400)
   assertEquals(await res.json(), { error: '"featured" must be one of: true, false, any' })
 })
+
+Deno.test('a stay needs both dates in YYYY-MM-DD form, checked before any database call', async () => {
+  let res = await req('/hotels?checkIn=2027-01-10')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Send both "checkIn" and "checkOut", or neither' })
+  res = await req('/hotels?checkIn=10/01/2027&checkOut=2027-01-12')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"checkIn" must be a date like 2027-01-31' })
+  res = await req('/hotels?checkIn=2027-01-10&checkOut=2027-01-12&rooms=3&adults=2')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Each room needs at least one adult (3 rooms, 2 adults)' })
+})
+
+Deno.test('the wishlist needs a signed-in guest', async () => {
+  for (const [method, path] of [['GET', '/me/wishlist'], ['PUT', '/me/wishlist/00000000-0000-4000-8000-000000000000'], ['POST', '/me/wishlist/merge']]) {
+    const res = await req(path!, { method })
+    assertEquals(res.status, 401, `${method} ${path}`)
+  }
+})
+
+Deno.test('the room calendar validates its range before any database call', async () => {
+  const res = await req('/room-types/00000000-0000-4000-8000-000000000000/calendar?from=soon&to=2027-01-01')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"from" must be a date like 2027-01-31' })
+})

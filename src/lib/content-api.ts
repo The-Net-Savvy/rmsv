@@ -50,7 +50,7 @@ export const slugify = (s: string) =>
 
 /* ---------------------------------------------------------------- local (browser) */
 
-interface DemoHotel extends Omit<ContentHotel, 'settings' | 'unitCount'> {
+export interface DemoHotel extends Omit<ContentHotel, 'settings' | 'unitCount'> {
   /** Rooms in the demo dashboard whose `location` belongs to this hotel. */
   locations: string[]
 }
@@ -154,6 +154,12 @@ function saveContent(db: ContentDb) {
   }
 }
 export function resetDemoContent() { saveContent(freshContent()) }
+
+/** Read-only view of the demo content, for the public site's demo backend (public-api.ts). */
+export function demoCatalog() {
+  const db = loadContent()
+  return { hotels: db.hotels, settings: db.settings, services: db.services, amenities: db.amenities }
+}
 
 /** In demo mode a room type is one of the dashboard's rooms; its photos are the room's gallery. */
 const photoId = (roomId: string, i: number) => `${roomId}~${i}`

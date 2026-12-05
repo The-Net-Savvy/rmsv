@@ -74,6 +74,15 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > `lookup_lists` / `lookup_items` (bed types, views, cancellation policies, service categories)
 > and `amenities`; only the main admin edits them.
 
+> **Public browsing (since Stage 6):** "N available for your stay" comes from Postgres, never from a
+> stored counter. `room_type_availability(check_in, check_out, hotel?)` and
+> `room_type_calendar(room_type, from, to)` count active rooms that have no blocking booking
+> (`reservation_statuses.blocks_inventory`: pending holds, confirmed, completed) and no `room_blocks`
+> row overlapping the stay (half-open ranges), and that are not under maintenance past check-in.
+> Stays are 1–30 nights and can't start in the past. A party fits a room type when the per-room share
+> (adults and children divided by rooms, rounded up) fits `max_adults` / `max_children`. Visitors keep
+> a wishlist in localStorage; signing in merges it into the account (`POST /me/wishlist/merge`).
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -105,11 +114,19 @@ RLS decides what each caller sees.
 | PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
 | GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
-| GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice`, `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50) |
-| GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (room count, `images` and `photos`) + services + `settings` |
+| GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice`, `minStars`, `minRating`, `amenities` (codes, all required), `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50). With a stay (below) only hotels with enough free rooms for the party, each with `availableRooms` |
+| GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (room count, `images` and `photos`) + services + `settings` + `reviews`. With a stay, each room type has `availableRooms` and `fitsParty` |
 | GET | `/hotels/:idOrSlug/room-types` | optional | Room types of a hotel |
-| GET | `/room-types/:id` | optional | One room type with its hotel |
+| GET | `/room-types/:id` | optional | One room type with its hotel and hotel settings; with a stay, `availableRooms` and `fitsParty` |
+| GET | `/room-types/:id/calendar` | optional | `from`, `to` (≤ 120 nights): free rooms per night |
+| GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
+| GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
+| PUT / DELETE | `/me/wishlist/:hotelId` | guest | Save or remove a hotel (inactive hotels are a 404) |
+| POST | `/me/wishlist/merge` | guest | `{ hotelIds }` from the visitor's browser list → `{ merged, skipped, items }` |
 | GET | `/amenities` | none | Amenity list, `scope` = `hotel`, `room` or `all` |
+
+A **stay** is `checkIn` + `checkOut` (both or neither, `YYYY-MM-DD`) with optional `rooms` (1–9),
+`adults` (default 2) and `children`. Invalid stays are a 400 that says what is wrong.
 
 Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` when signed in
 (or the anon key when not). A present-but-expired token gets a 401, not a silent anonymous view.
@@ -120,7 +137,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 117 end-to-end checks against the local stack
+npm run api:test          # 145 end-to-end checks against the local stack
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
 ```
@@ -158,7 +175,12 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 
 | Path | What |
 | --- | --- |
-| `/` | Landing page |
+| `/` | Home: search (place suggestions, dates, rooms/adults/children with ages), featured hotels, destinations |
+| `/hotels` | Search results: price, class and amenity filters, sort, pagination; with dates only hotels that have room for the party |
+| `/hotels/$slug` | Hotel: gallery, rooms with "N available for your stay", quick look, amenities, reviews, rules, extras, map |
+| `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests, price breakdown |
+| `/compare` | Up to 4 room types side by side (kept in this browser) |
+| `/wishlist` | Saved hotels; visitors' list merges into the account on sign-in |
 | `/login` | Guest sign-in (email, Google, demo guest) |
 | `/register` | Guest registration: name, email, phone, password, address |
 | `/forgot-password`, `/reset-password` | Request a reset link; choose a new password |
@@ -188,8 +210,14 @@ src/
   lib/queries.ts        TanStack Query options and mutations
   lib/content-api.ts    hotel content (hotels, settings, services, photos, lookups, amenities): demo + Edge Function
   lib/content-queries.ts  queries and mutations for the content model
+  lib/public-api.ts     guest-facing reads (search, hotel, room, calendar, places): demo + Edge Function
+  lib/public-queries.ts queries for the public site (keys start with 'public')
+  lib/search.ts         URL search params ⇄ stay, shared validation messages
+  lib/wishlist.ts       visitor + account wishlist with merge on sign-in
+  lib/compare.ts        compare list (localStorage, max 4)
+  components/public/    PublicLayout, SearchBar, SearchFields, HotelCard, RoomType, MapLocation
   components/           UI kit, Calendar, room cards
-  routes/               landing, auth/*, account/*, dashboard/*
+  routes/               landing, public/*, auth/*, account/*, dashboard/*
 supabase/migrations/    schema, RLS policies, grants (timestamped)
 supabase/seed.sql       demo data (no-op when hotels exist)
 supabase/tests/         db-test.mjs (migration + RLS), api-test.mjs (Edge Function end-to-end)

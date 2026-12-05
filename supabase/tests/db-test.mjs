@@ -357,6 +357,55 @@ s5 = await attempt('authenticated', U.main, `delete from lookup_lists where code
 check('system lookup lists cannot be deleted', !s5.ok && s5.code === '42501', s5.code)
 await db.exec(`delete from lookup_items where code = 'parking-lot'`)
 
+// --- Stage 6: availability for a stay (computed, never stored) ----------------------------
+const avType = await one(`select rt.id, count(r.id)::int as n from room_types rt join rooms r on r.room_type_id = rt.id
+  where rt.hotel_id = $1 and r.status = 'available' group by rt.id having count(r.id) >= 2 order by rt.id limit 1`, [valletta.id])
+const avRooms = (await db.query(`select id from rooms where room_type_id = $1 and status = 'available' order by room_number`, [avType.id])).rows
+const availFor = async (role, from, to, hotel = valletta.id) => {
+  const r = await attempt(role, null, `select room_type_id, total_rooms, available_rooms from room_type_availability(current_date + ${from}, current_date + ${to}, ${hotel ? `'${hotel}'` : 'null'})`)
+  return r.ok ? Object.fromEntries(r.rows.map((x) => [x.room_type_id, x])) : r
+}
+let av = await availFor('anon', 200, 203)
+check('guests can ask for availability (all units free far ahead)', av[avType.id]?.available_rooms === avType.n, JSON.stringify(av[avType.id] ?? av))
+
+await db.exec('savepoint avail6')
+await db.query(`insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, status_id)
+  values ($1, $2, 'Hold Test', 'hold@example.com', current_date + 200, current_date + 203, 1)`, [valletta.id, avRooms[0].id])
+await db.query(`insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, status_id)
+  values ($1, $2, 'Gone Test', 'gone@example.com', current_date + 200, current_date + 203, 4)`, [valletta.id, avRooms[1].id])
+av = await availFor('anon', 201, 202)
+check('a pending hold on an overlapping stay takes a room out', av[avType.id]?.available_rooms === avType.n - 1, JSON.stringify(av[avType.id]))
+check('a cancelled booking does not block', av[avType.id]?.available_rooms === avType.n - 1)
+av = await availFor('anon', 203, 205)
+check('a stay starting on the check-out day is not blocked (half-open ranges)', av[avType.id]?.available_rooms === avType.n, JSON.stringify(av[avType.id]))
+await db.query(`insert into room_blocks (hotel_id, room_id, starts_on, ends_on) values ($1, $2, current_date + 204, current_date + 206)`, [valletta.id, avRooms[1].id])
+av = await availFor('anon', 203, 205)
+check('a room block takes a room out', av[avType.id]?.available_rooms === avType.n - 1, JSON.stringify(av[avType.id]))
+const cal = await attempt('anon', null, `select night, available_rooms from room_type_calendar('${avType.id}', current_date + 199, current_date + 206) order by night`)
+check('calendar: one row per night with free rooms', cal.ok && cal.rows.length === 7 && cal.rows[0].available_rooms === avType.n
+  && cal.rows[1].available_rooms === avType.n - 1 && cal.rows[4].available_rooms === avType.n, JSON.stringify(cal.rows?.map((r) => r.available_rooms) ?? cal))
+await db.query(`update rooms set status = 'maintenance', reopens_on = current_date + 210 where id = $1`, [avRooms[0].id])
+av = await availFor('anon', 207, 209)
+check('a room under maintenance is not offered before it reopens', av[avType.id]?.available_rooms === avType.n - 1, JSON.stringify(av[avType.id]))
+av = await availFor('anon', 210, 212)
+check('a room under maintenance is offered from its reopen date', av[avType.id]?.available_rooms === avType.n, JSON.stringify(av[avType.id]))
+await db.exec('rollback to savepoint avail6')
+
+av = await availFor('anon', 200, 203, marrakech.id)
+check('guests get no availability for an inactive hotel', !av.ok && Object.keys(av).length === 0 || Object.keys(av).length === 0, JSON.stringify(av))
+av = await availFor('authenticated', 200, 203, null)
+check('availability without a hotel covers every active hotel', Object.values(av).length >= 10 && !Object.values(av).some((x) => x.hotel_id === marrakech.id), String(Object.values(av).length))
+let bad6 = await attempt('anon', null, `select * from room_type_availability(current_date + 5, current_date + 5)`)
+check('availability: check-out must be after check-in (22023)', !bad6.ok && bad6.code === '22023' && /after check-in/.test(bad6.message), `${bad6.code} ${bad6.message}`)
+bad6 = await attempt('anon', null, `select * from room_type_availability(current_date - 1, current_date + 2)`)
+check('availability: no stays in the past', !bad6.ok && bad6.code === '22023', bad6.code)
+bad6 = await attempt('anon', null, `select * from room_type_availability(current_date + 1, current_date + 40)`)
+check('availability: at most 30 nights', !bad6.ok && bad6.code === '22023', bad6.code)
+bad6 = await attempt('anon', null, `select * from room_type_calendar((select id from room_types where hotel_id = '${marrakech.id}' limit 1), current_date, current_date + 7)`)
+check('calendar of an inactive hotel is not found for guests (P0002)', !bad6.ok && bad6.code === 'P0002', bad6.code)
+bad6 = await attempt('anon', null, `select app.room_is_free('${avRooms[0].id}', current_date, current_date + 1)`)
+check('guests can call the room helper but it only answers yes/no', bad6.ok && typeof bad6.rows[0].room_is_free === 'boolean', bad6.message)
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

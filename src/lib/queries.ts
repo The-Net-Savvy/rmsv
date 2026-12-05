@@ -11,7 +11,7 @@ export function useCreateRoom() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (input: NewRoom) => api.createRoom(input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['rooms'] }),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['rooms'] }), qc.invalidateQueries({ queryKey: ['public'] })]),
   })
 }
 
@@ -20,7 +20,7 @@ export function useUpdateRoom() {
   return useMutation({
     mutationFn: ({ id, patch }: { id: string; patch: Partial<NewRoom> }) => api.updateRoom(id, patch),
     // Bookings embed their room, so refresh them too.
-    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['rooms'] }), qc.invalidateQueries({ queryKey: ['bookings'] })]),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['rooms'] }), qc.invalidateQueries({ queryKey: ['bookings'] }), qc.invalidateQueries({ queryKey: ['public'] })]),
   })
 }
 
@@ -36,7 +36,7 @@ export function useCreateBooking() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (input: NewBooking) => api.createBooking(input),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['bookings'] }),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['bookings'] }), qc.invalidateQueries({ queryKey: ['public'] })]),
   })
 }
 
@@ -44,6 +44,6 @@ export function useUpdateBookingStatus() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: ({ id, status }: { id: string; status: BookingStatus }) => api.updateBookingStatus(id, status),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['bookings'] }),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['bookings'] }), qc.invalidateQueries({ queryKey: ['public'] })]),
   })
 }

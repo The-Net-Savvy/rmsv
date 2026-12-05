@@ -16,6 +16,7 @@ function useHotelMutation<V>(fn: (v: V) => Promise<unknown>) {
       qc.invalidateQueries({ queryKey: ['hotels'] }),
       qc.invalidateQueries({ queryKey: ['rooms'] }),
       qc.invalidateQueries({ queryKey: ['bookings'] }),
+      qc.invalidateQueries({ queryKey: ['public'] }),
     ]),
   })
 }
@@ -47,7 +48,7 @@ function useAmenityMutation<V>(fn: (v: V) => Promise<unknown>) {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: fn,
-    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['amenities'] }), qc.invalidateQueries({ queryKey: ['hotels'] })]),
+    onSuccess: () => Promise.all([qc.invalidateQueries({ queryKey: ['amenities'] }), qc.invalidateQueries({ queryKey: ['hotels'] }), qc.invalidateQueries({ queryKey: ['public'] })]),
   })
 }
 export const useCreateAmenity = () => useAmenityMutation((input: AmenityInput) => content.createAmenity(input))
