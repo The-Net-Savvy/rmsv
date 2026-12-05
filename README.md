@@ -94,6 +94,17 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > sent by a client is always overwritten. The three worked examples in
 > `supabase/tests/pricing-examples.json` are checked against both Postgres and the TypeScript copy.
 
+> **Holds (since Stage 8):** Reserve calls `create_hold`, which puts a status-1 booking on each
+> requested room with `hold_expires_at` = now + `app_config.hold_minutes` (default 15, 1–60, main
+> admin only). All rooms are taken in one transaction: if fewer are free the call fails with
+> `RVH02` ("Only N … left … nothing was held", HTTP 409) and holds nothing. One hold per browser:
+> holds carry the browser's `client_id` (and the guest's `user_id` when signed in), and a new hold
+> releases the old one (status 4), listing it in `released`. Expired holds stop blocking at once
+> (`app.room_is_free` ignores them; `app.expire_holds()` marks them status 7). `get_payment_hold`
+> returns live holds only (`RVH03` expired / `RVH04` released → 410); `release_hold` is safe to
+> repeat. The calendar reports `heldRooms` per night. Demo mode keeps holds in localStorage with
+> the same rules.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -121,7 +132,7 @@ RLS decides what each caller sees.
 | GET | `/lookups` | none | Lookup lists with items (`?list=code` for one); guests see active items only |
 | POST / PATCH / DELETE | `/admin/lookups/:code/items`, `/admin/lookup-items/:id` | main admin | Lookup items; labels are unique per list, case-insensitive (409) |
 | POST / PATCH / DELETE | `/admin/amenities`, `/admin/amenities/:id` | main admin | Amenities (code derived from the name) |
-| GET | `/admin/bookings` | staff | Bookings with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
+| GET | `/admin/bookings` | staff | Bookings (live online holds included, as "Online hold" when no details yet; released holds left out) with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
 | PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
 | GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
@@ -129,8 +140,13 @@ RLS decides what each caller sees.
 | GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (room count, `images` and `photos`) + services + `settings` + `reviews`. With a stay, each room type has `availableRooms` and `fitsParty` |
 | GET | `/hotels/:idOrSlug/room-types` | optional | Room types of a hotel |
 | GET | `/room-types/:id` | optional | One room type with its hotel and hotel settings; with a stay, `availableRooms` and `fitsParty` |
-| GET | `/room-types/:id/calendar` | optional | `from`, `to` (≤ 120 nights): free rooms per night |
+| GET | `/room-types/:id/calendar` | optional | `from`, `to` (≤ 120 nights): free and held rooms per night |
 | GET | `/quote` | optional | `roomTypeId`, a stay, `ages=4,9` (one per child), `services=<id>:<qty>,…` → full price breakdown from Postgres (`quote_stay`) |
+| POST | `/holds` | optional | `{ roomTypeId, checkIn, checkOut, rooms, adults, childAges, clientId }` → 201 hold (references, expiry, `secondsLeft`, totals) + `released`; 409 when not enough rooms are free |
+| GET | `/holds/:group` | optional | `?clientId=` (or a guest token): the caller's live hold; 404 if not theirs, 410 if expired or released |
+| DELETE | `/holds/:group` | optional | `?clientId=` (or a guest token): release it → `{ released }` (repeat-safe) |
+| GET | `/config` | none | `{ holdMinutes }` |
+| PATCH | `/admin/config` | main admin | `{ holdMinutes }` (1–60) |
 | GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
 | GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
 | PUT / DELETE | `/me/wishlist/:hotelId` | guest | Save or remove a hotel (inactive hotels are a 404) |
@@ -149,7 +165,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 156 end-to-end checks against the local stack
+npm run api:test          # 178 end-to-end checks against the local stack
 npm run pricing:test      # the client's pricing rules against the worked examples (no stack needed)
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
@@ -191,7 +207,8 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/` | Home: search (place suggestions, dates, rooms/adults/children with ages), featured hotels, destinations |
 | `/hotels` | Search results: price, class and amenity filters, sort, pagination; with dates only hotels that have room for the party |
 | `/hotels/$slug` | Hotel: gallery, rooms with "N available for your stay", quick look, amenities, reviews, rules, extras, map |
-| `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests with ages, extras, price breakdown (room, child fees by band, extras, tax) checked against the server |
+| `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests with ages, extras, price breakdown (room, child fees by band, extras, tax) checked against the server, Reserve (holds the rooms) |
+| `/book?hold=<id>` | Booking page for a hold: countdown, price from the server, "Choose other dates" (releases it); when it expires, "Select Room & Dates Again" |
 | `/compare` | Up to 4 room types side by side (kept in this browser) |
 | `/wishlist` | Saved hotels; visitors' list merges into the account on sign-in |
 | `/login` | Guest sign-in (email, Google, demo guest) |
@@ -205,7 +222,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/dashboard/rooms/$roomId` | Room details, gallery, facilities, schedule calendar (booked nights blocked), booking form, maintenance with an optional reopen date |
 | `/dashboard/bookings` | All bookings by status, inline status changes |
 | `/dashboard/guests` | Guest directory with stays and lifetime spend, add guest |
-| `/dashboard/hotels` | Hotels with active / featured switches (main admin), rooms, check-in time, price from |
+| `/dashboard/hotels` | Hotels with active / featured switches (main admin), rooms, check-in time, price from; booking hold minutes (main admin) |
 | `/dashboard/hotels/$hotelId` | Hotel details and address (Google Places when `VITE_GOOGLE_PLACES_KEY` is set), check-in rules and policies, services, room photos (upload, reorder, cover, delete) |
 | `/dashboard/reference` | Lookup lists and amenities (main admin edits; others read) |
 | `/dashboard/design` | Design system: theme tokens, brand colour editor, toasts, shared components |
@@ -229,6 +246,8 @@ src/
   lib/wishlist.ts       visitor + account wishlist with merge on sign-in
   lib/compare.ts        compare list (localStorage, max 4)
   lib/pricing.ts        pricing rules (client copy of the Postgres functions; no imports)
+  lib/hold.ts           holds: browser id, create / get / release, release toasts (demo + Edge Function)
+  lib/demo-holds.ts     demo-mode holds in localStorage (read by demo availability)
   components/public/    PublicLayout, SearchBar, SearchFields, HotelCard, RoomType, MapLocation
   components/           UI kit, Calendar, room cards
   routes/               landing, public/*, auth/*, account/*, dashboard/*

@@ -11,6 +11,7 @@ import { HotelPage } from './routes/public/hotel'
 import { RoomPage } from './routes/public/room'
 import { ComparePage } from './routes/public/compare'
 import { WishlistPage } from './routes/public/wishlist'
+import { BookPage } from './routes/public/book'
 import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
 import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
@@ -80,6 +81,16 @@ const publicRoomRoute = createRoute({
 
 const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', component: ComparePage })
 const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', component: WishlistPage })
+
+/** The booking page for a hold: `/book?hold=<hold group>`. */
+const bookRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/book',
+  validateSearch: (s: Record<string, unknown>): { hold?: string } => ({
+    hold: typeof s.hold === 'string' && /^[0-9a-f-]{36}$/i.test(s.hold) ? s.hold : undefined,
+  }),
+  component: BookPage,
+})
 
 /** `?redirect=/somewhere` brings a guest back after signing in (same-site paths only). */
 const redirectSearch = (s: Record<string, unknown>): { redirect?: string } => ({ redirect: safeNext(s.redirect) })
@@ -222,7 +233,7 @@ const designRoute = createRoute({
 })
 
 const routeTree = rootRoute.addChildren([
-  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute]),
+  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute]),
   loginRoute,
   registerRoute,
   forgotPasswordRoute,

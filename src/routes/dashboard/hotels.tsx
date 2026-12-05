@@ -1,12 +1,14 @@
-import type { ReactNode } from 'react'
-import { useSuspenseQuery } from '@tanstack/react-query'
+import { useState, type FormEvent, type ReactNode } from 'react'
+import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, BedDouble, Clock, MapPin, Star } from 'lucide-react'
-import { Card, Img, Switch } from '../../components/ui'
+import { Button, Card, Field, Img, Input, Switch } from '../../components/ui'
 import { PageBanner, BannerStats } from '../../components/PageBanner'
 import { ToneBadge } from '../../components/shared'
 import { hotelsQuery, useUpdateHotel } from '../../lib/content-queries'
 import { useStaffAuth } from '../../lib/auth'
+import { holdApi } from '../../lib/hold'
+import { holdMinutesQuery } from '../../lib/public-queries'
 import { IMG } from '../../lib/seed'
 import { toast } from '../../lib/toast'
 import type { ContentHotel } from '../../lib/types'
@@ -39,6 +41,7 @@ export function HotelsPage() {
       {!isMain && (
         <p className="px-1 text-sm text-subtle">Only the main admin can activate, deactivate or feature hotels.</p>
       )}
+      <HoldSetting canEdit={isMain} />
     </div>
   )
 }
@@ -101,5 +104,47 @@ function Fact({ icon: Icon, label, value }: { icon?: typeof Star; label: string;
       <dt className="flex items-center gap-1 text-[11px] font-medium uppercase tracking-wide text-subtle">{Icon && <Icon className="size-3" />} {label}</dt>
       <dd className="mt-0.5 truncate font-semibold text-text">{value}</dd>
     </div>
+  )
+}
+
+/** How long Reserve holds rooms before they open up again (server setting, main admin only). */
+function HoldSetting({ canEdit }: { canEdit: boolean }) {
+  const qc = useQueryClient()
+  const { data: minutes } = useQuery(holdMinutesQuery())
+  const [draft, setDraft] = useState<string | null>(null)
+  const save = useMutation({
+    mutationFn: (m: number) => holdApi.setHoldMinutes(m),
+    onSuccess: (m) => {
+      qc.setQueryData(holdMinutesQuery().queryKey, m)
+      setDraft(null)
+      toast.success(`Rooms are now held for ${m} minutes while guests book`)
+    },
+    onError: (err) => toast.fromError(err, 'Could not change the hold time'),
+  })
+  const value = draft ?? (minutes !== undefined ? String(minutes) : '')
+  const n = Number(value)
+  const invalid = !(Number.isInteger(n) && n >= 1 && n <= 60)
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    if (!invalid) save.mutate(n)
+  }
+
+  return (
+    <Card className="p-5">
+      <form onSubmit={submit} className="flex flex-wrap items-end gap-4">
+        <div className="min-w-[16rem] flex-1">
+          <h2 className="flex items-center gap-2 font-semibold text-strong"><Clock className="size-4 text-primary" /> Booking holds</h2>
+          <p className="mt-1 text-sm text-muted">When a guest presses Reserve, their rooms are held this long. Expired holds open up for others at once.</p>
+        </div>
+        <Field label="Minutes (1–60)" hint={invalid && value !== '' ? 'Use a whole number from 1 to 60' : undefined}>
+          <Input type="number" min={1} max={60} step={1} value={value} disabled={!canEdit} aria-invalid={invalid}
+            onChange={(e) => setDraft(e.target.value)} className="w-28" />
+        </Field>
+        {canEdit
+          ? <Button type="submit" disabled={invalid || draft === null || n === minutes} loading={save.isPending}>Save</Button>
+          : <p className="pb-3 text-sm text-subtle">Only the main admin can change this.</p>}
+      </form>
+    </Card>
   )
 }

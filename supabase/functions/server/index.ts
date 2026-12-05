@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.7.0'
+export const VERSION = '0.8.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -80,7 +80,7 @@ export const keysToSnake = <T = Json>(value: unknown) => convertKeys(value, toSn
 // ---------------------------------------------------------------------------
 
 export class ApiError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422 | 429 | 500 | 502 | 503, message: string) {
+  constructor(public status: 400 | 401 | 403 | 404 | 405 | 409 | 410 | 413 | 415 | 422 | 429 | 500 | 502 | 503, message: string) {
     super(message)
   }
 }
@@ -96,6 +96,10 @@ function fromDb(err: PgError, what = 'record'): ApiError {
       if (err.message && !/row-level security|permission denied/i.test(err.message)) return new ApiError(403, err.message)
       return new ApiError(403, `You don't have permission to change this ${what}`)
     case 'RVH01': return new ApiError(409, 'This hotel is not taking bookings right now (it is inactive)')
+    // Holds (Stage 8): not enough rooms left (the message says how many), or the hold is over.
+    case 'RVH02': return new ApiError(409, err.message ?? 'Not enough rooms are left for those dates')
+    case 'RVH03':
+    case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
     // Our availability functions raise these with a message meant for people.
     case '22023': return new ApiError(400, err.message ?? 'Invalid dates')
     case 'P0002': return new ApiError(404, err.message ?? `${what} not found`)
@@ -646,6 +650,94 @@ app.get('/quote', async (c) => {
   return c.json(keysToCamel(must(res, 'room type') as Row))
 })
 
+// --- holds (Stage 8) ---------------------------------------------------------------------------
+
+const CLIENT_ID = /^[A-Za-z0-9_-]{8,64}$/
+
+/** The browser id sent as ?clientId= or in the body: one hold per browser. */
+function clientIdFrom(value: unknown, required: boolean): string | null {
+  if (value === undefined || value === null || value === '') {
+    if (required) throw new ApiError(400, '"clientId" is required (the browser id that owns the hold)')
+    return null
+  }
+  if (typeof value !== 'string' || !CLIENT_ID.test(value)) throw new ApiError(400, '"clientId" must be 8–64 letters, digits, - or _')
+  return value
+}
+
+/**
+ * Hold rooms for checkout: POST { roomTypeId, checkIn, checkOut, rooms?, adults?, childAges?, clientId }.
+ * Replaces this browser's (or this guest's) previous hold; `released` lists what that freed.
+ */
+app.post('/holds', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['roomTypeId', 'checkIn', 'checkOut', 'rooms', 'adults', 'childAges', 'clientId'])
+  const { roomTypeId, checkIn, checkOut } = body
+  if (typeof roomTypeId !== 'string' || !UUID.test(roomTypeId)) throw new ApiError(400, '"roomTypeId" must be a UUID')
+  for (const [k, v] of [['checkIn', checkIn], ['checkOut', checkOut]] as const) {
+    if (typeof v !== 'string' || !ISO_DATE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+  }
+  const int = (k: string, def: number, min: number, max: number) => {
+    const v = body[k] ?? def
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < min || v > max) throw new ApiError(400, `"${k}" must be a whole number from ${min} to ${max}`)
+    return v
+  }
+  const rooms = int('rooms', 1, 1, 9)
+  const adults = int('adults', 2, 1, 36)
+  const childAges = body.childAges ?? []
+  if (!Array.isArray(childAges) || childAges.length > 36 || childAges.some((a) => typeof a !== 'number' || !Number.isInteger(a) || a < 0 || a > 17)) {
+    throw new ApiError(400, '"childAges" must be a list of ages from 0 to 17, one per child')
+  }
+  const clientId = clientIdFrom(body.clientId, true)
+  const auth = await verifyUserToken(c)
+  const res = await clientFor(auth?.token).rpc('create_hold', {
+    p_room_type: roomTypeId, p_check_in: checkIn, p_check_out: checkOut, p_rooms: rooms, p_adults: adults,
+    p_child_ages: childAges, p_client_id: clientId,
+  })
+  return c.json(keysToCamel(must(res, 'room type') as Row), 201)
+})
+
+/** The caller's live hold (for the booking page and, later, payment). Expired or released → 410. */
+app.get('/holds/:group', async (c) => {
+  const group = c.req.param('group')
+  if (!UUID.test(group)) throw new ApiError(400, 'Hold id must be a UUID')
+  const clientId = clientIdFrom(c.req.query('clientId'), false)
+  const auth = await verifyUserToken(c)
+  if (!clientId && !auth) throw new ApiError(400, '"clientId" is required (the browser id that owns the hold)')
+  const res = await clientFor(auth?.token).rpc('get_payment_hold', { p_group: group, p_client_id: clientId })
+  return c.json(keysToCamel(must(res, 'hold') as Row))
+})
+
+/** Release a hold (safe to repeat). → { released: [{ reference, hotelName, holdGroup }] } */
+app.delete('/holds/:group', async (c) => {
+  const group = c.req.param('group')
+  if (!UUID.test(group)) throw new ApiError(400, 'Hold id must be a UUID')
+  const clientId = clientIdFrom(c.req.query('clientId'), false)
+  const auth = await verifyUserToken(c)
+  if (!clientId && !auth) throw new ApiError(400, '"clientId" is required (the browser id that owns the hold)')
+  const res = await clientFor(auth?.token).rpc('release_hold', { p_group: group, p_client_id: clientId })
+  return c.json(keysToCamel(must(res, 'hold') as Row))
+})
+
+// --- platform settings ------------------------------------------------------------------------
+
+/** Settings guests may see: { holdMinutes }. */
+app.get('/config', async (c) => {
+  const rows = must(await clientFor().from('app_config').select('key, value').in('key', ['hold_minutes']), 'settings') as { key: string; value: unknown }[]
+  const get = (k: string) => rows.find((r) => r.key === k)?.value
+  return c.json({ holdMinutes: Number(get('hold_minutes') ?? 15) })
+})
+
+app.patch('/admin/config', async (c) => {
+  const { db } = await requireMainAdmin(c, 'change platform settings')
+  const body = await readFields(c, { holdMinutes: { kind: 'int', min: 1, max: 60 } })
+  if (body.holdMinutes !== undefined) {
+    const res = await db.from('app_config').update({ value: body.holdMinutes }).eq('key', 'hold_minutes').select('value').maybeSingle()
+    if (!must(res, 'settings')) throw new ApiError(404, 'The hold_minutes setting is missing: run the migrations')
+  }
+  const rows = must(await db.from('app_config').select('key, value').in('key', ['hold_minutes']), 'settings') as { key: string; value: unknown }[]
+  return c.json({ holdMinutes: Number(rows.find((r) => r.key === 'hold_minutes')?.value ?? 15) })
+})
+
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
 app.get('/locations', async (c) => {
   const q = textParam(c, 'q', 60)
@@ -930,16 +1022,18 @@ const DESK_MOVES: Record<DeskStatus, DeskStatus[]> = {
 }
 
 const BOOKING_SELECT = 'id, reference, hotel_id, room_id, user_id, guest_name, guest_email, guest_phone, check_in, check_out, ' +
-  'adults, children, status_id, total, currency, notes, checked_in_at, checked_out_at, created_at, ' +
+  'adults, children, status_id, total, currency, notes, checked_in_at, checked_out_at, created_at, hold_group, hold_expires_at, ' +
   `user:users(id, full_name, email, phone, tier, created_at), room:rooms(${ADMIN_ROOM_SELECT})`
 
 interface RawBooking extends Row {
   status_id: number
   checked_in_at: string | null
-  guest_name: string
-  guest_email: string
+  guest_name: string | null
+  guest_email: string | null
   guest_phone: string | null
   created_at: string
+  hold_group: string | null
+  hold_expires_at: string | null
   user: (Row & { id: string }) | null
   room: RawRoom
 }
@@ -951,10 +1045,13 @@ function shapeBooking(raw: RawBooking, ratings: Map<string, number | null>) {
   const { user, room, ...b } = raw
   const guest = user
     ? { ...user, registered: true }
-    : {
-      id: contactGuestId(b.guest_email), full_name: b.guest_name, email: b.guest_email, phone: b.guest_phone,
-      tier: 'member', created_at: b.created_at, registered: false,
-    }
+    : b.guest_email
+      ? {
+        id: contactGuestId(b.guest_email), full_name: b.guest_name, email: b.guest_email, phone: b.guest_phone,
+        tier: 'member', created_at: b.created_at, registered: false,
+      }
+      // An online hold before checkout: nobody has given their details yet.
+      : { id: `hold:${b.id}`, full_name: 'Online hold (no details yet)', email: '', phone: null, tier: 'member', created_at: b.created_at, registered: false }
   return { ...b, guest_id: guest.id, status: deskStatus(raw), room: shapeAdminRoom(room, ratings), guest }
 }
 
@@ -962,10 +1059,15 @@ app.get('/admin/bookings', async (c) => {
   const { db } = await requireStaff(c)
   // Failed and expired checkouts never held a room; they appear in the admin panel's payment views (Stage 14).
   const [rows, ratings] = await Promise.all([
-    db.from('bookings').select(BOOKING_SELECT).in('status_id', [1, 2, 3, 4]).order('check_in', { ascending: false }),
+    // Released holds (cancelled) never were stays, so the desk doesn't list them; live holds it does.
+    db.from('bookings').select(BOOKING_SELECT).in('status_id', [1, 2, 3, 4])
+      .or('hold_group.is.null,status_id.eq.1').order('check_in', { ascending: false }),
     hotelRatings(db),
   ])
-  const items = (must(rows, 'bookings') as unknown as RawBooking[]).map((b) => shapeBooking(b, ratings))
+  const now = Date.now()
+  const items = (must(rows, 'bookings') as unknown as RawBooking[])
+    .filter((b) => !(b.status_id === 1 && b.hold_expires_at && Date.parse(b.hold_expires_at) <= now))
+    .map((b) => shapeBooking(b, ratings))
   return c.json(keysToCamel({ items }))
 })
 
@@ -1015,7 +1117,7 @@ app.get('/admin/guests', async (c) => {
   const { db } = await requireStaff(c)
   const [users, contacts] = await Promise.all([
     db.from('users').select('id, full_name, email, phone, tier, created_at'),
-    db.from('bookings').select('guest_name, guest_email, guest_phone, created_at').is('user_id', null).order('created_at'),
+    db.from('bookings').select('guest_name, guest_email, guest_phone, created_at').is('user_id', null).not('guest_email', 'is', null).order('created_at'),
   ])
   const registered = (must(users, 'guests') as (Row & { email: string; full_name: string })[]).map((u) => ({ ...u, registered: true }))
   const seen = new Set(registered.map((u) => u.email.toLowerCase()))

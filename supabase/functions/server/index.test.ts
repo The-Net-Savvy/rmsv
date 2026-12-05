@@ -162,3 +162,29 @@ Deno.test('quotes validate the room type, ages and extras before any database ca
     assertEquals(await res.json(), { error }, path)
   }
 })
+
+Deno.test('holds validate the request before any database call', async () => {
+  const id = '00000000-0000-4000-8000-000000000000'
+  const post = (body: unknown) => req('/holds', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const good = { roomTypeId: id, checkIn: '2027-01-01', checkOut: '2027-01-03', clientId: 'browser-12345678' }
+  const cases: [unknown, string][] = [
+    [{ ...good, roomTypeId: 'x' }, '"roomTypeId" must be a UUID'],
+    [{ ...good, checkIn: 'soon' }, '"checkIn" must be a date like 2027-01-31'],
+    [{ ...good, rooms: 12 }, '"rooms" must be a whole number from 1 to 9'],
+    [{ ...good, childAges: [4, 19] }, '"childAges" must be a list of ages from 0 to 17, one per child'],
+    [{ ...good, clientId: undefined }, '"clientId" is required (the browser id that owns the hold)'],
+    [{ ...good, clientId: 'short' }, '"clientId" must be 8–64 letters, digits, - or _'],
+    [{ ...good, total: 1 }, 'Unknown field: total (allowed: roomTypeId, checkIn, checkOut, rooms, adults, childAges, clientId)'],
+  ]
+  for (const [body, error] of cases) {
+    const res = await post(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    assertEquals(await res.json(), { error }, JSON.stringify(body))
+  }
+  let res = await req('/holds/not-a-uuid?clientId=browser-12345678')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Hold id must be a UUID' })
+  res = await req(`/holds/${id}`, { method: 'DELETE' })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"clientId" is required (the browser id that owns the hold)' })
+})

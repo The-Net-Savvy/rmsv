@@ -424,4 +424,49 @@ export interface HotelQuery {
 
 export interface Paged<T> { items: T[]; page: number; pageSize: number; total: number }
 export interface PlaceSuggestion { city: string; country: string; hotels: number }
-export interface NightAvailability { night: string; availableRooms: number }
+export interface NightAvailability {
+  night: string
+  availableRooms: number
+  /** Rooms of this type held for checkout that night; they open up again if the hold expires. */
+  heldRooms?: number
+}
+
+/* ---------------------------------------------------------------- holds (Stage 8) */
+
+export type HoldStatus = 'held' | 'expired' | 'released' | 'changed'
+
+/** A hold this browser (or signed-in guest) released, e.g. because it chose other dates. */
+export interface ReleasedHold { reference: string; hotelName: string; holdGroup: string }
+
+/** Rooms held for one checkout: one booking per room, all status 1 until paid or expired. */
+export interface Hold {
+  holdGroup: string
+  status: HoldStatus
+  expiresAt: string
+  /** From the server's clock, so the countdown doesn't depend on the browser's. */
+  secondsLeft: number
+  holdMinutes: number
+  references: string[]
+  hotel: { id: string; slug: string; name: string; city: string }
+  roomType: { id: string; name: string; basePrice: number }
+  checkIn: string
+  checkOut: string
+  rooms: number
+  adults: number
+  children: number
+  childAges: number[]
+  roomTotal: number
+  childFees: number
+  servicesTotal: number
+  taxTotal: number
+  total: number
+}
+
+export interface HoldRequest {
+  roomTypeId: string
+  checkIn: string
+  checkOut: string
+  rooms: number
+  adults: number
+  childAges: number[]
+}

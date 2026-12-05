@@ -13,6 +13,7 @@ import type {
   Review, Room, RoomTypePage, Stay,
 } from './types'
 import { priceStay, type ServicePricingMode } from './pricing'
+import { demoRoomHeld } from './demo-holds'
 import { addDays, overlaps, parseISO, toISO } from './utils'
 
 export interface PublicApi {
@@ -74,6 +75,7 @@ function demoRoomType(r: Room, hotelId: string, amenities: AmenityRef[]): Public
 function demoRoomFree(room: Room, from: string, to: string) {
   const open = room.status === 'available' || (room.status === 'maintenance' && !!room.reopensOn && room.reopensOn <= from)
   if (!open) return false
+  if (demoRoomHeld(room.id, from, to)) return false // a live hold blocks like a booking; expired ones don't
   return !localDb.load().bookings.some((b) => b.roomId === room.id && b.status !== 'cancelled' && overlaps(b.checkIn, b.checkOut, from, to))
 }
 
@@ -229,7 +231,8 @@ const localPublic: PublicApi = {
     const nights: NightAvailability[] = []
     for (let d = parseISO(from); toISO(d) < to; d = addDays(d, 1)) {
       const night = toISO(d)
-      nights.push({ night, availableRooms: demoRoomFree(room, night, toISO(addDays(d, 1))) ? 1 : 0 })
+      const next = toISO(addDays(d, 1))
+      nights.push({ night, availableRooms: demoRoomFree(room, night, next) ? 1 : 0, heldRooms: demoRoomHeld(room.id, night, next) ? 1 : 0 })
     }
     return latency(nights)
   },

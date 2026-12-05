@@ -1,13 +1,15 @@
 import { useMemo, useState } from 'react'
-import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { getRouteApi, Link } from '@tanstack/react-router'
+import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
+import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, BedDouble, Check, Clock, Maximize2, Users } from 'lucide-react'
 import { Button, Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
 import { AvailabilityBadge, CompareToggle, sleeps } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
 import { ExtrasPicker, PriceSummary, type ChosenExtras } from '../../components/public/PriceSummary'
-import { roomCalendarQuery, roomTypeQuery } from '../../lib/public-queries'
+import { holdMinutesQuery, roomCalendarQuery, roomTypeQuery } from '../../lib/public-queries'
+import { announceReleased, holdApi, rememberHold } from '../../lib/hold'
+import { ApiRequestError } from '../../lib/http'
 import { DEFAULT_PARTY, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
 import { addDays, fmtTime, money, toISO } from '../../lib/utils'
 
@@ -33,9 +35,36 @@ export function RoomPage() {
   })
   const [problem, setProblem] = useState<string | null>(null)
   const [extras, setExtras] = useState<ChosenExtras>({})
+  const [reserving, setReserving] = useState(false)
+  const qc = useQueryClient()
+  const go = useNavigate()
+  const { data: holdMinutes } = useQuery(holdMinutesQuery())
 
   // A night is unavailable when fewer rooms are free than the party needs.
   const short = useMemo(() => new Set(nights.filter((n) => n.availableRooms < party.rooms).map((n) => n.night)), [nights, party.rooms])
+  // Sold-out nights where some rooms are only held: they open up again if those holds run out.
+  const heldOut = nights.some((n) => n.availableRooms < party.rooms && (n.heldRooms ?? 0) > 0)
+
+  /** Hold the rooms (releasing this browser's previous hold) and go to the booking page. */
+  async function reserve() {
+    if (!stay) return
+    setReserving(true)
+    setProblem(null)
+    try {
+      const hold = await holdApi.create({
+        roomTypeId, checkIn: stay.checkIn, checkOut: stay.checkOut, rooms: stay.rooms, adults: stay.adults, childAges: stay.childAges ?? [],
+      })
+      announceReleased(hold.released)
+      rememberHold({ holdGroup: hold.holdGroup, roomTypeId, search: staySearch(stay) })
+      void qc.invalidateQueries({ queryKey: ['public'] })
+      await go({ to: '/book', search: { hold: hold.holdGroup } })
+    } catch (err) {
+      // 409 says how many rooms are left (any older hold is kept). Refresh what is free.
+      if (err instanceof ApiRequestError && err.status === 409) void qc.invalidateQueries({ queryKey: ['public', 'room-type', roomTypeId] })
+      setProblem(err instanceof Error ? err.message : 'We could not hold the rooms')
+      setReserving(false)
+    }
+  }
 
   function apply(nextDates = dates, nextParty = party) {
     const s = { ...nextDates, rooms: nextParty.rooms, adults: nextParty.adults, children: nextParty.children, childAges: nextParty.childAges.filter((a) => a >= 0) }
@@ -93,6 +122,7 @@ export function RoomPage() {
             <GuestPicker party={party} onChange={(p) => { setParty(p); setProblem(null) }} />
             {calendarFailed && <p className="text-xs text-warning">We couldn't load which nights are sold out; availability is still checked for the dates you pick.</p>}
             {!dates.checkIn && !calendarFailed && <p className="text-xs text-subtle">Greyed-out nights have no room of this type free.</p>}
+            {heldOut && <p className="text-xs text-subtle">Some greyed-out nights are held for guests booking right now. They open up again if a hold runs out (within {holdMinutes ?? 15} minutes).</p>}
             {(dates.checkIn && dates.checkOut) && (
               <Button variant="outline" className="w-full" onClick={() => apply()}>Update price</Button>
             )}
@@ -106,10 +136,10 @@ export function RoomPage() {
                   stay={stay} extras={extras} />
               </>
             )}
-            <Button size="lg" className="w-full" disabled title="Online booking opens soon">
-              {bookable ? 'Reserve (opening soon)' : stay ? 'Not available for these dates' : 'Pick dates to see the price'}
+            <Button size="lg" className="w-full" disabled={!bookable} loading={reserving} onClick={() => void reserve()}>
+              {bookable ? 'Reserve' : stay ? 'Not available for these dates' : 'Pick dates to see the price'}
             </Button>
-            <p className="text-center text-xs text-subtle">Online booking opens soon. Until then, save the hotel to your wishlist.</p>
+            {bookable && <p className="text-center text-xs text-subtle">We hold {stay.rooms === 1 ? 'the room' : `${stay.rooms} rooms`} for {holdMinutes ?? 15} minutes while you book. Nothing is charged yet.</p>}
           </Card>
         </aside>
       </div>

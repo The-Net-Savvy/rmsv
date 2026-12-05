@@ -496,6 +496,83 @@ check('quote in the past → 400', isErr(r, 400, /past/), show(r))
 // Put the hotel's rules back as they were.
 await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: adminToken, json: {
   infantFee: before7.infantFee, childFee: before7.childFee, teenFee: before7.teenFee, taxRate: before7.taxRate, taxLabel: before7.taxLabel } })
+// --- Stage 8: time-limited holds ----------------------------------------------------------------
+const C1 = 'apitest-browser-one', C2 = 'apitest-browser-two', C3 = 'apitest-browser-three'
+const rest = (path, init = {}) => fetch(`${API_URL}/rest/v1/${path}`, { ...init,
+  headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json', ...(init.headers ?? {}) } })
+const harbourDetail = (from, to) => call(`/hotels/harbour-house-valletta?checkIn=${day(from)}&checkOut=${day(to)}`)
+const classic = (await harbourDetail(200, 202)).json.roomTypes.reduce((a, b) => (b.roomCount > a.roomCount ? b : a))
+const holdBody = (from, to, rooms, clientId, extra = {}) => ({ roomTypeId: classic.id, checkIn: day(from), checkOut: day(to), rooms, adults: rooms, clientId, ...extra })
+const freeNow = async (from, to) => (await harbourDetail(from, to)).json.roomTypes.find((t) => t.id === classic.id).availableRooms
+
+const free0 = await freeNow(200, 202)
+r = await call('/holds', { method: 'POST', json: holdBody(200, 202, 2, C1, { adults: 2, childAges: [6] }) })
+const hold1 = r.json
+check('POST /holds → 201 with references, expiry and price', r.status === 201 && hold1.status === 'held' && hold1.references.length === 2
+  && hold1.secondsLeft > 0 && hold1.secondsLeft <= hold1.holdMinutes * 60 && Number(hold1.total) > 0 && hold1.released.length === 0, show(r))
+check('held rooms leave availability for that stay', await freeNow(200, 202) === free0 - 2, `${free0} → ${await freeNow(200, 202)}`)
+r = await call(`/room-types/${classic.id}/calendar?from=${day(200)}&to=${day(201)}`)
+check('the calendar reports held rooms per night', r.status === 200 && r.json.items[0].heldRooms === 2, show(r))
+
+r = await call('/holds', { method: 'POST', json: holdBody(210, 211, 1, C1) })
+const hold2 = r.json
+check('a new hold from the same browser releases the old one and names it',
+  r.status === 201 && hold2.released.length === 2 && hold2.released.every((x) => x.hotelName === 'Harbour House Valletta' && hold1.references.includes(x.reference)), show(r))
+check('the released rooms are open again', await freeNow(200, 202) === free0)
+
+r = await call(`/holds/${hold2.holdGroup}?clientId=${C2}`)
+check('another browser cannot read the hold → 404', isErr(r, 404, /Hold not found/), show(r))
+r = await call(`/holds/${hold2.holdGroup}?clientId=${C1}`)
+check('GET /holds/:group → the owner\'s live hold', r.status === 200 && r.json.status === 'held' && r.json.hotel.name === 'Harbour House Valletta', show(r))
+
+const units = (await freeNow(210, 211)) + 1
+r = await call('/holds', { method: 'POST', json: holdBody(210, 211, units, C2) })
+check('asking for more rooms than are free → 409 saying how many are left; nothing held',
+  isErr(r, 409, new RegExp(`Only ${units - 1} .* left .*nothing was held`)), show(r))
+check('the refused request held nothing', await freeNow(210, 211) === units - 1)
+
+if (SERVICE_KEY) {
+  await rest(`bookings?hold_group=eq.${hold2.holdGroup}`, { method: 'PATCH', body: JSON.stringify({ hold_expires_at: new Date(Date.now() - 60_000).toISOString() }) })
+  check('an expired hold stops blocking at once', await freeNow(210, 211) === units)
+  r = await call(`/holds/${hold2.holdGroup}?clientId=${C1}`)
+  check('an expired hold → 410 saying it expired', isErr(r, 410, /expired/), show(r))
+} else console.log('- skipped expiry checks (no service key)')
+
+r = await call('/holds', { method: 'POST', json: holdBody(220, 221, 1, C3) })
+const hold3 = r.json
+r = await call(`/holds/${hold3.holdGroup}?clientId=${C2}`, { method: 'DELETE' })
+check('someone else\'s DELETE releases nothing', r.status === 200 && r.json.released.length === 0, show(r))
+r = await call(`/holds/${hold3.holdGroup}?clientId=${C3}`, { method: 'DELETE' })
+check('DELETE /holds/:group releases it and lists the references', r.status === 200 && r.json.released.length === 1 && r.json.released[0].reference === hold3.references[0], show(r))
+r = await call(`/holds/${hold3.holdGroup}?clientId=${C3}`)
+check('a released hold → 410', isErr(r, 410, /released/), show(r))
+
+r = await call('/holds', { method: 'POST', token: guestToken, json: holdBody(230, 231, 1, 'apitest-guest-laptop') })
+const guestHold = r.json
+r = await call(`/holds/${guestHold.holdGroup}?clientId=apitest-guest-phone`, { token: guestToken })
+check('a signed-in guest finds their hold from another device', r.status === 200 && r.json.status === 'held', show(r))
+r = await call('/admin/bookings', { token: adminToken })
+const deskHold = r.json.items?.find((b) => guestHold.references.includes(b.reference))
+check('the desk sees live holds', r.status === 200 && !!deskHold && deskHold.status === 'pending', show(r))
+check('the desk does not list released holds', !r.json.items.some((b) => hold3.references.includes(b.reference)))
+await call(`/holds/${guestHold.holdGroup}`, { method: 'DELETE', token: guestToken })
+
+r = await call('/holds', { method: 'POST', json: { ...holdBody(240, 241, 1, C1), adults: 9 } })
+check('a party too big for the room type → 400 naming its size', isErr(r, 400, /sleeps/), show(r))
+r = await call('/config')
+check('GET /config → hold duration', r.status === 200 && r.json.holdMinutes === 15, show(r))
+r = await call('/admin/config', { method: 'PATCH', token: guestToken, json: { holdMinutes: 5 } })
+check('guests cannot change the hold duration → 403', r.status === 403, show(r))
+r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { holdMinutes: 61 } })
+check('hold duration over 60 → 400', isErr(r, 400, /holdMinutes/), show(r))
+r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { holdMinutes: 20 } })
+const hold20 = await call('/holds', { method: 'POST', json: holdBody(250, 251, 1, C2) })
+check('the main admin sets the hold duration and new holds use it', r.status === 200 && r.json.holdMinutes === 20 && hold20.json.holdMinutes === 20
+  && hold20.json.secondsLeft > 19 * 60, `${show(r)} ${show(hold20)}`)
+await call('/admin/config', { method: 'PATCH', token: adminToken, json: { holdMinutes: 15 } })
+
+// Leave no test holds behind.
+if (SERVICE_KEY) await rest('bookings?client_id=like.apitest-*', { method: 'DELETE' })
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {
   console.log(failures.map((f) => `  ✗ ${f}`).join('\n'))
