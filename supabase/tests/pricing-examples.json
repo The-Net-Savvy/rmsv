@@ -1,0 +1,26 @@
+[
+  {
+    "name": "1 · plain stay: 3 nights, 1 room, 2 adults, 10% tax",
+    "rules": { "infantMaxAge": 2, "childMaxAge": 12, "infantFee": 0, "childFee": 0, "teenFee": 0, "taxRate": 10 },
+    "nightlyRate": 200, "nights": 3, "rooms": 1, "adults": 2, "childAges": [],
+    "services": [],
+    "expect": { "roomTotal": 600, "childFees": 0, "servicesTotal": 0, "subtotal": 600, "taxTotal": 60, "total": 660 }
+  },
+  {
+    "name": "2 · family: 2 nights, 2 rooms, an infant (1), a child (7) and a teen (14), 12.5% tax",
+    "rules": { "infantMaxAge": 2, "childMaxAge": 12, "infantFee": 0, "childFee": 20, "teenFee": 35, "taxRate": 12.5 },
+    "nightlyRate": 150, "nights": 2, "rooms": 2, "adults": 2, "childAges": [1, 7, 14],
+    "services": [],
+    "expect": { "roomTotal": 600, "childFees": 110, "servicesTotal": 0, "subtotal": 710, "taxTotal": 88.75, "total": 798.75 }
+  },
+  {
+    "name": "3 · extras and rounding: 4 nights at 99.99, 1 adult + child (5), breakfast per guest-night, 2 airport transfers, 7.5% tax",
+    "rules": { "infantMaxAge": 2, "childMaxAge": 12, "infantFee": 0, "childFee": 15, "teenFee": 25, "taxRate": 7.5 },
+    "nightlyRate": 99.99, "nights": 4, "rooms": 1, "adults": 1, "childAges": [5],
+    "services": [
+      { "name": "Breakfast", "price": 12.5, "pricing": "per_guest_night", "quantity": 1 },
+      { "name": "Airport pickup", "price": 40, "pricing": "per_booking", "quantity": 2 }
+    ],
+    "expect": { "roomTotal": 399.96, "childFees": 60, "servicesTotal": 180, "subtotal": 639.96, "taxTotal": 48, "total": 687.96 }
+  }
+]

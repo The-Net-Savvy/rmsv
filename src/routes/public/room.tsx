@@ -1,14 +1,15 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
-import { ArrowLeft, BedDouble, Check, Clock, Info, Maximize2, Users } from 'lucide-react'
+import { ArrowLeft, BedDouble, Check, Clock, Maximize2, Users } from 'lucide-react'
 import { Button, Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
 import { AvailabilityBadge, CompareToggle, sleeps } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
+import { ExtrasPicker, PriceSummary, type ChosenExtras } from '../../components/public/PriceSummary'
 import { roomCalendarQuery, roomTypeQuery } from '../../lib/public-queries'
-import { DEFAULT_PARTY, guestsLabel, nightsLabel, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
-import { addDays, fmtTime, money, nightsBetween, toISO } from '../../lib/utils'
+import { DEFAULT_PARTY, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
+import { addDays, fmtTime, money, toISO } from '../../lib/utils'
 
 const routeApi = getRouteApi('/_public/rooms/$roomTypeId')
 const WINDOW = 120
@@ -31,6 +32,7 @@ export function RoomPage() {
     children: search.children ?? ages.length, childAges: ages,
   })
   const [problem, setProblem] = useState<string | null>(null)
+  const [extras, setExtras] = useState<ChosenExtras>({})
 
   // A night is unavailable when fewer rooms are free than the party needs.
   const short = useMemo(() => new Set(nights.filter((n) => n.availableRooms < party.rooms).map((n) => n.night)), [nights, party.rooms])
@@ -43,9 +45,7 @@ export function RoomPage() {
     if (nextDates.checkIn && nextDates.checkOut) navigate({ search: staySearch({ ...s, checkIn: nextDates.checkIn, checkOut: nextDates.checkOut }), resetScroll: false })
   }
 
-  const n = stay ? nightsBetween(stay.checkIn, stay.checkOut) : 0
   const rate = Number(room.basePrice)
-  const subtotal = rate * n * (stay?.rooms ?? 1)
   const bookable = !!stay && room.fitsParty !== false && (room.availableRooms ?? 0) >= stay.rooms
   const hotelSearch = staySearch(stay)
 
@@ -101,17 +101,9 @@ export function RoomPage() {
             {stay && (
               <>
                 <AvailabilityBadge type={room} stay={stay} />
-                <dl className="space-y-2 border-t border-border pt-4 text-sm">
-                  <div className="flex justify-between gap-3 text-muted">
-                    <dt>{money(rate)} × {nightsLabel(n)}{stay.rooms > 1 ? ` × ${stay.rooms} rooms` : ''}</dt>
-                    <dd className="text-text">{money(subtotal)}</dd>
-                  </div>
-                  <div className="flex justify-between gap-3 text-muted"><dt>Guests</dt><dd className="text-text">{guestsLabel(stay)}</dd></div>
-                  <div className="flex justify-between gap-3 border-t border-border pt-2 text-base font-semibold text-strong">
-                    <dt>Room total</dt><dd>{money(subtotal)}</dd>
-                  </div>
-                </dl>
-                <p className="flex gap-2 text-xs text-subtle"><Info className="size-4 shrink-0" /> Taxes, child fees and extras are added at checkout.</p>
+                <ExtrasPicker services={room.services ?? []} value={extras} onChange={setExtras} />
+                <PriceSummary roomTypeId={room.id} nightlyRate={rate} settings={room.hotel.settings} services={room.services ?? []}
+                  stay={stay} extras={extras} />
               </>
             )}
             <Button size="lg" className="w-full" disabled title="Online booking opens soon">

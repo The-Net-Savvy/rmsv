@@ -66,8 +66,10 @@ const CONTENT_KEY = 'roomsville:content:v1'
 const settings = (p: Partial<HotelSettings>): HotelSettings => ({
   checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
   cancellationPolicy: 'Free cancellation up to 7 days before arrival.', houseRules: 'Quiet hours 22:00–07:00. No parties or events.',
-  petsAllowed: false, smokingAllowed: false, extra: {}, ...p,
+  petsAllowed: false, smokingAllowed: false,
+  infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', extra: {}, ...p,
 })
+const PRICING_KEYS = ['infantFee', 'childFee', 'teenFee', 'taxRate', 'taxLabel'] as const
 
 function hotel(p: Partial<DemoHotel> & Pick<DemoHotel, 'id' | 'name' | 'city' | 'country' | 'locations'>): DemoHotel {
   return {
@@ -97,10 +99,12 @@ function freshContent(): ContentDb {
   return {
     hotels,
     settings: {
-      'h-valletta': settings({}),
-      'h-oia': settings({ checkInTime: '14:00', cancellationPolicy: 'Non-refundable within 14 days of arrival.' }),
-      'h-lagoon': settings({ checkInTime: '14:00', checkOutTime: '12:00', childMaxAge: 11, cancellationPolicy: 'Free cancellation up to 30 days before arrival.' }),
-      'h-sliema': settings({ petsAllowed: true }),
+      'h-valletta': settings({ childFee: 25, teenFee: 40, taxRate: 18, taxLabel: 'VAT' }),
+      'h-oia': settings({ checkInTime: '14:00', cancellationPolicy: 'Non-refundable within 14 days of arrival.',
+        childFee: 40, teenFee: 60, taxRate: 13, taxLabel: 'VAT and stay tax' }),
+      'h-lagoon': settings({ checkInTime: '14:00', checkOutTime: '12:00', childMaxAge: 11, cancellationPolicy: 'Free cancellation up to 30 days before arrival.',
+        childFee: 75, teenFee: 120, taxRate: 17, taxLabel: 'GST and service charge' }),
+      'h-sliema': settings({ petsAllowed: true, childFee: 15, teenFee: 25, taxRate: 18, taxLabel: 'VAT' }),
       'h-medina': settings({}),
     },
     services: [
@@ -138,7 +142,20 @@ function list(code: string, name: string, labels: string[]): LookupList {
 function loadContent(): ContentDb {
   try {
     const raw = localStorage.getItem(CONTENT_KEY)
-    if (raw) return JSON.parse(raw) as ContentDb
+    if (raw) {
+      const db = JSON.parse(raw) as ContentDb
+      // Saved before Stage 7: take the pricing rules from the fresh demo data (or the defaults).
+      if (Object.values(db.settings).some((s) => s.taxRate === undefined)) {
+        const fresh = freshContent().settings
+        for (const [id, s] of Object.entries(db.settings)) {
+          if (s.taxRate !== undefined) continue
+          const base = fresh[id] ?? settings({})
+          for (const k of PRICING_KEYS) (s as unknown as Record<string, unknown>)[k] = base[k]
+        }
+        saveContent(db)
+      }
+      return db
+    }
   } catch { /* storage unavailable */ }
   const db = freshContent()
   saveContent(db)
@@ -250,6 +267,11 @@ const localContent: ContentApi = {
     const h = findHotel(db, hotelId)
     const next = { ...(db.settings[hotelId] ?? settings({})), ...patch, updatedAt: new Date().toISOString() }
     if (next.infantMaxAge >= next.childMaxAge) throw new Error('The infant age limit must be below the child age limit.')
+    for (const k of ['infantFee', 'childFee', 'teenFee'] as const) {
+      if (!(next[k] >= 0 && next[k] <= 10000)) throw new Error('Child fees must be from 0 to 10,000.')
+    }
+    if (!(next.taxRate >= 0 && next.taxRate <= 50)) throw new Error('Tax must be from 0% to 50%.')
+    if (!next.taxLabel.trim()) throw new Error('Give the tax a name guests will recognise, e.g. VAT.')
     db.settings[hotelId] = next
     saveContent(db)
     // The hotel's rooms show its arrival and departure times (as they do with Supabase).

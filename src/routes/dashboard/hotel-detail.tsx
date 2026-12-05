@@ -150,10 +150,11 @@ function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelS
   const presets = lookups.find((l) => l.code === 'cancellation_policies')?.items.filter((i) => i.isActive) ?? []
   const [s, setS] = useState<HotelSettings>(() => settings ?? {
     checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
-    cancellationPolicy: '', houseRules: '', petsAllowed: false, smokingAllowed: false, extra: {},
+    cancellationPolicy: '', houseRules: '', petsAllowed: false, smokingAllowed: false,
+    infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', extra: {},
   })
   const [problem, setProblem] = useState<string | null>(null)
-  const num = (k: 'infantMaxAge' | 'childMaxAge' | 'minCheckInAge') => (e: ChangeEvent<HTMLInputElement>) =>
+  const num = (k: 'infantMaxAge' | 'childMaxAge' | 'minCheckInAge' | 'infantFee' | 'childFee' | 'teenFee' | 'taxRate') => (e: ChangeEvent<HTMLInputElement>) =>
     setS((x) => ({ ...x, [k]: e.target.value === '' ? NaN : Number(e.target.value) }))
 
   function save(e: FormEvent) {
@@ -161,8 +162,12 @@ function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelS
     setProblem(null)
     if ([s.infantMaxAge, s.childMaxAge, s.minCheckInAge].some((n) => !Number.isInteger(n))) return setProblem('Fill in every age as a whole number.')
     if (s.infantMaxAge >= s.childMaxAge) return setProblem('Infants must be younger than children: lower the infant age limit or raise the child one.')
+    const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6
+    if ([s.infantFee, s.childFee, s.teenFee].some((n) => !(n >= 0 && n <= 10000) || !twoDp(n))) return setProblem('Child fees must be amounts from 0 to 10,000 with at most 2 decimals (use 0 for free).')
+    if (!(s.taxRate >= 0 && s.taxRate <= 50) || !twoDp(s.taxRate)) return setProblem('Tax must be a percentage from 0 to 50 with at most 2 decimals.')
+    if (!s.taxLabel.trim()) return setProblem('Name the tax the way guests will see it, e.g. VAT.')
     const { updatedAt: _u, ...patch } = s
-    update.mutate({ hotelId, patch }, { onSuccess: () => toast.success('Check-in rules and policies saved') })
+    update.mutate({ hotelId, patch }, { onSuccess: () => toast.success('Check-in rules, prices and policies saved') })
   }
 
   return (
@@ -178,6 +183,19 @@ function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelS
           <Field label="Children up to age" hint="1–17"><Input type="number" min={1} max={17} value={Number.isNaN(s.childMaxAge) ? '' : s.childMaxAge} onChange={num('childMaxAge')} /></Field>
           <Field label="Minimum age to check in" hint="16–25"><Input type="number" min={16} max={25} value={Number.isNaN(s.minCheckInAge) ? '' : s.minCheckInAge} onChange={num('minCheckInAge')} /></Field>
         </div>
+        <fieldset className="space-y-3 rounded-2xl border border-border p-4">
+          <legend className="px-1 text-sm font-semibold text-strong">Child fees and tax</legend>
+          <p className="text-xs text-muted">Per child, per night, on top of the room rate. Set 0 for free. Tax is added to rooms, child fees and extras.</p>
+          <div className="grid gap-4 sm:grid-cols-3">
+            <Field label={`Infants (0–${Number.isNaN(s.infantMaxAge) ? '?' : s.infantMaxAge})`}><Input type="number" min={0} max={10000} step="0.01" value={Number.isNaN(s.infantFee) ? '' : s.infantFee} onChange={num('infantFee')} /></Field>
+            <Field label={`Children (to ${Number.isNaN(s.childMaxAge) ? '?' : s.childMaxAge})`}><Input type="number" min={0} max={10000} step="0.01" value={Number.isNaN(s.childFee) ? '' : s.childFee} onChange={num('childFee')} /></Field>
+            <Field label={`Teens (${Number.isNaN(s.childMaxAge) ? '?' : s.childMaxAge + 1}–17)`}><Input type="number" min={0} max={10000} step="0.01" value={Number.isNaN(s.teenFee) ? '' : s.teenFee} onChange={num('teenFee')} /></Field>
+          </div>
+          <div className="grid gap-4 sm:grid-cols-[160px_minmax(0,1fr)]">
+            <Field label="Tax %" hint="0–50"><Input type="number" min={0} max={50} step="0.01" value={Number.isNaN(s.taxRate) ? '' : s.taxRate} onChange={num('taxRate')} /></Field>
+            <Field label="Tax name shown to guests"><Input maxLength={60} value={s.taxLabel} onChange={(e) => setS({ ...s, taxLabel: e.target.value })} /></Field>
+          </div>
+        </fieldset>
         <Field label="Cancellation policy">
           {presets.length > 0 && (
             <Select wrapperClassName="mb-2" value="" onChange={(e) => e.target.value && setS({ ...s, cancellationPolicy: e.target.value })}>

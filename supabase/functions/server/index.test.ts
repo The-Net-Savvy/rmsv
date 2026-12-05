@@ -145,3 +145,20 @@ Deno.test('the room calendar validates its range before any database call', asyn
   assertEquals(res.status, 400)
   assertEquals(await res.json(), { error: '"from" must be a date like 2027-01-31' })
 })
+
+Deno.test('quotes validate the room type, ages and extras before any database call', async () => {
+  const id = '00000000-0000-4000-8000-000000000000'
+  const cases: [string, string][] = [
+    ['/quote?checkIn=2027-01-01&checkOut=2027-01-03', '"roomTypeId" must be a UUID'],
+    [`/quote?roomTypeId=${id}`, 'Choose both a check-in and a check-out date'],
+    [`/quote?roomTypeId=${id}&checkIn=2027-01-01&checkOut=2027-01-03&ages=4,eighteen`, '"ages" must be whole numbers from 0 to 17, comma-separated'],
+    [`/quote?roomTypeId=${id}&checkIn=2027-01-01&checkOut=2027-01-03&children=2&ages=4`, 'Add the age of each child (2 children, 1 ages)'],
+    [`/quote?roomTypeId=${id}&checkIn=2027-01-01&checkOut=2027-01-03&services=breakfast`, '"services" must look like <serviceId>:<quantity>,…'],
+    [`/quote?roomTypeId=${id}&checkIn=2027-01-01&checkOut=2027-01-03&services=${id}:99`, 'Service quantity must be from 1 to 20'],
+  ]
+  for (const [path, error] of cases) {
+    const res = await req(path)
+    assertEquals(res.status, 400, path)
+    assertEquals(await res.json(), { error }, path)
+  }
+})

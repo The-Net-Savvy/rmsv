@@ -78,18 +78,19 @@ begin
   update public.hotel_settings s set
     check_in_time = x.check_in, check_out_time = x.check_out, child_max_age = x.child_age,
     pets_allowed = x.pets, cancellation_policy = x.policy,
-    house_rules = 'Quiet hours 22:00–07:00. No parties or events.'
+    house_rules = 'Quiet hours 22:00–07:00. No parties or events.',
+    child_fee = x.child_fee, teen_fee = x.teen_fee, tax_rate = x.tax, tax_label = x.tax_label
   from (values
-    ('harbour-house-valletta', '15:00'::time, '11:00'::time, 12, false, 'Free cancellation up to 7 days before arrival.'),
-    ('caldera-cliffs-oia',     '14:00', '11:00', 12, false, 'Non-refundable within 14 days of arrival.'),
-    ('lagoon-atoll-resort',    '14:00', '12:00', 11, false, 'Free cancellation up to 30 days before arrival.'),
-    ('eko-bay-suites',         '14:00', '12:00', 12, false, 'Free cancellation up to 24 hours before arrival.'),
-    ('osu-garden-hotel',       '14:00', '11:00', 12, true,  'Free cancellation up to 48 hours before arrival.'),
-    ('table-mountain-lodge',   '15:00', '10:00', 12, true,  'Free cancellation up to 7 days before arrival.'),
-    ('karura-forest-retreat',  '13:00', '11:00', 15, true,  'Free cancellation up to 72 hours before arrival.'),
-    ('stone-town-spice-inn',   '13:00', '10:00', 12, false, 'Free cancellation up to 48 hours before arrival.'),
-    ('medina-riad-marrakech',  '15:00', '11:00', 12, false, 'Free cancellation up to 7 days before arrival.')
-  ) as x(slug, check_in, check_out, child_age, pets, policy)
+    ('harbour-house-valletta', '15:00'::time, '11:00'::time, 12, false, 'Free cancellation up to 7 days before arrival.', 25.00, 40.00, 18.00, 'VAT'),
+    ('caldera-cliffs-oia',     '14:00', '11:00', 12, false, 'Non-refundable within 14 days of arrival.', 40, 60, 13, 'VAT and stay tax'),
+    ('lagoon-atoll-resort',    '14:00', '12:00', 11, false, 'Free cancellation up to 30 days before arrival.', 75, 120, 17, 'GST and service charge'),
+    ('eko-bay-suites',         '14:00', '12:00', 12, false, 'Free cancellation up to 24 hours before arrival.', 15, 25, 7.5, 'VAT'),
+    ('osu-garden-hotel',       '14:00', '11:00', 12, true,  'Free cancellation up to 48 hours before arrival.', 10, 20, 15, 'VAT and levies'),
+    ('table-mountain-lodge',   '15:00', '10:00', 12, true,  'Free cancellation up to 7 days before arrival.', 20, 35, 15, 'VAT'),
+    ('karura-forest-retreat',  '13:00', '11:00', 15, true,  'Free cancellation up to 72 hours before arrival.', 30, 30, 16, 'VAT'),
+    ('stone-town-spice-inn',   '13:00', '10:00', 12, false, 'Free cancellation up to 48 hours before arrival.', 10, 15, 12, 'Taxes and fees'),
+    ('medina-riad-marrakech',  '15:00', '11:00', 12, false, 'Free cancellation up to 7 days before arrival.', 15, 25, 10, 'VAT and city tax')
+  ) as x(slug, check_in, check_out, child_age, pets, policy, child_fee, teen_fee, tax, tax_label)
   join public.hotels h on h.slug = x.slug
   where s.hotel_id = h.id;
 
@@ -208,32 +209,38 @@ begin
   -- Sample guest bookings (guest checkout, no accounts) ----------------------
   -- Each picks the first room of a room type; dates don't overlap per room.
   insert into public.bookings (hotel_id, room_id, guest_name, guest_email, guest_phone, check_in, check_out,
-                               adults, children, status_id, total, checked_in_at, checked_out_at, notes)
+                               adults, children, child_ages, status_id, checked_in_at, checked_out_at, notes)
   select r.hotel_id, r.id, b.name, b.email, b.phone,
          current_date + b.start_offset, current_date + b.end_offset,
-         b.adults, b.children, b.status,
-         rt.base_price * (b.end_offset - b.start_offset),
+         b.adults, b.children, b.ages::smallint[], b.status,
          case when b.in_house or b.status = 3 then (current_date + b.start_offset)::timestamptz + interval '15 hours' end,
          case when b.status = 3 then (current_date + b.end_offset)::timestamptz + interval '11 hours' end,
          b.notes
   from (values
-    ('harbour-house-valletta', 'Harbour Suite',   'Luca Bianchi',    'luca.bianchi@example.com',  '+356 7912 3456', -2,  3, 2, 0, 2, true,  null),
-    ('harbour-house-valletta', 'Classic Double',  'Amara Okafor',    'amara.okafor@example.com',  '+234 803 555 0142', 4, 7, 2, 0, 2, false, 'Arriving on a late flight'),
-    ('caldera-cliffs-oia',     'Caldera Villa',   'Elena Petrova',   'elena.petrova@example.com', null,             6, 11, 3, 1, 2, false, null),
-    ('caldera-cliffs-oia',     'Cave Suite',      'Kenji Watanabe',  'kenji.w@example.com',       '+81 90 5555 0199', -9, -5, 2, 0, 3, false, null),
-    ('lagoon-atoll-resort',    'Overwater Villa', 'Noah Fischer',    'noah.fischer@example.com',  '+49 151 5550 1234', 10, 15, 2, 0, 2, false, 'Honeymoon'),
-    ('eko-bay-suites',         'Executive Suite', 'Chidi Nwosu',     'chidi.nwosu@example.com',   '+234 809 555 0177', 0,  2, 1, 0, 2, true,  null),
-    ('eko-bay-suites',         'Business Room',   'Fatima Bello',    'fatima.bello@example.com',  '+234 802 555 0110', 1,  3, 1, 0, 1, false, 'Pending payment'),
-    ('osu-garden-hotel',       'Garden Room',     'Kwame Mensah',    'kwame.mensah@example.com',  '+233 24 555 0133', -6, -3, 2, 1, 3, false, null),
-    ('table-mountain-lodge',   'Mountain Suite',  'Priya Raman',     'priya.raman@example.com',   '+27 82 555 0166', 3,  6, 2, 0, 4, false, 'Cancelled by guest'),
-    ('karura-forest-retreat',  'Forest Cottage',  'Wanjiru Kamau',   'wanjiru.kamau@example.com', '+254 712 555 019', 8, 12, 2, 2, 2, false, null),
-    ('stone-town-spice-inn',   'Sultan Room',     'Mateo Rossi',     'mateo.rossi@example.com',   null,             -1,  2, 2, 0, 2, true,  null)
-  ) as b(slug, room_type, name, email, phone, start_offset, end_offset, adults, children, status, in_house, notes)
+    ('harbour-house-valletta', 'Harbour Suite',   'Luca Bianchi',    'luca.bianchi@example.com',  '+356 7912 3456', -2,  3, 2, 0, '{}', 2, true,  null),
+    ('harbour-house-valletta', 'Classic Double',  'Amara Okafor',    'amara.okafor@example.com',  '+234 803 555 0142', 4, 7, 2, 0, '{}', 2, false, 'Arriving on a late flight'),
+    ('caldera-cliffs-oia',     'Caldera Villa',   'Elena Petrova',   'elena.petrova@example.com', null,             6, 11, 3, 1, '{9}', 2, false, null),
+    ('caldera-cliffs-oia',     'Cave Suite',      'Kenji Watanabe',  'kenji.w@example.com',       '+81 90 5555 0199', -9, -5, 2, 0, '{}', 3, false, null),
+    ('lagoon-atoll-resort',    'Overwater Villa', 'Noah Fischer',    'noah.fischer@example.com',  '+49 151 5550 1234', 10, 15, 2, 0, '{}', 2, false, 'Honeymoon'),
+    ('eko-bay-suites',         'Executive Suite', 'Chidi Nwosu',     'chidi.nwosu@example.com',   '+234 809 555 0177', 0,  2, 1, 0, '{}', 2, true,  null),
+    ('eko-bay-suites',         'Business Room',   'Fatima Bello',    'fatima.bello@example.com',  '+234 802 555 0110', 1,  3, 1, 0, '{}', 1, false, 'Pending payment'),
+    ('osu-garden-hotel',       'Garden Room',     'Kwame Mensah',    'kwame.mensah@example.com',  '+233 24 555 0133', -6, -3, 2, 1, '{1}', 3, false, null),
+    ('table-mountain-lodge',   'Mountain Suite',  'Priya Raman',     'priya.raman@example.com',   '+27 82 555 0166', 3,  6, 2, 0, '{}', 4, false, 'Cancelled by guest'),
+    ('karura-forest-retreat',  'Forest Cottage',  'Wanjiru Kamau',   'wanjiru.kamau@example.com', '+254 712 555 019', 8, 12, 2, 2, '{6,14}', 2, false, null),
+    ('stone-town-spice-inn',   'Sultan Room',     'Mateo Rossi',     'mateo.rossi@example.com',   null,             -1,  2, 2, 0, '{}', 2, true,  null)
+  ) as b(slug, room_type, name, email, phone, start_offset, end_offset, adults, children, ages, status, in_house, notes)
   join public.hotels h on h.slug = b.slug
   join public.room_types rt on rt.hotel_id = h.id and rt.name = b.room_type
   join lateral (
     select * from public.rooms r where r.room_type_id = rt.id order by r.room_number limit 1
   ) r on true;
+
+  -- An extra on one booking (unit price and line total are set by the pricing trigger).
+  insert into public.booking_services (booking_id, service_id, quantity, unit_price, total)
+  select b.id, sv.id, 1, 0, 0
+  from public.bookings b
+  join public.services sv on sv.hotel_id = b.hotel_id and sv.name = 'Airport pickup'
+  where b.guest_email = 'noah.fischer@example.com';
 
   -- A maintenance block on one Valletta room next week.
   insert into public.room_blocks (hotel_id, room_id, starts_on, ends_on, reason)

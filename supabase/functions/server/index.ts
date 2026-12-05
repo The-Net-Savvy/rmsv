@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.6.0'
+export const VERSION = '0.7.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -470,7 +470,8 @@ async function findHotel(db: SupabaseClient, idOrSlug: string) {
 }
 
 const SETTINGS_SELECT = 'check_in_time, check_out_time, infant_max_age, child_max_age, min_check_in_age, ' +
-  'cancellation_policy, house_rules, pets_allowed, smoking_allowed, extra, updated_at'
+  'cancellation_policy, house_rules, pets_allowed, smoking_allowed, infant_fee, child_fee, teen_fee, tax_rate, tax_label, ' +
+  'extra, updated_at'
 
 /** Times come back as "15:00:00"; the API speaks "15:00". */
 function shapeSettings(row: Row | null) {
@@ -589,9 +590,12 @@ app.get('/room-types/:id', async (c) => {
   const row = must(res, 'room type') as Record<string, unknown> | null
   if (!row) throw new ApiError(404, 'Room type not found')
   const { settings, ...hotel } = row.hotel as Row & { id: string; settings: Row | null }
-  const avail = stay ? await availability(db, stay, hotel.id) : null
+  const [avail, services] = await Promise.all([
+    stay ? availability(db, stay, hotel.id) : null,
+    db.from('services').select('id, name, description, price, pricing').eq('hotel_id', hotel.id).eq('is_active', true).order('price'),
+  ])
   const [shaped] = withAvailability([shapeRoomType({ ...row, hotel: { ...hotel, settings: shapeSettings(settings) } })], avail, stay)
-  return c.json(keysToCamel({ ...shaped, stay }))
+  return c.json(keysToCamel({ ...shaped, services: must(services, 'services'), stay }))
 })
 
 /** Free rooms of a room type per night, for the date picker: ?from=YYYY-MM-DD&to=YYYY-MM-DD (≤ 120 nights). */
@@ -607,6 +611,39 @@ app.get('/room-types/:id/calendar', async (c) => {
   const res = await clientFor(auth?.token).rpc('room_type_calendar', { p_room_type: id, p_from: from, p_to: to })
   const nights = must(res, 'room type') as { night: string; available_rooms: number }[]
   return c.json(keysToCamel({ items: nights }))
+})
+
+/**
+ * Price of a stay, computed by Postgres (quote_stay: the same rules the booking trigger uses).
+ * ?roomTypeId&checkIn&checkOut&rooms&adults&ages=4,9&services=<serviceId>:<quantity>,…
+ * `ages` has one age (0–17) per child; `children`, if sent, must match it.
+ */
+app.get('/quote', async (c) => {
+  const roomTypeId = c.req.query('roomTypeId') ?? ''
+  if (!UUID.test(roomTypeId)) throw new ApiError(400, '"roomTypeId" must be a UUID')
+  const stay = stayParams(c)
+  if (!stay) throw new ApiError(400, 'Choose both a check-in and a check-out date')
+  const agesRaw = c.req.query('ages') ?? ''
+  const ages = agesRaw === '' ? [] : agesRaw.split(',').map((a) => Number(a.trim()))
+  if (ages.some((a) => !Number.isInteger(a) || a < 0 || a > 17)) throw new ApiError(400, '"ages" must be whole numbers from 0 to 17, comma-separated')
+  if (c.req.query('children') !== undefined && stay.children !== ages.length) {
+    throw new ApiError(400, `Add the age of each child (${stay.children} children, ${ages.length} ages)`)
+  }
+  const servicesRaw = c.req.query('services') ?? ''
+  const services = servicesRaw === '' ? [] : servicesRaw.split(',').map((part) => {
+    const [id, qty = '1'] = part.split(':')
+    const quantity = Number(qty)
+    if (!UUID.test(id ?? '')) throw new ApiError(400, '"services" must look like <serviceId>:<quantity>,…')
+    if (!Number.isInteger(quantity) || quantity < 1 || quantity > 20) throw new ApiError(400, 'Service quantity must be from 1 to 20')
+    return { service_id: id, quantity }
+  })
+  if (services.length > 20) throw new ApiError(400, 'Too many extras in one quote (max 20)')
+  const auth = await verifyUserToken(c)
+  const res = await clientFor(auth?.token).rpc('quote_stay', {
+    p_room_type: roomTypeId, p_check_in: stay.checkIn, p_check_out: stay.checkOut,
+    p_rooms: stay.rooms, p_adults: stay.adults, p_child_ages: ages, p_services: services,
+  })
+  return c.json(keysToCamel(must(res, 'room type') as Row))
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
@@ -1116,8 +1153,17 @@ app.patch('/admin/hotels/:id/settings', async (c) => {
     houseRules: { kind: 'text', max: 4000 },
     petsAllowed: { kind: 'bool' },
     smokingAllowed: { kind: 'bool' },
+    infantFee: { kind: 'number', min: 0, max: 10000 },
+    childFee: { kind: 'number', min: 0, max: 10000 },
+    teenFee: { kind: 'number', min: 0, max: 10000 },
+    taxRate: { kind: 'number', min: 0, max: 50 },
+    taxLabel: { kind: 'text', max: 60, min: 1 },
     extra: { kind: 'object' },
   })
+  for (const k of ['infantFee', 'childFee', 'teenFee', 'taxRate'] as const) {
+    const v = body[k]
+    if (typeof v === 'number' && Math.abs(Math.round(v * 100) - v * 100) > 1e-6) throw new ApiError(400, `"${k}" can have at most 2 decimals`)
+  }
   const res = await db.from('hotel_settings').update(keysToSnake<Row>(body)).eq('hotel_id', id).select(SETTINGS_SELECT).maybeSingle()
   if (res.error?.code === '23514') throw new ApiError(400, 'The infant age limit must be below the child age limit')
   const row = must(res, 'hotel settings') as unknown as Row | null
