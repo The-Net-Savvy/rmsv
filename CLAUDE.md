@@ -44,6 +44,10 @@ plain text input). Never block a page because a key is missing.
   `hold_group`, `client_id`, `hold_expires_at`; duration `app_config.hold_minutes`). Never extend or
   revive a hold from the client, and never count an expired hold as taken: use `app.room_is_free`.
   The browser id is `browserClientId()` (`lib/hold.ts`); release toasts go through `announceReleased`.
+- Checkout goes through `complete_checkout` (the only way a hold becomes a booking) and confirmations
+  through `find_booking` (reference + email, or the guest's own account). Never require an address to
+  book, never put the guest's email in a URL, and map each failure to its own message (see `describe`
+  in `routes/public/book.tsx`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

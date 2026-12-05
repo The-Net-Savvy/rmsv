@@ -105,6 +105,17 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > repeat. The calendar reports `heldRooms` per night. Demo mode keeps holds in localStorage with
 > the same rules.
 
+> **Checkout (since Stage 9):** `complete_checkout` turns the caller's live hold into confirmed
+> bookings (status 2): guest name, email and phone (a signed-in guest's profile fills blanks; no
+> address needed), extras (`booking_services`, priced by the triggers: per-stay and per-night extras
+> on the first room, per-guest ones on every room, so the total matches the quote) and special
+> requests. Until online payment (Stage 10) every booking is `payment_method = pay_at_hotel`,
+> `payment_status = unpaid`. The group is locked while it runs, so a repeated submit returns the
+> same booking with `already_confirmed`. Errors name the cause: hold expired (RVH03) or released
+> (RVH04) → 410, hotel inactive (RVH01) → 409, bad guest details → 400. `find_booking` reopens a
+> confirmation by reference + email, or for the signed-in guest who made it. The checkout form is
+> kept in sessionStorage per hold.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -145,6 +156,8 @@ RLS decides what each caller sees.
 | POST | `/holds` | optional | `{ roomTypeId, checkIn, checkOut, rooms, adults, childAges, clientId }` → 201 hold (references, expiry, `secondsLeft`, totals) + `released`; 409 when not enough rooms are free |
 | GET | `/holds/:group` | optional | `?clientId=` (or a guest token): the caller's live hold; 404 if not theirs, 410 if expired or released |
 | DELETE | `/holds/:group` | optional | `?clientId=` (or a guest token): release it → `{ released }` (repeat-safe) |
+| POST | `/holds/:group/checkout` | optional | `{ clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }], specialRequests }` → 201 confirmation (pay at the hotel); a repeat → 200 with `alreadyConfirmed`; 410 hold over, 409 hotel inactive, 400 names the bad field |
+| GET | `/bookings/lookup` | optional | `?reference=RV-…&email=…` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
 | GET | `/config` | none | `{ holdMinutes }` |
 | PATCH | `/admin/config` | main admin | `{ holdMinutes }` (1–60) |
 | GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
@@ -165,7 +178,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 178 end-to-end checks against the local stack
+npm run api:test          # 191 end-to-end checks against the local stack
 npm run pricing:test      # the client's pricing rules against the worked examples (no stack needed)
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
@@ -208,7 +221,9 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/hotels` | Search results: price, class and amenity filters, sort, pagination; with dates only hotels that have room for the party |
 | `/hotels/$slug` | Hotel: gallery, rooms with "N available for your stay", quick look, amenities, reviews, rules, extras, map |
 | `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests with ages, extras, price breakdown (room, child fees by band, extras, tax) checked against the server, Reserve (holds the rooms) |
-| `/book?hold=<id>` | Booking page for a hold: countdown, price from the server, "Choose other dates" (releases it); when it expires, "Select Room & Dates Again" |
+| `/book?hold=<id>` | Checkout for a hold: countdown, guest details (prefilled when signed in), extras, special requests, pay at the hotel, live price; "Choose other dates" releases it; when it expires, "Select Room & Dates Again" |
+| `/booking/$reference` | Booking confirmation (opens straight after checkout or for the guest who booked; otherwise asks for the email) |
+| `/booking` | Find a booking by reference + email |
 | `/compare` | Up to 4 room types side by side (kept in this browser) |
 | `/wishlist` | Saved hotels; visitors' list merges into the account on sign-in |
 | `/login` | Guest sign-in (email, Google, demo guest) |
@@ -248,6 +263,7 @@ src/
   lib/pricing.ts        pricing rules (client copy of the Postgres functions; no imports)
   lib/hold.ts           holds: browser id, create / get / release, release toasts (demo + Edge Function)
   lib/demo-holds.ts     demo-mode holds in localStorage (read by demo availability)
+  lib/checkout.ts       checkout draft, booked holds and confirmation emails in sessionStorage
   components/public/    PublicLayout, SearchBar, SearchFields, HotelCard, RoomType, MapLocation
   components/           UI kit, Calendar, room cards
   routes/               landing, public/*, auth/*, account/*, dashboard/*

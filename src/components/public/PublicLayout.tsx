@@ -92,6 +92,7 @@ function Footer() {
           <p><Link to="/hotels" className={a}>All hotels</Link></p>
           <p><Link to="/compare" className={a}>Compare rooms</Link></p>
           <p><Link to="/wishlist" className={a}>Your wishlist</Link></p>
+          <p><Link to="/booking" search={{}} className={a}>Find a booking</Link></p>
         </div>
         <div className={col}>
           <p className="font-semibold text-strong">Your account</p>

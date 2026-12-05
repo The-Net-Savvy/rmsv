@@ -470,3 +470,48 @@ export interface HoldRequest {
   adults: number
   childAges: number[]
 }
+
+/* ---------------------------------------------------------------- checkout (Stage 9) */
+
+export interface CheckoutGuest { fullName: string; email: string; phone: string }
+
+export interface CheckoutRequest {
+  /** Signed-in guests may leave fields empty: their profile fills them. */
+  guest: Partial<CheckoutGuest>
+  services: { serviceId: string; quantity: number }[]
+  specialRequests?: string
+}
+
+export interface BookingServiceLine { serviceId: string; name: string; pricing: string; quantity: number; unitPrice: number; total: number }
+
+/** A confirmed booking: one room, or all the rooms booked together. */
+export interface BookingConfirmation {
+  reference: string
+  references: string[]
+  status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'failed' | 'expired'
+  paymentStatus: 'unpaid' | 'paid' | 'refunded'
+  paymentMethod: 'pay_at_hotel' | 'online' | null
+  confirmedAt: string
+  hotel: {
+    id: string; slug: string; name: string; address: string; city: string; country: string; coverImage: string | null
+    checkInTime: string | null; checkOutTime: string | null; cancellationPolicy: string
+  }
+  roomType: { id: string; name: string }
+  checkIn: string
+  checkOut: string
+  rooms: number
+  adults: number
+  children: number
+  childAges: number[]
+  guest: { name: string; email: string; phone: string | null }
+  specialRequests: string | null
+  services: BookingServiceLine[]
+  roomTotal: number
+  childFees: number
+  servicesTotal: number
+  taxTotal: number
+  total: number
+  currency: string
+  /** true when this was a repeated submit of a booking that was already confirmed. */
+  alreadyConfirmed?: boolean
+}
