@@ -379,6 +379,75 @@ check('PATCH amenity → renamed', r.status === 200 && r.json.name === 'EV charg
 r = await call(`/admin/amenities/${am.id}`, { method: 'DELETE', token: adminToken })
 check('DELETE amenity → 204', r.status === 204, show(r))
 
+// --- Stage 6: public browsing ----------------------------------------------------------------
+const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+const stayQ = `checkIn=${day(100)}&checkOut=${day(103)}`
+r = await call(`/hotels?${stayQ}&adults=2`)
+check('GET /hotels with a stay → hotels with availableRooms', r.status === 200 && r.json.total >= 1 && r.json.items.every((h) => h.availableRooms >= 1), show(r))
+r = await call(`/hotels?checkIn=${day(100)}`)
+check('only one stay date → 400', isErr(r, 400, /both "checkIn" and "checkOut"/), show(r))
+r = await call(`/hotels?checkIn=${day(-2)}&checkOut=${day(1)}`)
+check('a stay in the past → 400 naming the cause', isErr(r, 400, /past/), show(r))
+r = await call(`/hotels?checkIn=${day(10)}&checkOut=${day(50)}`)
+check('a stay over 30 nights → 400', isErr(r, 400, /30 nights/), show(r))
+r = await call(`/hotels?${stayQ}&rooms=3&adults=2`)
+check('fewer adults than rooms → 400', isErr(r, 400, /at least one adult/), show(r))
+r = await call(`/hotels?${stayQ}&rooms=6&adults=6`)
+check('6 rooms: only hotels with 6 free rooms that fit', r.status === 200 && r.json.items.every((h) => h.availableRooms >= 6), show(r))
+r = await call(`/hotels?${stayQ}&adults=9`)
+check('9 adults in one room: no room type sleeps that many', r.status === 200 && r.json.total === 0, show(r))
+r = await call('/hotels?amenities=wifi,pool')
+const withPool = r.json.items ?? []
+check('amenities=wifi,pool → hotels that have both', r.status === 200 && withPool.length >= 1 && withPool.length < 8, show(r))
+if (withPool[0]) {
+  const d = await call(`/hotels/${withPool[0].slug}`)
+  check('a hotel from the amenity filter really has both', ['wifi', 'pool'].every((code) => d.json.amenities.some((a) => a.code === code)), JSON.stringify(d.json.amenities?.map((a) => a.code)))
+}
+r = await call('/hotels?amenities=Wi%20Fi!')
+check('bad amenity codes → 400', isErr(r, 400, /amenity codes/), show(r))
+r = await call('/hotels?minStars=5')
+check('minStars=5 → five-star hotels only', r.status === 200 && r.json.items.length >= 1 && r.json.items.every((h) => h.starRating === 5), show(r))
+
+r = await call(`/hotels/eko-bay-suites?${stayQ}&adults=2&children=1`)
+check('hotel detail with a stay → room types with availableRooms and fitsParty', r.status === 200 && r.json.roomTypes.every((t) => typeof t.availableRooms === 'number' && typeof t.fitsParty === 'boolean') && r.json.stay?.children === 1, show(r))
+check('hotel detail carries reviews (list)', Array.isArray(r.json.reviews), show(r))
+const ekoType = r.json.roomTypes?.[0]
+r = await call(`/room-types/${ekoType.id}?${stayQ}`)
+check('room type with a stay → availableRooms and the hotel check-in time', r.status === 200 && r.json.availableRooms === ekoType.availableRooms && /^\d\d:\d\d$/.test(r.json.hotel?.settings?.checkInTime ?? ''), show(r))
+r = await call(`/room-types/${ekoType.id}/calendar?from=${day(0)}&to=${day(30)}`)
+check('room type calendar → 30 nights with free-room counts', r.status === 200 && r.json.items.length === 30 && r.json.items.every((n) => typeof n.availableRooms === 'number' && n.night), show(r))
+r = await call(`/room-types/${ekoType.id}/calendar?from=${day(0)}&to=${day(200)}`)
+check('calendar over 120 nights → 400', isErr(r, 400, /120 nights/), show(r))
+r = await call(`/room-types/${ekoType.id}/calendar?from=soon&to=${day(3)}`)
+check('calendar with a bad date → 400', isErr(r, 400, /"from" must be a date/), show(r))
+r = await call('/locations?q=lag')
+check('GET /locations?q=lag → Lagos', r.status === 200 && r.json.items.some((l) => l.city === 'Lagos' && l.hotels >= 1), show(r))
+r = await call('/locations')
+check('GET /locations → active cities only', r.status === 200 && !r.json.items.some((l) => l.city === 'Marrakech'), show(r))
+
+// Wishlist
+const ekoHotel = (await call('/hotels/eko-bay-suites')).json
+const vallettaHotel = (await call('/hotels/harbour-house-valletta')).json
+const marrakechId = (await call('/hotels/medina-riad-marrakech', { token: adminToken })).json.id
+r = await call('/me/wishlist', { token: null })
+check('GET /me/wishlist signed out → 401', isErr(r, 401), show(r))
+r = await call('/me/wishlist', { token: adminToken })
+check('GET /me/wishlist as staff → 403 explaining why', isErr(r, 403, /Staff accounts/), show(r))
+r = await call(`/me/wishlist/${ekoHotel.id}`, { method: 'PUT', token: guestToken })
+check('PUT /me/wishlist/:hotelId → 204', r.status === 204, show(r))
+r = await call(`/me/wishlist/${ekoHotel.id}`, { method: 'PUT', token: guestToken })
+check('saving the same hotel twice is fine (204)', r.status === 204, show(r))
+r = await call(`/me/wishlist/${marrakechId}`, { method: 'PUT', token: guestToken })
+check('saving an inactive hotel → 404', isErr(r, 404), show(r))
+r = await call('/me/wishlist/merge', { method: 'POST', token: guestToken, json: { hotelIds: [ekoHotel.id, vallettaHotel.id, marrakechId, '00000000-0000-4000-8000-000000000000'] } })
+check('merge → adds visible hotels, reports skipped ones', r.status === 200 && r.json.merged === 2 && r.json.skipped.length === 2 && r.json.items.length === 2, show(r))
+r = await call('/me/wishlist/merge', { method: 'POST', token: guestToken, json: { hotelIds: ['nope'] } })
+check('merge with a bad id → 400', isErr(r, 400, /hotel UUIDs/), show(r))
+r = await call('/me/wishlist', { token: guestToken })
+check('GET /me/wishlist → saved hotels with details', r.status === 200 && r.json.items.length === 2 && r.json.items.every((h) => h.name && h.savedAt), show(r))
+for (const id of [ekoHotel.id, vallettaHotel.id]) await call(`/me/wishlist/${id}`, { method: 'DELETE', token: guestToken })
+r = await call('/me/wishlist', { token: guestToken })
+check('DELETE /me/wishlist/:hotelId removes them', r.status === 200 && r.json.items.length === 0, show(r))
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {
   console.log(failures.map((f) => `  ✗ ${f}`).join('\n'))

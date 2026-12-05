@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.5.0'
+export const VERSION = '0.6.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -96,6 +96,9 @@ function fromDb(err: PgError, what = 'record'): ApiError {
       if (err.message && !/row-level security|permission denied/i.test(err.message)) return new ApiError(403, err.message)
       return new ApiError(403, `You don't have permission to change this ${what}`)
     case 'RVH01': return new ApiError(409, 'This hotel is not taking bookings right now (it is inactive)')
+    // Our availability functions raise these with a message meant for people.
+    case '22023': return new ApiError(400, err.message ?? 'Invalid dates')
+    case 'P0002': return new ApiError(404, err.message ?? `${what} not found`)
     case '23505': return new ApiError(409, `A ${what} with these details already exists`)
     case '23P01': return new ApiError(409, 'Those dates overlap an existing booking for this room')
     case '23503': return new ApiError(409, `This ${what} refers to something that doesn't exist or is still in use`)
@@ -336,6 +339,44 @@ app.post('/seed', async (c) => {
 
 // --- reads ------------------------------------------------------------------
 
+const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+interface Stay { checkIn: string; checkOut: string; rooms: number; adults: number; children: number }
+
+/**
+ * Optional stay in the query string: checkIn, checkOut (YYYY-MM-DD), rooms, adults, children.
+ * Both dates or neither; the database checks the range itself (past dates, length).
+ */
+function stayParams(c: Context): Stay | null {
+  const checkIn = c.req.query('checkIn')
+  const checkOut = c.req.query('checkOut')
+  if (!checkIn && !checkOut) return null
+  if (!checkIn || !checkOut) throw new ApiError(400, 'Send both "checkIn" and "checkOut", or neither')
+  for (const [k, v] of [['checkIn', checkIn], ['checkOut', checkOut]] as const) {
+    if (!ISO_DATE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+  }
+  const rooms = intParam(c, 'rooms', 1, 1, 9)
+  const adults = intParam(c, 'adults', 2, 1, 36)
+  const children = intParam(c, 'children', 0, 0, 36)
+  if (adults < rooms) throw new ApiError(400, `Each room needs at least one adult (${rooms} rooms, ${adults} adults)`)
+  return { checkIn, checkOut, rooms, adults, children }
+}
+
+/** Does one room of this type sleep its share of the party? Children may use adult beds, not the reverse. */
+function fitsShare(type: { max_adults: number; max_children: number }, stay: Stay) {
+  const adults = Math.ceil(stay.adults / stay.rooms)
+  const children = Math.ceil(stay.children / stay.rooms)
+  return type.max_adults >= adults && type.max_adults + type.max_children >= adults + children
+}
+
+interface Availability { hotel_id: string; room_type_id: string; total_rooms: number; available_rooms: number }
+
+/** Free rooms per room type for the stay, from the room_type_availability RPC (bookings, holds, blocks). */
+async function availability(db: SupabaseClient, stay: Stay, hotelId?: string) {
+  const res = await db.rpc('room_type_availability', { p_check_in: stay.checkIn, p_check_out: stay.checkOut, p_hotel: hotelId ?? null })
+  return new Map((must(res, 'availability') as Availability[]).map((a) => [a.room_type_id, a]))
+}
+
 const HOTEL_SORTS = ['name', 'price_asc', 'price_desc', 'rating'] as const
 
 app.get('/hotels', async (c) => {
@@ -349,8 +390,37 @@ app.get('/hotels', async (c) => {
   const minPrice = c.req.query('minPrice') ? intParam(c, 'minPrice', 0, 0, 1_000_000) : undefined
   const maxPrice = c.req.query('maxPrice') ? intParam(c, 'maxPrice', 0, 0, 1_000_000) : undefined
   const featured = enumParam(c, 'featured', ['true', 'false', 'any'] as const, 'any')
+  const minStars = c.req.query('minStars') ? intParam(c, 'minStars', 1, 1, 5) : undefined
+  const minRating = c.req.query('minRating') ? intParam(c, 'minRating', 1, 1, 5) : undefined
+  const amenityCodes = (textParam(c, 'amenities', 300) ?? '').split(',').map((a) => a.trim()).filter(Boolean)
+  if (amenityCodes.some((a) => !/^[a-z0-9-]+$/.test(a))) throw new ApiError(400, '"amenities" must be amenity codes separated by commas, e.g. wifi,pool')
+  const stay = stayParams(c)
 
   const db = clientFor(auth?.token)
+
+  // Narrow to hotels that have every requested amenity, and (with a stay) enough free rooms that fit.
+  let onlyIds: string[] | null = null
+  const roomsLeft = new Map<string, number>()
+  if (amenityCodes.length) {
+    const rows = must(await db.from('hotel_amenities').select('hotel_id, amenity:amenities!inner(code)').in('amenity.code', amenityCodes), 'amenities') as
+      unknown as { hotel_id: string }[]
+    const count = new Map<string, number>()
+    for (const r of rows) count.set(r.hotel_id, (count.get(r.hotel_id) ?? 0) + 1)
+    onlyIds = [...count].filter(([, n]) => n === amenityCodes.length).map(([id]) => id)
+  }
+  if (stay) {
+    const [avail, types] = await Promise.all([
+      availability(db, stay),
+      db.from('room_types').select('id, hotel_id, max_adults, max_children').eq('is_active', true),
+    ])
+    for (const t of must(types, 'room types') as { id: string; hotel_id: string; max_adults: number; max_children: number }[]) {
+      if (!fitsShare(t, stay)) continue
+      roomsLeft.set(t.hotel_id, (roomsLeft.get(t.hotel_id) ?? 0) + (avail.get(t.id)?.available_rooms ?? 0))
+    }
+    const enough = [...roomsLeft].filter(([, n]) => n >= stay.rooms).map(([id]) => id)
+    onlyIds = onlyIds ? onlyIds.filter((id) => enough.includes(id)) : enough
+  }
+  if (onlyIds && !onlyIds.length) return c.json({ items: [], page, pageSize, total: 0 })
   // The same filters feed the page query and, if needed, a count-only query.
   // deno-lint-ignore no-explicit-any
   const filtered = (query: any) => {
@@ -365,6 +435,9 @@ app.get('/hotels', async (c) => {
     if (minPrice !== undefined) query = query.gte('min_price', minPrice)
     if (maxPrice !== undefined) query = query.lte('min_price', maxPrice)
     if (featured !== 'any') query = query.eq('is_featured', featured === 'true')
+    if (minStars !== undefined) query = query.gte('star_rating', minStars)
+    if (minRating !== undefined) query = query.gte('rating', minRating)
+    if (onlyIds) query = query.in('id', onlyIds)
     return query
   }
 
@@ -382,7 +455,7 @@ app.get('/hotels', async (c) => {
     if (head.error) throw fromDb(head.error, 'hotels')
     return c.json({ items: [], page, pageSize, total: head.count ?? 0 })
   }
-  const items = must(res, 'hotels')
+  const items = (must(res, 'hotels') as Row[]).map((h) => stay ? { ...h, available_rooms: roomsLeft.get(h.id as string) ?? 0 } : h)
   return c.json({ items: keysToCamel(items), page, pageSize, total: res.count ?? 0 })
 })
 
@@ -434,12 +507,47 @@ function shapeRoomType(rt: Record<string, unknown>) {
   return { ...rest, ...shapePhotos(photos), amenities: (amenities ?? []).map((a) => a.amenity), room_count: rooms?.[0]?.count ?? 0 }
 }
 
+/** "Amara Okafor" → "Amara O." (reviews show first name and initial only). */
+const shortName = (full: string | null | undefined) => {
+  const [first, ...rest] = (full ?? '').trim().split(/\s+/)
+  if (!first) return 'Guest'
+  const last = rest.at(-1)
+  return last ? `${first} ${last[0]!.toUpperCase()}.` : first
+}
+
+/** Latest reviews of a hotel with the author's short name. */
+async function hotelReviews(db: SupabaseClient, hotelId: string, limit = 10) {
+  const rows = must(await db.from('reviews').select('id, user_id, rating, title, body, created_at')
+    .eq('hotel_id', hotelId).order('created_at', { ascending: false }).limit(limit), 'reviews') as
+    { id: string; user_id: string; rating: number; title: string; body: string; created_at: string }[]
+  if (!rows.length) return []
+  // Guests can't read other guests' profiles (RLS), but a review shows its author's first name.
+  // Only full_name is read, and only "First L." leaves the function.
+  const ids = [...new Set(rows.map((r) => r.user_id))]
+  const names = must(await admin.from('users').select('id, full_name').in('id', ids), 'review authors') as { id: string; full_name: string }[]
+  const byId = new Map(names.map((n) => [n.id, n.full_name]))
+  return rows.map(({ user_id, ...r }) => ({ ...r, author: shortName(byId.get(user_id)) }))
+}
+
+/** Add the stay's free rooms (and whether one room fits the party) to shaped room types. */
+function withAvailability(types: Row[], avail: Map<string, Availability> | null, stay: Stay | null) {
+  if (!avail || !stay) return types
+  return types.map((t) => ({
+    ...t,
+    available_rooms: avail.get(t.id as string)?.available_rooms ?? 0,
+    fits_party: fitsShare(t as unknown as { max_adults: number; max_children: number }, stay),
+  }))
+}
+
 app.get('/hotels/:idOrSlug', async (c) => {
   const auth = await verifyUserToken(c)
   const db = clientFor(auth?.token)
+  const stay = stayParams(c)
   const hotel = await findHotel(db, c.req.param('idOrSlug'))
 
-  const [amenities, roomTypes, services, settings] = await Promise.all([
+  const [avail, reviews, amenities, roomTypes, services, settings] = await Promise.all([
+    stay ? availability(db, stay, hotel.id) : null,
+    hotelReviews(db, hotel.id),
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', hotel.id),
     db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', hotel.id).eq('is_active', true).order('base_price'),
     db.from('services').select('id, name, description, price, pricing').eq('hotel_id', hotel.id).eq('is_active', true).order('price'),
@@ -453,9 +561,11 @@ app.get('/hotels/:idOrSlug', async (c) => {
   return c.json(keysToCamel({
     ...hotel,
     amenities: amenityList,
-    room_types: (must(roomTypes, 'room types') as Record<string, unknown>[]).map(shapeRoomType),
+    room_types: withAvailability((must(roomTypes, 'room types') as Record<string, unknown>[]).map(shapeRoomType), avail, stay),
     services: must(services, 'services'),
     settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
+    reviews,
+    stay,
   }))
 })
 
@@ -472,12 +582,51 @@ app.get('/room-types/:id', async (c) => {
   if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
   const auth = await verifyUserToken(c)
   const db = clientFor(auth?.token)
+  const stay = stayParams(c)
   const res = await db.from('room_types')
-    .select(`${ROOM_TYPE_SELECT}, hotel:hotels(id, slug, name, city, country, star_rating, cover_image)`)
-    .eq('id', id).maybeSingle()
+    .select(`${ROOM_TYPE_SELECT}, hotel:hotels(id, slug, name, city, country, star_rating, cover_image, is_active, settings:hotel_settings(${SETTINGS_SELECT}))`)
+    .eq('id', id).eq('is_active', true).maybeSingle()
   const row = must(res, 'room type') as Record<string, unknown> | null
   if (!row) throw new ApiError(404, 'Room type not found')
-  return c.json(keysToCamel(shapeRoomType(row)))
+  const { settings, ...hotel } = row.hotel as Row & { id: string; settings: Row | null }
+  const avail = stay ? await availability(db, stay, hotel.id) : null
+  const [shaped] = withAvailability([shapeRoomType({ ...row, hotel: { ...hotel, settings: shapeSettings(settings) } })], avail, stay)
+  return c.json(keysToCamel({ ...shaped, stay }))
+})
+
+/** Free rooms of a room type per night, for the date picker: ?from=YYYY-MM-DD&to=YYYY-MM-DD (≤ 120 nights). */
+app.get('/room-types/:id/calendar', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
+  const from = c.req.query('from')
+  const to = c.req.query('to')
+  for (const [k, v] of [['from', from], ['to', to]] as const) {
+    if (!v || !ISO_DATE.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+  }
+  const auth = await verifyUserToken(c)
+  const res = await clientFor(auth?.token).rpc('room_type_calendar', { p_room_type: id, p_from: from, p_to: to })
+  const nights = must(res, 'room type') as { night: string; available_rooms: number }[]
+  return c.json(keysToCamel({ items: nights }))
+})
+
+/** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
+app.get('/locations', async (c) => {
+  const q = textParam(c, 'q', 60)
+  let query = clientFor().from('hotels').select('city, country').eq('is_active', true)
+  if (q) {
+    const s = safeLike(q)
+    if (s) query = query.or(`city.ilike.*${s}*,country.ilike.*${s}*`)
+  }
+  const rows = must(await query, 'locations') as { city: string; country: string }[]
+  const byPlace = new Map<string, { city: string; country: string; hotels: number }>()
+  for (const r of rows) {
+    const key = `${r.city}|${r.country}`
+    const hit = byPlace.get(key) ?? { city: r.city, country: r.country, hotels: 0 }
+    hit.hotels++
+    byPlace.set(key, hit)
+  }
+  const items = [...byPlace.values()].sort((a, b) => b.hotels - a.hotels || a.city.localeCompare(b.city)).slice(0, 10)
+  return c.json({ items })
 })
 
 app.get('/amenities', async (c) => {
@@ -1210,6 +1359,78 @@ app.delete('/admin/amenities/:id', async (c) => {
   const row = must(await db.from('amenities').delete().eq('id', id).select('id').maybeSingle(), 'amenity')
   if (!row) throw new ApiError(404, 'Amenity not found')
   return c.body(null, 204)
+})
+
+// ---------------------------------------------------------------------------
+// Stage 6: wishlist (guests). Anonymous visitors keep theirs in the browser and
+// merge it in with POST /me/wishlist/merge after signing in.
+// ---------------------------------------------------------------------------
+
+async function requireGuest(c: Context) {
+  const auth = await requireUser(c)
+  const role = await getUserRole(auth.user.id)
+  if (role === 'main_admin' || role === 'hotel_admin') {
+    throw new ApiError(403, "Staff accounts don't have a wishlist. Sign in as a guest to save hotels.")
+  }
+  if (role !== 'user') throw new ApiError(403, 'Your guest profile is not set up yet. Sign out and in again.')
+  return { ...auth, db: clientFor(auth.token) }
+}
+
+async function wishlistHotels(db: SupabaseClient, userId: string) {
+  const rows = must(await db.from('wishlists').select('hotel_id, created_at').eq('user_id', userId).order('created_at', { ascending: false }), 'wishlist') as
+    { hotel_id: string; created_at: string }[]
+  if (!rows.length) return []
+  // Saved hotels that were deactivated since drop out of the list (RLS hides them).
+  const hotels = must(await db.from('hotels_full').select('*').in('id', rows.map((r) => r.hotel_id)), 'hotels') as Row[]
+  const byId = new Map(hotels.map((h) => [h.id as string, h]))
+  return rows.flatMap((r) => byId.has(r.hotel_id) ? [{ ...byId.get(r.hotel_id)!, saved_at: r.created_at }] : [])
+}
+
+app.get('/me/wishlist', async (c) => {
+  const { db, user } = await requireGuest(c)
+  return c.json(keysToCamel({ items: await wishlistHotels(db, user.id) }))
+})
+
+app.put('/me/wishlist/:hotelId', async (c) => {
+  const hotelId = c.req.param('hotelId')
+  if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
+  const { db, user } = await requireGuest(c)
+  const visible = must(await db.from('hotels').select('id').eq('id', hotelId).eq('is_active', true).maybeSingle(), 'hotel')
+  if (!visible) throw new ApiError(404, 'Hotel not found (or no longer taking guests)')
+  must(await db.from('wishlists').upsert({ user_id: user.id, hotel_id: hotelId }, { onConflict: 'user_id,hotel_id', ignoreDuplicates: true }), 'wishlist')
+  return c.body(null, 204)
+})
+
+app.delete('/me/wishlist/:hotelId', async (c) => {
+  const hotelId = c.req.param('hotelId')
+  if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
+  const { db, user } = await requireGuest(c)
+  must(await db.from('wishlists').delete().eq('user_id', user.id).eq('hotel_id', hotelId), 'wishlist')
+  return c.body(null, 204)
+})
+
+/** { hotelIds: [...] } from the browser's wishlist. Unknown or inactive hotels are skipped and reported. */
+app.post('/me/wishlist/merge', async (c) => {
+  const { db, user } = await requireGuest(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['hotelIds'])
+  const ids = body.hotelIds
+  if (!Array.isArray(ids) || ids.length > 100 || ids.some((x) => typeof x !== 'string' || !UUID.test(x))) {
+    throw new ApiError(400, '"hotelIds" must be a list of up to 100 hotel UUIDs')
+  }
+  const unique = [...new Set(ids as string[])]
+  const visible = unique.length
+    ? (must(await db.from('hotels').select('id').in('id', unique).eq('is_active', true), 'hotels') as { id: string }[]).map((h) => h.id)
+    : []
+  if (visible.length) {
+    must(await db.from('wishlists').upsert(visible.map((hotel_id) => ({ user_id: user.id, hotel_id })),
+      { onConflict: 'user_id,hotel_id', ignoreDuplicates: true }), 'wishlist')
+  }
+  return c.json(keysToCamel({
+    merged: visible.length,
+    skipped: unique.filter((id) => !visible.includes(id)),
+    items: await wishlistHotels(db, user.id),
+  }))
 })
 
 export { app }

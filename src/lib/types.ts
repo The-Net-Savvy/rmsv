@@ -305,3 +305,95 @@ export interface LookupList {
   isSystem: boolean
   items: LookupItem[]
 }
+
+/* ------------------------------------------------------------ public browsing (Stage 6) */
+
+/** A stay the guest is searching for. Dates are YYYY-MM-DD; checkOut is exclusive. */
+export interface Stay {
+  checkIn: string
+  checkOut: string
+  rooms: number
+  adults: number
+  children: number
+  /** Age of each child (0–17), in order; drives child fees from Stage 7. */
+  childAges?: number[]
+}
+
+export interface AmenityRef { id: string; code: string; name: string; icon: string }
+
+export interface PublicHotel {
+  id: string
+  slug: string
+  name: string
+  description: string
+  address: string
+  city: string
+  country: string
+  starRating: number | null
+  coverImage: string | null
+  isFeatured: boolean
+  latitude: number | null
+  longitude: number | null
+  formattedAddress: string | null
+  rating: number | null
+  reviewCount: number
+  minPrice: number | null
+  maxPrice: number | null
+  /** With a stay: free rooms that fit the party, across room types. */
+  availableRooms?: number
+}
+
+export interface PublicRoomType {
+  id: string
+  hotelId: string
+  name: string
+  description: string
+  basePrice: number
+  maxAdults: number
+  maxChildren: number
+  beds: string | null
+  sizeSqm: number | null
+  images: string[]
+  amenities: AmenityRef[]
+  roomCount: number
+  /** With a stay: rooms of this type free for every night of it. */
+  availableRooms?: number
+  /** With a stay: one room of this type sleeps the party's share. */
+  fitsParty?: boolean
+}
+
+export interface Review { id: string; rating: number; title: string; body: string; createdAt: string; author: string }
+
+export interface PublicService { id: string; name: string; description: string; price: number; pricing: ServicePricing }
+
+export interface HotelPage extends PublicHotel {
+  amenities: AmenityRef[]
+  roomTypes: PublicRoomType[]
+  services: PublicService[]
+  settings: HotelSettings | null
+  reviews: Review[]
+}
+
+export interface RoomTypePage extends PublicRoomType {
+  hotel: Pick<PublicHotel, 'id' | 'slug' | 'name' | 'city' | 'country' | 'starRating' | 'coverImage'> & { settings: HotelSettings | null }
+}
+
+export type HotelSort = 'name' | 'price_asc' | 'price_desc' | 'rating'
+
+export interface HotelQuery {
+  q?: string
+  sort?: HotelSort
+  page?: number
+  pageSize?: number
+  minPrice?: number
+  maxPrice?: number
+  minStars?: number
+  minRating?: number
+  amenities?: string[]
+  featured?: boolean
+  stay?: Stay | null
+}
+
+export interface Paged<T> { items: T[]; page: number; pageSize: number; total: number }
+export interface PlaceSuggestion { city: string; country: string; hotels: number }
+export interface NightAvailability { night: string; availableRooms: number }

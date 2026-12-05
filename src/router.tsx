@@ -3,7 +3,16 @@ import {
   Link, Outlet, createRootRouteWithContext, createRoute, createRouter, redirect,
 } from '@tanstack/react-router'
 import { customerAuth, staffAuth } from './lib/auth'
+import { ApiRequestError } from './lib/http'
 import { LandingPage } from './routes/landing'
+import { PublicLayout } from './components/public/PublicLayout'
+import { HotelsPage as PublicHotelsPage } from './routes/public/hotels'
+import { HotelPage } from './routes/public/hotel'
+import { RoomPage } from './routes/public/room'
+import { ComparePage } from './routes/public/compare'
+import { WishlistPage } from './routes/public/wishlist'
+import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
+import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
 import { RegisterPage } from './routes/auth/register'
 import { ForgotPasswordPage } from './routes/auth/forgot-password'
@@ -34,7 +43,43 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   notFoundComponent: NotFound,
 })
 
-const landingRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: LandingPage })
+// --- public site (header, footer, promo banner) ---------------------------------------
+
+const publicRoute = createRoute({ getParentRoute: () => rootRoute, id: '_public', component: PublicLayout })
+
+const landingRoute = createRoute({ getParentRoute: () => publicRoute, path: '/', component: LandingPage })
+
+const publicHotelsRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/hotels',
+  validateSearch: parseHotelsSearch,
+  component: PublicHotelsPage,
+})
+
+const publicHotelRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/hotels/$slug',
+  validateSearch: parseStaySearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient: qc }, params, deps }) =>
+    qc.ensureQueryData(publicHotelQuery(params.slug, stayFromSearch(deps))),
+  component: HotelPage,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
+})
+
+const publicRoomRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/rooms/$roomTypeId',
+  validateSearch: parseStaySearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient: qc }, params, deps }) =>
+    qc.ensureQueryData(roomTypeQuery(params.roomTypeId, stayFromSearch(deps))),
+  component: RoomPage,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="room" />,
+})
+
+const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', component: ComparePage })
+const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', component: WishlistPage })
 
 /** `?redirect=/somewhere` brings a guest back after signing in (same-site paths only). */
 const redirectSearch = (s: Record<string, unknown>): { redirect?: string } => ({ redirect: safeNext(s.redirect) })
@@ -177,7 +222,7 @@ const designRoute = createRoute({
 })
 
 const routeTree = rootRoute.addChildren([
-  landingRoute,
+  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute]),
   loginRoute,
   registerRoute,
   forgotPasswordRoute,
@@ -228,6 +273,18 @@ function NotFound() {
         <p className="mt-2 text-muted">This room doesn’t exist — yet.</p>
         <Link to="/" className="mt-6 inline-block font-semibold text-primary">Back home →</Link>
       </div>
+    </div>
+  )
+}
+
+/** Hotel or room page for something that isn't listed (removed, inactive or a bad link). */
+function ListingMissing({ error, noun }: { error: unknown; noun: 'hotel' | 'room' }) {
+  const missing = error instanceof ApiRequestError && (error.status === 404 || error.status === 400)
+  return (
+    <div className="mx-auto max-w-md px-4 py-20 text-center">
+      <p className="text-2xl font-bold text-strong">{missing ? `This ${noun} isn't listed` : 'Something went wrong'}</p>
+      <p className="mt-2 text-muted">{missing ? `It may have been removed or taken offline. (${error.message})` : error instanceof Error ? error.message : String(error)}</p>
+      <Link to="/hotels" className="mt-6 inline-block font-semibold text-primary">Browse hotels →</Link>
     </div>
   )
 }
