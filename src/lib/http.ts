@@ -20,12 +20,14 @@ export function authHeaders(token?: string | null): Record<string, string> {
 interface FetchOptions {
   method?: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE'
   body?: unknown
+  /** Multipart upload (photos). The browser sets the Content-Type with its boundary. */
+  form?: FormData
   token?: string | null
   signal?: AbortSignal
 }
 
 /** Call the `server` Edge Function. Responses are already camelCase (the server converts). */
-export async function fetchAPI<T>(path: string, { method = 'GET', body, token, signal }: FetchOptions = {}): Promise<T> {
+export async function fetchAPI<T>(path: string, { method = 'GET', body, form, token, signal }: FetchOptions = {}): Promise<T> {
   if (!functionsUrl) {
     throw new ApiRequestError(0, 'The Roomsville API is not configured (VITE_SUPABASE_URL is missing), so the app runs in demo mode.')
   }
@@ -33,14 +35,15 @@ export async function fetchAPI<T>(path: string, { method = 'GET', body, token, s
   try {
     res = await fetch(`${functionsUrl}${path}`, {
       method,
-      headers: { ...authHeaders(token), ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}) },
-      body: body !== undefined ? JSON.stringify(body) : undefined,
+      headers: { ...authHeaders(token), ...(body !== undefined && !form ? { 'Content-Type': 'application/json' } : {}) },
+      body: form ?? (body !== undefined ? JSON.stringify(body) : undefined),
       signal,
     })
   } catch (err) {
     if ((err as Error).name === 'AbortError') throw err
     throw new ApiRequestError(0, `Can't reach the Roomsville API at ${new URL(functionsUrl).host}. Check your connection, or that the Edge Function is running.`)
   }
+  if (res.status === 204) return undefined as T
   const text = await res.text()
   let data: unknown = null
   try { data = text ? JSON.parse(text) : null } catch { /* not JSON */ }

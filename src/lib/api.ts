@@ -6,7 +6,7 @@ import type {
   AdminBooking, AdminGuest, AdminRoom, Booking, BookingStatus, BookingWithRelations, Guest, NewBooking, NewGuest, NewRoom,
   Room, RoomCategory,
 } from './types'
-import { nightsBetween, overlaps, uid } from './utils'
+import { nightsBetween, overlaps, todayISO, uid } from './utils'
 
 export interface Api {
   listRooms(): Promise<Room[]>
@@ -64,7 +64,9 @@ function load(): LocalDb {
 function save(db: LocalDb) {
   try { localStorage.setItem(DB_KEY, JSON.stringify(db)) } catch { /* ignore */ }
 }
-const latency = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 220))
+/** The content model's demo backend reads and writes the same rooms (their photos live in `gallery`). */
+export const localDb = { load, save }
+export const latency = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 220))
 
 const localApi: Api = {
   async listRooms() { return latency(load().rooms) },
@@ -83,7 +85,10 @@ const localApi: Api = {
     const db = load()
     const room = db.rooms.find((r) => r.id === id)
     if (!room) throw new Error('Room not found')
-    Object.assign(room, patch); save(db)
+    if (patch.reopensOn && patch.reopensOn <= todayISO()) throw new Error('The reopen date must be after today.')
+    Object.assign(room, patch)
+    if (room.status === 'available') room.reopensOn = null
+    save(db)
     return latency(room)
   },
   async listGuests() {
@@ -141,6 +146,7 @@ async function staffToken() {
   if (!token) throw new ApiRequestError(401, 'Your staff session has expired. Sign in again.')
   return token
 }
+export { staffToken }
 const staffGet = async <T,>(path: string) => fetchAPI<T>(path, { token: await staffToken() })
 const staffPatch = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'PATCH', body, token: await staffToken() })
 
@@ -171,11 +177,12 @@ function toRoom(r: AdminRoom): Room {
     description: t.description,
     facilities: t.amenities,
     status: r.status,
+    reopensOn: r.reopensOn,
     hotelName: r.hotel.name,
     roomNumber: r.roomNumber,
     beds: t.beds,
-    checkInTime: null, // hotel check-in/out times arrive with hotel config (Stage 5)
-    checkOutTime: null,
+    checkInTime: r.hotel.settings?.checkInTime ?? null,
+    checkOutTime: r.hotel.settings?.checkOutTime ?? null,
     createdAt: r.createdAt,
   }
 }
@@ -198,8 +205,8 @@ const supabaseApi: Api = {
   async createRoom() { throw demoOnly('Adding rooms') },
   async updateRoom(id, patch) {
     const fields = Object.keys(patch)
-    if (fields.length !== 1 || fields[0] !== 'status') throw demoOnly('Editing room details')
-    return toRoom(await staffPatch<AdminRoom>(`/admin/rooms/${id}`, { status: patch.status }))
+    if (!fields.includes('status') || fields.some((f) => f !== 'status' && f !== 'reopensOn')) throw demoOnly('Editing room details')
+    return toRoom(await staffPatch<AdminRoom>(`/admin/rooms/${id}`, { status: patch.status, reopensOn: patch.reopensOn ?? null }))
   },
   async listGuests() { return (await staffGet<{ items: AdminGuest[] }>('/admin/guests')).items.map(toGuest) },
   async createGuest() { throw demoOnly('Adding guests') },

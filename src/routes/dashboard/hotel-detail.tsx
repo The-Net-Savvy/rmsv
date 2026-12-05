@@ -1,0 +1,401 @@
+import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
+import { useSuspenseQuery } from '@tanstack/react-query'
+import { getRouteApi } from '@tanstack/react-router'
+import { ArrowLeft, ArrowRight, Clock, Hotel, ImagePlus, Pencil, Plus, ScrollText, Sparkles, Star, Trash2, Upload } from 'lucide-react'
+import { Button, Card, ConfirmModal, ErrorNote, Field, Img, Input, Modal, Select, Switch, Textarea } from '../../components/ui'
+import { PlacesAddressInput, placesEnabled } from '../../components/PlacesAddressInput'
+import { Breadcrumb, ToneBadge } from '../../components/shared'
+import { checkPhoto } from '../../lib/content-api'
+import {
+  hotelQuery, lookupsQuery, useCreateService, useDeletePhoto, useDeleteService, useMovePhoto, useUpdateHotel, useUpdateService,
+  useUpdateSettings, useUploadPhoto,
+} from '../../lib/content-queries'
+import { useStaffAuth } from '../../lib/auth'
+import { toast } from '../../lib/toast'
+import {
+  SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
+  type RoomPhoto, type ServiceInput, type ServicePricing,
+} from '../../lib/types'
+import { cn, money } from '../../lib/utils'
+
+const routeApi = getRouteApi('/dashboard/hotels/$hotelId')
+
+export function HotelDetailPage() {
+  const { hotelId } = routeApi.useParams()
+  const { data: hotel } = useSuspenseQuery(hotelQuery(hotelId))
+  const { user } = useStaffAuth()
+
+  return (
+    <div className="space-y-6">
+      <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Hotels', to: '/dashboard/hotels' }, { label: hotel.name }]} className="-mt-1 px-1" />
+      <header className="flex flex-wrap items-center gap-3">
+        <h1 className="text-2xl font-bold tracking-tight text-strong sm:text-3xl">{hotel.name}</h1>
+        {hotel.isActive ? <ToneBadge tone="success">Active</ToneBadge> : <ToneBadge tone="danger">Inactive · hidden from guests</ToneBadge>}
+        {hotel.isFeatured && <ToneBadge tone="accent">Featured</ToneBadge>}
+      </header>
+
+      <div className="grid gap-6 xl:grid-cols-2">
+        <DetailsCard hotel={hotel} canToggle={user?.role === 'main_admin'} />
+        <PoliciesCard hotelId={hotel.id} settings={hotel.settings} />
+      </div>
+      <ServicesCard hotel={hotel} />
+      <PhotosCard roomTypes={hotel.roomTypes} />
+    </div>
+  )
+}
+
+function SectionTitle({ icon: Icon, title, children }: { icon: typeof Hotel; title: string; children?: ReactNode }) {
+  return (
+    <div className="mb-5 flex flex-wrap items-center justify-between gap-3">
+      <h2 className="flex items-center gap-2 text-lg font-semibold text-strong"><Icon className="size-5 text-primary" /> {title}</h2>
+      {children}
+    </div>
+  )
+}
+
+/* ------------------------------------------------------------------ details, location, flags */
+
+function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggle: boolean }) {
+  const update = useUpdateHotel()
+  const [form, setForm] = useState({
+    name: hotel.name, description: hotel.description, address: hotel.address, city: hotel.city, country: hotel.country,
+    starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '',
+    latitude: hotel.latitude != null ? String(hotel.latitude) : '', longitude: hotel.longitude != null ? String(hotel.longitude) : '',
+    placeId: hotel.placeId, formattedAddress: hotel.formattedAddress,
+  })
+  const [problem, setProblem] = useState<string | null>(null)
+  const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }))
+
+  function save(e: FormEvent) {
+    e.preventDefault()
+    setProblem(null)
+    const lat = form.latitude.trim() ? Number(form.latitude) : null
+    const lng = form.longitude.trim() ? Number(form.longitude) : null
+    if ((lat === null) !== (lng === null)) return setProblem('Enter both latitude and longitude, or neither.')
+    if (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) return setProblem('Latitude must be a number from -90 to 90.')
+    if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) return setProblem('Longitude must be a number from -180 to 180.')
+    if (form.coverImage.trim() && !/^https:\/\/\S+$/.test(form.coverImage.trim())) return setProblem('The cover image must be an https:// link.')
+    const patch: HotelPatch = {
+      name: form.name, description: form.description, address: form.address, city: form.city, country: form.country,
+      starRating: form.starRating ? Number(form.starRating) : null, coverImage: form.coverImage.trim() || null,
+      latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
+    }
+    update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Hotel details saved') })
+  }
+
+  function flag(patch: HotelPatch, done: string) {
+    update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success(done), onError: (err) => toast.fromError(err) })
+  }
+
+  return (
+    <Card className="p-6">
+      <SectionTitle icon={Hotel} title="Details and location" />
+      <form onSubmit={save} className="space-y-4">
+        <Field label="Name" hint="Hotel names are unique across Roomsville.">
+          <Input required maxLength={120} value={form.name} onChange={(e) => set('name')(e.target.value)} />
+        </Field>
+        <Field label="Description">
+          <Textarea maxLength={4000} value={form.description} onChange={(e) => set('description')(e.target.value)} />
+        </Field>
+        <Field label="Address" hint={placesEnabled ? 'Pick a suggestion to fill in the map position.' : 'Google Places is off (no VITE_GOOGLE_PLACES_KEY), so type the address and map position yourself.'}>
+          <PlacesAddressInput
+            value={form.address}
+            onChange={(v) => setForm((f) => ({ ...f, address: v, placeId: null }))}
+            onPick={(p) => setForm((f) => ({
+              ...f, address: p.address ?? f.address, city: p.city ?? f.city, country: p.country ?? f.country,
+              latitude: p.latitude.toFixed(6), longitude: p.longitude.toFixed(6), placeId: p.placeId, formattedAddress: p.formattedAddress,
+            }))}
+          />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="City"><Input required maxLength={80} value={form.city} onChange={(e) => set('city')(e.target.value)} /></Field>
+          <Field label="Country"><Input required maxLength={80} value={form.country} onChange={(e) => set('country')(e.target.value)} /></Field>
+          <Field label="Latitude"><Input inputMode="decimal" placeholder="35.898900" value={form.latitude} onChange={(e) => set('latitude')(e.target.value)} /></Field>
+          <Field label="Longitude"><Input inputMode="decimal" placeholder="14.514600" value={form.longitude} onChange={(e) => set('longitude')(e.target.value)} /></Field>
+          <Field label="Stars">
+            <Select value={form.starRating} onChange={(e) => set('starRating')(e.target.value)}>
+              <option value="">Not rated</option>
+              {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} star{n > 1 ? 's' : ''}</option>)}
+            </Select>
+          </Field>
+          <Field label="Cover image URL"><Input type="url" placeholder="https://…" value={form.coverImage} onChange={(e) => set('coverImage')(e.target.value)} /></Field>
+        </div>
+        {form.formattedAddress && (
+          <p className="text-xs text-subtle">
+            Google address: {form.formattedAddress}{form.placeId ? ' · linked to a Google place' : ''}
+          </p>
+        )}
+        {(problem || update.error) && <ErrorNote>{problem ?? update.error?.message}</ErrorNote>}
+        <div className="flex justify-end"><Button type="submit" loading={update.isPending}>Save details</Button></div>
+      </form>
+
+      <div className="mt-6 space-y-4 border-t border-border pt-5">
+        <Switch label="Active" hint="Inactive hotels are hidden from guests and can't be booked. Deactivating also removes it from Featured."
+          checked={hotel.isActive} disabled={!canToggle || update.isPending}
+          onChange={(on) => flag({ isActive: on }, on ? `${hotel.name} is live again` : `${hotel.name} is hidden from guests`)} />
+        <Switch label="Featured" hint={hotel.isActive ? 'Shown on the home page.' : 'Activate the hotel before featuring it.'}
+          checked={hotel.isFeatured} disabled={!canToggle || !hotel.isActive || update.isPending}
+          onChange={(on) => flag({ isFeatured: on }, on ? `${hotel.name} is featured` : `${hotel.name} is no longer featured`)} />
+        {!canToggle && <p className="text-xs text-subtle">Only the main admin can change these.</p>}
+      </div>
+    </Card>
+  )
+}
+
+/* ------------------------------------------------------------------ hotel config */
+
+function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelSettings | null }) {
+  const update = useUpdateSettings()
+  const { data: lookups } = useSuspenseQuery(lookupsQuery())
+  const presets = lookups.find((l) => l.code === 'cancellation_policies')?.items.filter((i) => i.isActive) ?? []
+  const [s, setS] = useState<HotelSettings>(() => settings ?? {
+    checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
+    cancellationPolicy: '', houseRules: '', petsAllowed: false, smokingAllowed: false, extra: {},
+  })
+  const [problem, setProblem] = useState<string | null>(null)
+  const num = (k: 'infantMaxAge' | 'childMaxAge' | 'minCheckInAge') => (e: ChangeEvent<HTMLInputElement>) =>
+    setS((x) => ({ ...x, [k]: e.target.value === '' ? NaN : Number(e.target.value) }))
+
+  function save(e: FormEvent) {
+    e.preventDefault()
+    setProblem(null)
+    if ([s.infantMaxAge, s.childMaxAge, s.minCheckInAge].some((n) => !Number.isInteger(n))) return setProblem('Fill in every age as a whole number.')
+    if (s.infantMaxAge >= s.childMaxAge) return setProblem('Infants must be younger than children: lower the infant age limit or raise the child one.')
+    const { updatedAt: _u, ...patch } = s
+    update.mutate({ hotelId, patch }, { onSuccess: () => toast.success('Check-in rules and policies saved') })
+  }
+
+  return (
+    <Card className="p-6">
+      <SectionTitle icon={ScrollText} title="Check-in rules and policies" />
+      <form onSubmit={save} className="space-y-4">
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Check-in from"><Input type="time" required value={s.checkInTime} onChange={(e) => setS({ ...s, checkInTime: e.target.value })} /></Field>
+          <Field label="Check-out by"><Input type="time" required value={s.checkOutTime} onChange={(e) => setS({ ...s, checkOutTime: e.target.value })} /></Field>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Infants up to age" hint="0–5"><Input type="number" min={0} max={5} value={Number.isNaN(s.infantMaxAge) ? '' : s.infantMaxAge} onChange={num('infantMaxAge')} /></Field>
+          <Field label="Children up to age" hint="1–17"><Input type="number" min={1} max={17} value={Number.isNaN(s.childMaxAge) ? '' : s.childMaxAge} onChange={num('childMaxAge')} /></Field>
+          <Field label="Minimum age to check in" hint="16–25"><Input type="number" min={16} max={25} value={Number.isNaN(s.minCheckInAge) ? '' : s.minCheckInAge} onChange={num('minCheckInAge')} /></Field>
+        </div>
+        <Field label="Cancellation policy">
+          {presets.length > 0 && (
+            <Select wrapperClassName="mb-2" value="" onChange={(e) => e.target.value && setS({ ...s, cancellationPolicy: e.target.value })}>
+              <option value="">Use a standard policy…</option>
+              {presets.map((p) => <option key={p.id} value={p.label.endsWith('.') ? p.label : `${p.label}.`}>{p.label}</option>)}
+            </Select>
+          )}
+          <Textarea maxLength={2000} rows={2} value={s.cancellationPolicy} onChange={(e) => setS({ ...s, cancellationPolicy: e.target.value })} />
+        </Field>
+        <Field label="House rules"><Textarea maxLength={4000} rows={2} value={s.houseRules} onChange={(e) => setS({ ...s, houseRules: e.target.value })} /></Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Switch label="Pets allowed" checked={s.petsAllowed} onChange={(v) => setS({ ...s, petsAllowed: v })} />
+          <Switch label="Smoking allowed" checked={s.smokingAllowed} onChange={(v) => setS({ ...s, smokingAllowed: v })} />
+        </div>
+        {(problem || update.error) && <ErrorNote>{problem ?? update.error?.message}</ErrorNote>}
+        <div className="flex items-center justify-between gap-3">
+          <p className="flex items-center gap-1.5 text-xs text-subtle"><Clock className="size-3.5" /> Rooms in this hotel show these times.</p>
+          <Button type="submit" loading={update.isPending}>Save policies</Button>
+        </div>
+      </form>
+    </Card>
+  )
+}
+
+/* ------------------------------------------------------------------ services */
+
+function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
+  const [editing, setEditing] = useState<HotelService | 'new' | null>(null)
+  const [deleting, setDeleting] = useState<HotelService | null>(null)
+  const update = useUpdateService()
+  const remove = useDeleteService()
+
+  return (
+    <Card className="p-6">
+      <SectionTitle icon={Sparkles} title="Services and extras">
+        <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add service</Button>
+      </SectionTitle>
+      {hotel.services.length === 0 ? (
+        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">No services yet. Add airport transfers, breakfast, spa credit and the like.</p>
+      ) : (
+        <ul className="divide-y divide-border">
+          {hotel.services.map((s) => (
+            <li key={s.id} className="flex flex-wrap items-center gap-3 py-3">
+              <div className="min-w-0 flex-1">
+                <p className={cn('font-medium', s.isActive ? 'text-text' : 'text-subtle line-through')}>{s.name}</p>
+                {s.description && <p className="truncate text-sm text-muted">{s.description}</p>}
+              </div>
+              <span className="text-sm font-semibold text-text">{money(Number(s.price))} <span className="font-normal text-subtle">{SERVICE_PRICING_LABEL[s.pricing]}</span></span>
+              <Switch label={`Offer ${s.name}`} hideLabel checked={s.isActive} disabled={update.isPending}
+                onChange={(on) => update.mutate({ id: s.id, patch: { isActive: on } }, {
+                  onSuccess: () => toast.success(on ? `${s.name} is offered again` : `${s.name} is no longer offered`),
+                  onError: (err) => toast.fromError(err),
+                })} />
+              <Button size="sm" variant="ghost" aria-label={`Edit ${s.name}`} onClick={() => setEditing(s)}><Pencil className="size-4" /></Button>
+              <Button size="sm" variant="ghost" aria-label={`Delete ${s.name}`} disabled={remove.isPending}
+                onClick={() => setDeleting(s)}>
+                <Trash2 className="size-4 text-danger" />
+              </Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ConfirmModal open={!!deleting} title={`Delete ${deleting?.name ?? 'service'}?`} loading={remove.isPending}
+        message="Guests won't be able to add it any more. If it is on existing bookings, switch it off instead."
+        onClose={() => setDeleting(null)}
+        onConfirm={() => deleting && remove.mutate(deleting.id, {
+          onSuccess: () => { toast.success(`${deleting.name} deleted`); setDeleting(null) },
+          onError: (err) => { toast.fromError(err); setDeleting(null) },
+        })} />
+      {editing && <ServiceModal hotelId={hotel.id} service={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+    </Card>
+  )
+}
+
+function ServiceModal({ hotelId, service, onClose }: { hotelId: string; service: HotelService | null; onClose: () => void }) {
+  const create = useCreateService()
+  const update = useUpdateService()
+  const m = service ? update : create
+  const [f, setF] = useState({
+    name: service?.name ?? '', description: service?.description ?? '', price: service ? String(service.price) : '',
+    pricing: service?.pricing ?? ('per_booking' as ServicePricing), isActive: service?.isActive ?? true,
+  })
+
+  function save(e: FormEvent) {
+    e.preventDefault()
+    const input: ServiceInput = { ...f, name: f.name.trim(), price: Number(f.price) }
+    const done = () => { toast.success(service ? 'Service saved' : `${input.name} added`); onClose() }
+    if (service) update.mutate({ id: service.id, patch: input }, { onSuccess: done })
+    else create.mutate({ hotelId, input }, { onSuccess: done })
+  }
+
+  return (
+    <Modal open onClose={onClose} title={service ? `Edit ${service.name}` : 'Add a service'}>
+      <form onSubmit={save} className="space-y-4">
+        <Field label="Name"><Input required maxLength={80} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
+        <Field label="Description"><Textarea rows={2} maxLength={500} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Price (USD)"><Input required type="number" min={0} max={100000} step="0.01" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field>
+          <Field label="Charged">
+            <Select value={f.pricing} onChange={(e) => setF({ ...f, pricing: e.target.value as ServicePricing })}>
+              {Object.entries(SERVICE_PRICING_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
+            </Select>
+          </Field>
+        </div>
+        <Switch label="Offered to guests" checked={f.isActive} onChange={(v) => setF({ ...f, isActive: v })} />
+        {m.error && <ErrorNote>{m.error.message}</ErrorNote>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={m.isPending}>{service ? 'Save' : 'Add service'}</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/* ------------------------------------------------------------------ room type photos */
+
+function PhotosCard({ roomTypes }: { roomTypes: ContentRoomType[] }) {
+  return (
+    <Card className="p-6">
+      <SectionTitle icon={ImagePlus} title="Room photos" />
+      <p className="-mt-3 mb-5 text-sm text-muted">The first photo is the cover guests see first. JPEG, PNG, WebP or AVIF, up to 5 MB each.</p>
+      {roomTypes.length === 0 ? (
+        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">This hotel has no room types yet.</p>
+      ) : (
+        <div className="space-y-6">{roomTypes.map((t) => <RoomTypePhotos key={t.id} type={t} />)}</div>
+      )}
+    </Card>
+  )
+}
+
+function RoomTypePhotos({ type }: { type: ContentRoomType }) {
+  const upload = useUploadPhoto()
+  const move = useMovePhoto()
+  const remove = useDeletePhoto()
+  const input = useRef<HTMLInputElement>(null)
+  const [uploading, setUploading] = useState(0)
+  const [deleting, setDeleting] = useState<RoomPhoto | null>(null)
+  const busy = uploading > 0 || move.isPending || remove.isPending
+
+  async function onFiles(files: FileList | null) {
+    if (!files?.length) return
+    const list = [...files]
+    if (input.current) input.current.value = ''
+    for (const file of list) {
+      const problem = checkPhoto(file)
+      if (problem) { toast.error(problem); continue }
+      setUploading((n) => n + 1)
+      try {
+        await upload.mutateAsync({ roomTypeId: type.id, file })
+        toast.success(`Added ${file.name} to ${type.name}`)
+      } catch (err) {
+        toast.fromError(err, `Could not upload ${file.name}`)
+      } finally {
+        setUploading((n) => n - 1)
+      }
+    }
+  }
+
+  return (
+    <section>
+      <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold text-text">
+          {type.name} <span className="font-normal text-subtle">· {type.roomCount} room{type.roomCount === 1 ? '' : 's'} · {money(Number(type.basePrice))}/night</span>
+        </h3>
+        <input ref={input} type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple hidden onChange={(e) => onFiles(e.target.files)} />
+        <Button size="sm" variant="outline" loading={uploading > 0} onClick={() => input.current?.click()}><Upload className="size-4" /> Upload photos</Button>
+      </div>
+      {type.photos.length === 0 ? (
+        <p className="rounded-2xl border border-dashed border-border-strong px-4 py-6 text-center text-sm text-muted">No photos yet. Guests will see the hotel cover instead.</p>
+      ) : (
+        <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+          {type.photos.map((p, i) => (
+            <li key={p.id} className="group relative overflow-hidden rounded-2xl">
+              <Img src={p.url.replace('w=1200', 'w=400')} alt={p.alt || type.name} className="aspect-[4/3] w-full" />
+              {i === 0 && <span className="absolute left-2 top-2 rounded-lg bg-black/70 px-2 py-0.5 text-[11px] font-semibold text-white">Cover</span>}
+              <div className="absolute inset-x-2 bottom-2 flex justify-end gap-1.5 opacity-100 transition sm:opacity-0 sm:group-hover:opacity-100 sm:group-focus-within:opacity-100">
+                {i > 0 && (
+                  <PhotoButton label="Move earlier" disabled={busy} onClick={() => move.mutate({ id: p.id, sortOrder: i - 1 }, { onError: (err) => toast.fromError(err) })}>
+                    <ArrowLeft className="size-3.5" />
+                  </PhotoButton>
+                )}
+                {i > 0 && (
+                  <PhotoButton label="Make cover" disabled={busy} onClick={() => move.mutate({ id: p.id, sortOrder: 0 }, {
+                    onSuccess: () => toast.success(`New cover for ${type.name}`), onError: (err) => toast.fromError(err),
+                  })}>
+                    <Star className="size-3.5" />
+                  </PhotoButton>
+                )}
+                {i < type.photos.length - 1 && (
+                  <PhotoButton label="Move later" disabled={busy} onClick={() => move.mutate({ id: p.id, sortOrder: i + 1 }, { onError: (err) => toast.fromError(err) })}>
+                    <ArrowRight className="size-3.5" />
+                  </PhotoButton>
+                )}
+                <PhotoButton label="Delete photo" disabled={busy} onClick={() => setDeleting(p)}>
+                  <Trash2 className="size-3.5" />
+                </PhotoButton>
+              </div>
+            </li>
+          ))}
+        </ul>
+      )}
+      <ConfirmModal open={!!deleting} title="Delete this photo?" loading={remove.isPending}
+        message={`It is removed from ${type.name}${deleting?.stored ? ', and the uploaded file is deleted from storage' : ''}.`}
+        onClose={() => setDeleting(null)}
+        onConfirm={() => deleting && remove.mutate(deleting.id, {
+          onSuccess: () => { toast.success('Photo deleted'); setDeleting(null) },
+          onError: (err) => { toast.fromError(err); setDeleting(null) },
+        })} />
+    </section>
+  )
+}
+
+function PhotoButton({ label, children, ...props }: { label: string; children: ReactNode; disabled?: boolean; onClick: () => void }) {
+  return (
+    <button type="button" aria-label={label} title={label} {...props}
+      className="grid size-8 place-items-center rounded-xl bg-black/70 text-white backdrop-blur transition hover:bg-black/85 disabled:opacity-50">
+      {children}
+    </button>
+  )
+}

@@ -1,4 +1,4 @@
-import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes } from 'react'
+import { useEffect, useState, type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes } from 'react'
 import {
   BadgeCheck, Bath, ChevronDown, Moon, Sun, Car, Compass, Dumbbell, LoaderCircle, Mountain, Star, Tv, Utensils, Waves, Wifi, Wind, X, Sparkles,
   type LucideIcon,
@@ -226,4 +226,45 @@ export function Select({ wrapperClassName, ...props }: SelectHTMLAttributes<HTML
 
 export function ErrorNote({ children }: { children: ReactNode }) {
   return <p className="rounded-2xl bg-danger-soft px-4 py-3 text-sm leading-relaxed text-danger">{children}</p>
+}
+
+export function Textarea(props: TextareaHTMLAttributes<HTMLTextAreaElement>) {
+  return <textarea rows={3} {...props} className={cn(control, 'h-auto min-h-24 py-3 leading-relaxed', props.className)} />
+}
+
+/** On/off switch with a visible label. */
+export function Switch({ checked, onChange, label, hint, disabled, hideLabel }: {
+  checked: boolean; onChange: (next: boolean) => void; label: string; hint?: string; disabled?: boolean; hideLabel?: boolean
+}) {
+  return (
+    <label className={cn('flex items-start justify-between gap-4', disabled ? 'cursor-not-allowed opacity-60' : 'cursor-pointer')}>
+      <span className={hideLabel ? 'sr-only' : 'min-w-0'}>
+        <span className="block text-sm font-medium text-text">{label}</span>
+        {hint && <span className="mt-0.5 block text-xs text-subtle">{hint}</span>}
+      </span>
+      <button
+        type="button" role="switch" aria-checked={checked} aria-label={label} disabled={disabled}
+        onClick={() => onChange(!checked)}
+        className={cn('relative mt-0.5 h-6 w-11 shrink-0 rounded-full transition focus-visible:outline-none focus-visible:ring-4 focus-visible:ring-focus',
+          checked ? 'bg-primary' : 'bg-border-strong')}
+      >
+        <span className={cn('absolute top-0.5 size-5 rounded-full bg-surface shadow transition-all', checked ? 'left-[22px]' : 'left-0.5')} />
+      </button>
+    </label>
+  )
+}
+
+/** "Are you sure?" for destructive actions, in the app's own style (no native confirm()). */
+export function ConfirmModal({ open, title, message, confirmLabel = 'Delete', loading, onConfirm, onClose }: {
+  open: boolean; title: string; message: ReactNode; confirmLabel?: string; loading?: boolean; onConfirm: () => void; onClose: () => void
+}) {
+  return (
+    <Modal open={open} onClose={onClose} title={title}>
+      <div className="text-sm leading-relaxed text-muted">{message}</div>
+      <div className="mt-6 flex justify-end gap-2">
+        <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+        <Button type="button" loading={loading} onClick={onConfirm} className="bg-danger hover:bg-danger shadow-none">{confirmLabel}</Button>
+      </div>
+    </Modal>
+  )
 }

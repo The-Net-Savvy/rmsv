@@ -39,6 +39,11 @@ plain text input). Never block a page because a key is missing.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
+- Room photos: `room_type_images` rows + the public `room-images` bucket, path
+  `hotel_id/room_type_id/<uuid>.<ext>` (policies use `app.hotel_from_path(name)`). Upload as the
+  caller, never with the service role. `room_types.images` no longer exists.
+- Inactive hotels can't be booked (trigger, SQLSTATE `RVH01`); only the main admin changes
+  `is_active` / `is_featured` (trigger). Reference data goes in `lookup_lists` / `lookup_items`.
 - Run `npm run db:test` after any migration change, add checks for new policies, and
   regenerate `supabase/POLICIES.md` with `npm run db:test -- --policies`.
 - `supabase/seed.sql` is pure SQL and must be a no-op when data already exists.

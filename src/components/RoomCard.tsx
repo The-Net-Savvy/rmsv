@@ -1,7 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { Bookmark, MapPin, Star } from 'lucide-react'
 import type { Room } from '../lib/types'
-import { cn, money } from '../lib/utils'
+import { cn, fmtDate, money } from '../lib/utils'
 import { Img, Pill, RatingBadge, Stars } from './ui'
 
 /** Vertical card — “The Malta hotel” tile from the concept. */
@@ -12,7 +12,7 @@ export function RoomCard({ room, linked = true, className }: { room: Room; linke
         <Img src={room.image.replace('w=1200', 'w=700')} alt={room.name} className="aspect-[5/4] w-full transition duration-500 group-hover:scale-[1.04]" />
         <RatingBadge value={room.rating} className="absolute bottom-3 left-3" />
         {room.status === 'maintenance' && (
-          <span className="absolute right-3 top-3 rounded-lg bg-black/70 px-2 py-1 text-[11px] font-medium text-white backdrop-blur">Maintenance</span>
+          <span className="absolute right-3 top-3 rounded-lg bg-black/70 px-2 py-1 text-[11px] font-medium text-white backdrop-blur">{room.reopensOn ? `Reopens ${fmtDate(room.reopensOn)}` : 'Maintenance'}</span>
         )}
       </div>
       <div className="flex items-end justify-between gap-3 px-2 pb-1 pt-4">

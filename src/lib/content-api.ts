@@ -1,0 +1,407 @@
+/**
+ * Hotel content (Stage 5): hotels and their config, services, room-type photos, lookup lists and
+ * amenities. Same pattern as `api.ts`: one interface, a localStorage backend for demo mode and the
+ * Edge Function for Supabase.
+ */
+import { staffAuth } from './auth'
+import { localDb, latency, staffToken } from './api'
+import { ApiRequestError, fetchAPI } from './http'
+import { IMG } from './seed'
+import { isSupabaseConfigured } from './supabase'
+import type {
+  Amenity, AmenityInput, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
+  HotelSettingsPatch, LookupItem, LookupItemInput, LookupList, Room, RoomPhoto, ServiceInput,
+} from './types'
+import { uid } from './utils'
+
+export interface ContentApi {
+  listHotels(): Promise<ContentHotel[]>
+  getHotel(id: string): Promise<ContentHotelDetail>
+  updateHotel(id: string, patch: HotelPatch): Promise<ContentHotel | ContentHotelDetail>
+  updateSettings(hotelId: string, patch: HotelSettingsPatch): Promise<HotelSettings>
+  createService(hotelId: string, input: ServiceInput): Promise<HotelService>
+  updateService(id: string, patch: Partial<ServiceInput>): Promise<HotelService>
+  deleteService(id: string): Promise<void>
+  uploadPhoto(roomTypeId: string, file: File, alt?: string): Promise<RoomPhoto>
+  movePhoto(id: string, sortOrder: number): Promise<RoomPhoto>
+  deletePhoto(id: string): Promise<void>
+  listLookups(): Promise<LookupList[]>
+  createLookupItem(listCode: string, input: LookupItemInput & { label: string }): Promise<LookupItem>
+  updateLookupItem(id: string, patch: LookupItemInput): Promise<LookupItem>
+  deleteLookupItem(id: string): Promise<void>
+  listAmenities(): Promise<Amenity[]>
+  createAmenity(input: AmenityInput): Promise<Amenity>
+  updateAmenity(id: string, patch: Partial<AmenityInput>): Promise<Amenity>
+  deleteAmenity(id: string): Promise<void>
+}
+
+export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif']
+export const PHOTO_MAX_BYTES = 5 * 1024 * 1024
+
+/** Checked before any upload, in both modes, so the message names the real problem. */
+export function checkPhoto(file: File): string | null {
+  if (!PHOTO_TYPES.includes(file.type)) return `${file.name} is not a JPEG, PNG, WebP or AVIF image.`
+  if (file.size > PHOTO_MAX_BYTES) return `${file.name} is ${(file.size / 1048576).toFixed(1)} MB; photos can be at most 5 MB.`
+  return null
+}
+
+export const slugify = (s: string) =>
+  s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
+
+/* ---------------------------------------------------------------- local (browser) */
+
+interface DemoHotel extends Omit<ContentHotel, 'settings' | 'unitCount'> {
+  /** Rooms in the demo dashboard whose `location` belongs to this hotel. */
+  locations: string[]
+}
+interface ContentDb {
+  hotels: DemoHotel[]
+  settings: Record<string, HotelSettings>
+  services: HotelService[]
+  lookups: LookupList[]
+  amenities: Amenity[]
+}
+const CONTENT_KEY = 'roomsville:content:v1'
+
+const settings = (p: Partial<HotelSettings>): HotelSettings => ({
+  checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
+  cancellationPolicy: 'Free cancellation up to 7 days before arrival.', houseRules: 'Quiet hours 22:00–07:00. No parties or events.',
+  petsAllowed: false, smokingAllowed: false, extra: {}, ...p,
+})
+
+function hotel(p: Partial<DemoHotel> & Pick<DemoHotel, 'id' | 'name' | 'city' | 'country' | 'locations'>): DemoHotel {
+  return {
+    slug: slugify(p.name), description: '', address: '', starRating: 5, coverImage: null, isActive: true, isFeatured: false,
+    latitude: null, longitude: null, placeId: null, formattedAddress: null, ...p,
+  }
+}
+
+function freshContent(): ContentDb {
+  const hotels = [
+    hotel({ id: 'h-valletta', name: 'Harbour House Valletta', city: 'Valletta', country: 'Malta', locations: ['Valletta, Malta'],
+      address: '12 Triq il-Merkanti', coverImage: IMG.santoriniStreet, isFeatured: true, latitude: 35.8989, longitude: 14.5146,
+      description: 'A restored merchant house above the Grand Harbour, five minutes from the old town gates.' }),
+    hotel({ id: 'h-oia', name: 'Caldera Cliffs Oia', city: 'Oia', country: 'Greece', locations: ['Oia, Greece'],
+      address: 'Main Street, Oia 847 02', coverImage: IMG.santoriniDome, isFeatured: true, latitude: 36.4618, longitude: 25.3753,
+      description: 'Cave suites and villas carved into the caldera, with a sunset terrace and infinity pool.' }),
+    hotel({ id: 'h-lagoon', name: 'Lagoon Atoll Resort', city: 'Malé', country: 'Maldives', locations: ['Malé, Maldives'],
+      coverImage: IMG.maldives, isFeatured: true, latitude: 4.1755, longitude: 73.5093,
+      description: 'Overwater villas on a private lagoon, a seaplane ride from Malé.' }),
+    hotel({ id: 'h-sliema', name: 'Sliema Marina Hotel', city: 'Sliema', country: 'Malta', locations: ['Sliema, Malta'], starRating: 4,
+      address: 'Tower Road', coverImage: IMG.exterior, description: 'A modern hotel on the Sliema promenade.' }),
+    hotel({ id: 'h-medina', name: 'Medina Riad Marrakech', city: 'Marrakech', country: 'Morocco', locations: [], starRating: 4,
+      coverImage: IMG.hotel3, isActive: false, description: 'A courtyard riad in the medina. Closed for renovation.' }),
+  ]
+  const svc = (hotelId: string, name: string, price: number, pricing: HotelService['pricing'], description = ''): HotelService =>
+    ({ id: uid(), hotelId, name, description, price, pricing, isActive: true })
+  return {
+    hotels,
+    settings: {
+      'h-valletta': settings({}),
+      'h-oia': settings({ checkInTime: '14:00', cancellationPolicy: 'Non-refundable within 14 days of arrival.' }),
+      'h-lagoon': settings({ checkInTime: '14:00', checkOutTime: '12:00', childMaxAge: 11, cancellationPolicy: 'Free cancellation up to 30 days before arrival.' }),
+      'h-sliema': settings({ petsAllowed: true }),
+      'h-medina': settings({}),
+    },
+    services: [
+      svc('h-valletta', 'Airport transfer', 35, 'per_booking', 'Private car from Malta International Airport.'),
+      svc('h-valletta', 'Breakfast', 18, 'per_guest_night'),
+      svc('h-oia', 'Sunset boat trip', 90, 'per_guest'),
+      svc('h-oia', 'Breakfast', 22, 'per_guest_night'),
+      svc('h-lagoon', 'Seaplane transfer', 650, 'per_guest'),
+      svc('h-lagoon', 'Spa credit', 120, 'per_booking'),
+      svc('h-sliema', 'Parking', 15, 'per_night'),
+    ],
+    lookups: [
+      list('bed_types', 'Bed types', ['1 king bed', '1 queen bed', '2 single beds', '1 king + 1 single', '2 king beds', 'Sofa bed']),
+      list('room_views', 'Room views', ['Sea view', 'City view', 'Garden view', 'Mountain view', 'Courtyard']),
+      list('cancellation_policies', 'Cancellation policies', [
+        'Free cancellation up to 24 hours before arrival', 'Free cancellation up to 7 days before arrival', 'Non-refundable within 14 days of arrival',
+      ]),
+      list('service_categories', 'Service categories', ['Food and drink', 'Transport', 'Wellness', 'Stay extras']),
+    ],
+    amenities: [
+      ['wifi', 'Wi-Fi', 'wifi', 'both'], ['pool', 'Pool', 'waves', 'hotel'], ['spa', 'Spa', 'sparkles', 'hotel'],
+      ['gym', 'Gym', 'dumbbell', 'hotel'], ['parking', 'Parking', 'car', 'hotel'], ['breakfast', 'Breakfast', 'utensils', 'both'],
+      ['ac', 'Air conditioning', 'wind', 'room'], ['tv', 'TV', 'tv', 'room'], ['sea-view', 'Sea view', 'mountain', 'room'],
+    ].map(([code, name, icon, scope], i) => ({ id: `a-${code}`, code, name, icon, scope: scope as Amenity['scope'], sortOrder: i })),
+  }
+}
+
+function list(code: string, name: string, labels: string[]): LookupList {
+  return {
+    code, name, description: null, isSystem: true,
+    items: labels.map((label, i) => ({ id: uid(), listCode: code, code: slugify(label), label, sortOrder: i + 1, isActive: true, meta: {} })),
+  }
+}
+
+function loadContent(): ContentDb {
+  try {
+    const raw = localStorage.getItem(CONTENT_KEY)
+    if (raw) return JSON.parse(raw) as ContentDb
+  } catch { /* storage unavailable */ }
+  const db = freshContent()
+  saveContent(db)
+  return db
+}
+function saveContent(db: ContentDb) {
+  try {
+    localStorage.setItem(CONTENT_KEY, JSON.stringify(db))
+  } catch (err) {
+    if ((err as Error).name === 'QuotaExceededError') {
+      throw new Error("This browser's demo storage is full. Delete some uploaded photos, or reset the demo data.")
+    }
+  }
+}
+export function resetDemoContent() { saveContent(freshContent()) }
+
+/** In demo mode a room type is one of the dashboard's rooms; its photos are the room's gallery. */
+const photoId = (roomId: string, i: number) => `${roomId}~${i}`
+function parsePhotoId(id: string) {
+  const at = id.lastIndexOf('~')
+  return { roomId: id.slice(0, at), index: Number(id.slice(at + 1)) }
+}
+const toPhotos = (r: Room): RoomPhoto[] =>
+  r.gallery.map((url, i) => ({ id: photoId(r.id, i), url, alt: r.name, sortOrder: i, stored: url.startsWith('data:') }))
+const toRoomType = (r: Room): ContentRoomType =>
+  ({ id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: toPhotos(r) })
+
+function demoHotel(db: ContentDb, h: DemoHotel): ContentHotel {
+  const rooms = localDb.load().rooms.filter((r) => h.locations.includes(r.location))
+  const { locations: _ignored, ...rest } = h
+  return {
+    ...rest, settings: db.settings[h.id] ?? settings({}), unitCount: rooms.length,
+    minPrice: rooms.length ? Math.min(...rooms.map((r) => r.price)) : null,
+  }
+}
+
+function findHotel(db: ContentDb, id: string) {
+  const h = db.hotels.find((x) => x.id === id)
+  if (!h) throw new Error('Hotel not found')
+  return h
+}
+
+/** Shrink an uploaded photo so the demo's localStorage can hold a few of them. */
+async function downscale(file: File, max = 1200): Promise<string> {
+  const bitmap = await createImageBitmap(file).catch(() => { throw new Error(`${file.name} could not be read as an image.`) })
+  const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
+  const canvas = document.createElement('canvas')
+  canvas.width = Math.round(bitmap.width * scale)
+  canvas.height = Math.round(bitmap.height * scale)
+  canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
+  return canvas.toDataURL('image/jpeg', 0.8)
+}
+
+function editRoomGallery(roomId: string, fn: (gallery: string[]) => string[]) {
+  const db = localDb.load()
+  const room = db.rooms.find((r) => r.id === roomId)
+  if (!room) throw new Error('Room type not found')
+  room.gallery = fn([...room.gallery])
+  room.image = room.gallery[0] ?? ''
+  localDb.save(db)
+  return room
+}
+
+function sameLabel(items: { label: string; id: string }[], label: string, except?: string) {
+  return items.some((i) => i.id !== except && i.label.trim().toLowerCase() === label.trim().toLowerCase())
+}
+
+const localContent: ContentApi = {
+  async listHotels() {
+    const db = loadContent()
+    return latency(db.hotels.map((h) => demoHotel(db, h)).sort((a, b) => a.name.localeCompare(b.name)))
+  },
+  async getHotel(id) {
+    const db = loadContent()
+    const h = findHotel(db, id)
+    const { unitCount: _n, ...base } = demoHotel(db, h)
+    const rooms = localDb.load().rooms.filter((r) => h.locations.includes(r.location))
+    return latency({
+      ...base,
+      roomTypes: rooms.map(toRoomType),
+      services: db.services.filter((s) => s.hotelId === id).sort((a, b) => a.name.localeCompare(b.name)),
+      amenities: db.amenities.filter((a) => a.scope !== 'room'),
+    })
+  },
+  async updateHotel(id, patch) {
+    const db = loadContent()
+    const h = findHotel(db, id)
+    if (patch.name !== undefined) {
+      if (!patch.name.trim()) throw new Error('The hotel needs a name.')
+      if (db.hotels.some((x) => x.id !== id && x.name.toLowerCase() === patch.name!.trim().toLowerCase())) {
+        throw new Error(`Another hotel is already called "${patch.name.trim()}". Hotel names must be unique.`)
+      }
+    }
+    const next = { ...h, ...patch }
+    if (patch.isActive === false) next.isFeatured = false
+    if (next.isFeatured && !next.isActive) throw new Error('Activate the hotel before featuring it.')
+    Object.assign(h, next)
+    saveContent(db)
+    return latency(demoHotel(db, h))
+  },
+  async updateSettings(hotelId, patch) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    const next = { ...(db.settings[hotelId] ?? settings({})), ...patch, updatedAt: new Date().toISOString() }
+    if (next.infantMaxAge >= next.childMaxAge) throw new Error('The infant age limit must be below the child age limit.')
+    db.settings[hotelId] = next
+    saveContent(db)
+    // The hotel's rooms show its arrival and departure times (as they do with Supabase).
+    const rooms = localDb.load()
+    for (const r of rooms.rooms) {
+      if (h.locations.includes(r.location)) { r.checkInTime = next.checkInTime; r.checkOutTime = next.checkOutTime }
+    }
+    localDb.save(rooms)
+    return latency(next)
+  },
+  async createService(hotelId, input) {
+    const db = loadContent()
+    findHotel(db, hotelId)
+    const mine = db.services.filter((s) => s.hotelId === hotelId)
+    if (mine.some((s) => s.name.toLowerCase() === input.name.trim().toLowerCase())) throw new Error(`This hotel already has a service called "${input.name.trim()}".`)
+    const service: HotelService = { ...input, name: input.name.trim(), id: uid(), hotelId }
+    db.services.push(service)
+    saveContent(db)
+    return latency(service)
+  },
+  async updateService(id, patch) {
+    const db = loadContent()
+    const s = db.services.find((x) => x.id === id)
+    if (!s) throw new Error('Service not found')
+    if (patch.name && db.services.some((x) => x.id !== id && x.hotelId === s.hotelId && x.name.toLowerCase() === patch.name!.trim().toLowerCase())) {
+      throw new Error(`This hotel already has a service called "${patch.name.trim()}".`)
+    }
+    Object.assign(s, patch)
+    saveContent(db)
+    return latency(s)
+  },
+  async deleteService(id) {
+    const db = loadContent()
+    db.services = db.services.filter((s) => s.id !== id)
+    saveContent(db)
+    await latency(null)
+  },
+  async uploadPhoto(roomTypeId, file) {
+    const problem = checkPhoto(file)
+    if (problem) throw new Error(problem)
+    const url = await downscale(file)
+    let room: Room
+    try {
+      room = editRoomGallery(roomTypeId, (g) => [...g, url])
+    } catch (err) {
+      if ((err as Error).name === 'QuotaExceededError') throw new Error("This browser's demo storage is full. Delete a photo first, or reset the demo data.")
+      throw err
+    }
+    return latency(toPhotos(room).at(-1)!)
+  },
+  async movePhoto(id, sortOrder) {
+    const { roomId, index } = parsePhotoId(id)
+    const room = editRoomGallery(roomId, (g) => {
+      const [url] = g.splice(index, 1)
+      if (url === undefined) throw new Error('Photo not found')
+      g.splice(Math.min(sortOrder, g.length), 0, url)
+      return g
+    })
+    return latency(toPhotos(room)[Math.min(sortOrder, room.gallery.length - 1)]!)
+  },
+  async deletePhoto(id) {
+    const { roomId, index } = parsePhotoId(id)
+    editRoomGallery(roomId, (g) => {
+      if (index >= g.length) throw new Error('Photo not found')
+      return g.filter((_, i) => i !== index)
+    })
+    await latency(null)
+  },
+  async listLookups() { return latency(loadContent().lookups) },
+  async createLookupItem(listCode, input) {
+    const db = loadContent()
+    const l = db.lookups.find((x) => x.code === listCode)
+    if (!l) throw new Error(`Lookup list "${listCode}" not found`)
+    if (sameLabel(l.items, input.label)) throw new Error(`"${input.label.trim()}" is already in this list.`)
+    const item: LookupItem = {
+      id: uid(), listCode, code: input.code ?? slugify(input.label), label: input.label.trim(),
+      sortOrder: input.sortOrder ?? l.items.length + 1, isActive: input.isActive ?? true, meta: {},
+    }
+    l.items.push(item)
+    saveContent(db)
+    return latency(item)
+  },
+  async updateLookupItem(id, patch) {
+    const db = loadContent()
+    const l = db.lookups.find((x) => x.items.some((i) => i.id === id))
+    const item = l?.items.find((i) => i.id === id)
+    if (!l || !item) throw new Error('Lookup item not found')
+    if (patch.label !== undefined && sameLabel(l.items, patch.label, id)) throw new Error('Another item in this list already has that label.')
+    Object.assign(item, patch)
+    saveContent(db)
+    return latency(item)
+  },
+  async deleteLookupItem(id) {
+    const db = loadContent()
+    for (const l of db.lookups) l.items = l.items.filter((i) => i.id !== id)
+    saveContent(db)
+    await latency(null)
+  },
+  async listAmenities() { return latency([...loadContent().amenities].sort((a, b) => a.sortOrder - b.sortOrder)) },
+  async createAmenity(input) {
+    const db = loadContent()
+    const code = input.code ?? slugify(input.name)
+    if (db.amenities.some((a) => a.code === code)) throw new Error(`An amenity with the code "${code}" already exists.`)
+    const amenity: Amenity = { icon: 'sparkles', scope: 'both', sortOrder: db.amenities.length, ...input, code, id: uid() }
+    db.amenities.push(amenity)
+    saveContent(db)
+    return latency(amenity)
+  },
+  async updateAmenity(id, patch) {
+    const db = loadContent()
+    const a = db.amenities.find((x) => x.id === id)
+    if (!a) throw new Error('Amenity not found')
+    Object.assign(a, patch)
+    saveContent(db)
+    return latency(a)
+  },
+  async deleteAmenity(id) {
+    const db = loadContent()
+    db.amenities = db.amenities.filter((a) => a.id !== id)
+    saveContent(db)
+    await latency(null)
+  },
+}
+
+/* ---------------------------------------------------------------- supabase (via the Edge Function) */
+
+async function call<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: unknown) {
+  return fetchAPI<T>(path, { method, body, token: await staffToken() })
+}
+
+const supabaseContent: ContentApi = {
+  async listHotels() { return (await call<{ items: ContentHotel[] }>('/admin/hotels')).items },
+  getHotel: (id) => call(`/admin/hotels/${id}`),
+  updateHotel: (id, patch) => call(`/admin/hotels/${id}`, 'PATCH', patch),
+  updateSettings: (id, patch) => call(`/admin/hotels/${id}/settings`, 'PATCH', patch),
+  createService: (hotelId, input) => call(`/admin/hotels/${hotelId}/services`, 'POST', input),
+  updateService: (id, patch) => call(`/admin/services/${id}`, 'PATCH', patch),
+  deleteService: (id) => call(`/admin/services/${id}`, 'DELETE'),
+  async uploadPhoto(roomTypeId, file, alt) {
+    const problem = checkPhoto(file)
+    if (problem) throw new Error(problem)
+    const form = new FormData()
+    form.append('file', file)
+    if (alt) form.append('alt', alt)
+    const token = await staffAuth.token()
+    if (!token) throw new ApiRequestError(401, 'Your staff session has expired. Sign in again.')
+    return fetchAPI(`/admin/room-types/${roomTypeId}/images`, { method: 'POST', form, token })
+  },
+  movePhoto: (id, sortOrder) => call(`/admin/room-images/${id}`, 'PATCH', { sortOrder }),
+  deletePhoto: (id) => call(`/admin/room-images/${id}`, 'DELETE'),
+  async listLookups() { return (await call<{ items: LookupList[] }>('/lookups')).items },
+  createLookupItem: (list, input) => call(`/admin/lookups/${list}/items`, 'POST', input),
+  updateLookupItem: (id, patch) => call(`/admin/lookup-items/${id}`, 'PATCH', patch),
+  deleteLookupItem: (id) => call(`/admin/lookup-items/${id}`, 'DELETE'),
+  async listAmenities() { return (await call<{ items: Amenity[] }>('/amenities')).items },
+  createAmenity: (input) => call('/admin/amenities', 'POST', input),
+  updateAmenity: (id, patch) => call(`/admin/amenities/${id}`, 'PATCH', patch),
+  deleteAmenity: (id) => call(`/admin/amenities/${id}`, 'DELETE'),
+}
+
+export const content: ContentApi = isSupabaseConfigured ? supabaseContent : localContent

@@ -65,6 +65,15 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > bookings are demo-mode only until the admin panel (Stage 14). The old single-property schema is
 > kept for reference in `supabase/legacy/`.
 
+> **Hotel content (since Stage 5):** hotels carry `is_featured`, map coordinates and Google Places
+> data (`place_id`, `formatted_address`); inactive hotels are hidden from guests and a trigger refuses
+> bookings for them (`RVH01` → 409). Each hotel has a `hotel_settings` row (check-in/out times,
+> child age rules, policies) created by a trigger. Room photos live in `room_type_images` and the
+> public Storage bucket `room-images` (path `hotel_id/room_type_id/file`; only staff of that hotel
+> may write there). Rooms can be under maintenance until `reopens_on`. Reference data lives in
+> `lookup_lists` / `lookup_items` (bed types, views, cancellation policies, service categories)
+> and `amenities`; only the main admin edits them.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -82,13 +91,22 @@ RLS decides what each caller sees.
 | GET | `/me` | user | Signed-in user, role (`main_admin` / `hotel_admin` / `user`), profile |
 | PATCH | `/me` | guest | Update own profile: `fullName`, `phone` (≥ 7 digits), `addressLine`, `city`, `state`, `postalCode`, `country` |
 | GET | `/admin/rooms`, `/admin/rooms/:id` | staff | Physical rooms with room type and hotel (RLS: a hotel admin sees only their hotels) |
-| PATCH | `/admin/rooms/:id` | staff | `{ status: "available" \| "maintenance" }` only, until Stage 14 |
+| PATCH | `/admin/rooms/:id` | staff | `{ status, reopensOn? }`; a reopen date needs maintenance and must be after today; making a room available clears it |
+| GET | `/admin/hotels`, `/admin/hotels/:id` | staff | Hotels the caller manages (main admin: all, inactive too) with settings and unit counts; detail adds room types with photos, services, amenities |
+| PATCH | `/admin/hotels/:id` | staff | Details, address, `latitude`+`longitude`, `placeId`, `formattedAddress`; `isActive` / `isFeatured` main admin only (deactivating also unfeatures) |
+| PATCH | `/admin/hotels/:id/settings` | staff | `checkInTime`, `checkOutTime` (HH:MM), `infantMaxAge` < `childMaxAge`, `minCheckInAge`, `cancellationPolicy`, `houseRules`, `petsAllowed`, `smokingAllowed`, `extra` |
+| POST / PATCH / DELETE | `/admin/hotels/:id/services`, `/admin/services/:id` | staff | Services (extras) of a hotel; a service on bookings can't be deleted (409), switch it off |
+| POST | `/admin/room-types/:id/images` | staff | Multipart `file` (+ `alt`): JPEG/PNG/WebP/AVIF ≤ 5 MB, stored in `room-images` with the caller's token |
+| PATCH / DELETE | `/admin/room-images/:id` | staff | `{ sortOrder }` (0 = cover) or `{ alt }`; delete also removes the stored file |
+| GET | `/lookups` | none | Lookup lists with items (`?list=code` for one); guests see active items only |
+| POST / PATCH / DELETE | `/admin/lookups/:code/items`, `/admin/lookup-items/:id` | main admin | Lookup items; labels are unique per list, case-insensitive (409) |
+| POST / PATCH / DELETE | `/admin/amenities`, `/admin/amenities/:id` | main admin | Amenities (code derived from the name) |
 | GET | `/admin/bookings` | staff | Bookings with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
 | PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
 | GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
-| GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice`, `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50) |
-| GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (with room count) + services |
+| GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice`, `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50) |
+| GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (room count, `images` and `photos`) + services + `settings` |
 | GET | `/hotels/:idOrSlug/room-types` | optional | Room types of a hotel |
 | GET | `/room-types/:id` | optional | One room type with its hotel |
 | GET | `/amenities` | none | Amenity list, `scope` = `hotel`, `room` or `all` |
@@ -99,10 +117,10 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 ### Run locally
 
 ```bash
-cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed locally
+cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 68 end-to-end checks against the local stack
+npm run api:test          # 117 end-to-end checks against the local stack
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
 ```
@@ -149,9 +167,12 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/admin/login` | Staff sign-in (demo manager) |
 | `/dashboard` | Overview: occupancy, arrivals/departures with check-in/out, 14-day forecast, recent bookings |
 | `/dashboard/rooms` | Room inventory with category filters, search, add room |
-| `/dashboard/rooms/$roomId` | Room details, gallery, facilities, schedule calendar (booked nights blocked), booking form, maintenance toggle |
+| `/dashboard/rooms/$roomId` | Room details, gallery, facilities, schedule calendar (booked nights blocked), booking form, maintenance with an optional reopen date |
 | `/dashboard/bookings` | All bookings by status, inline status changes |
 | `/dashboard/guests` | Guest directory with stays and lifetime spend, add guest |
+| `/dashboard/hotels` | Hotels with active / featured switches (main admin), rooms, check-in time, price from |
+| `/dashboard/hotels/$hotelId` | Hotel details and address (Google Places when `VITE_GOOGLE_PLACES_KEY` is set), check-in rules and policies, services, room photos (upload, reorder, cover, delete) |
+| `/dashboard/reference` | Lookup lists and amenities (main admin edits; others read) |
 | `/dashboard/design` | Design system: theme tokens, brand colour editor, toasts, shared components |
 
 ## Structure
@@ -165,6 +186,8 @@ src/
   lib/case.ts           the client's only snake_case ⇄ camelCase converter
   lib/types.ts          shared interfaces (dashboard, accounts, API shapes)
   lib/queries.ts        TanStack Query options and mutations
+  lib/content-api.ts    hotel content (hotels, settings, services, photos, lookups, amenities): demo + Edge Function
+  lib/content-queries.ts  queries and mutations for the content model
   components/           UI kit, Calendar, room cards
   routes/               landing, auth/*, account/*, dashboard/*
 supabase/migrations/    schema, RLS policies, grants (timestamped)

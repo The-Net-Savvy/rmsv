@@ -42,6 +42,15 @@ async function connect() {
     create schema auth;
     create schema extensions;
     create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}', raw_app_meta_data jsonb default '{}');
+    create schema storage;
+    create table storage.buckets (id text primary key, name text not null, public boolean default false,
+      file_size_limit bigint, allowed_mime_types text[]);
+    create table storage.objects (id uuid primary key default gen_random_uuid(), bucket_id text references storage.buckets (id),
+      name text not null, owner uuid, created_at timestamptz default now(), unique (bucket_id, name));
+    alter table storage.objects enable row level security;
+    grant usage on schema storage to anon, authenticated, service_role;
+    grant select, insert, update, delete on storage.objects to anon, authenticated, service_role;
+    grant select on storage.buckets to anon, authenticated, service_role;
     create function auth.uid() returns uuid language sql stable as
       $$ select nullif(current_setting('request.jwt.claim.sub', true), '')::uuid $$;
     grant usage on schema auth, extensions, public to anon, authenticated, service_role;
@@ -260,6 +269,93 @@ r = await attempt('authenticated', U.main, `update users set tier = 'superstar' 
 check('main admin can change a guest tier', r.ok && r.affected === 1, r.message)
 r = await attempt('authenticated', U.main, `insert into hotels (slug, name, city, country) values ('dup', 'harbour house VALLETTA', 'X', 'Y')`)
 check('hotel names are unique (case-insensitive)', !r.ok && r.code === '23505', r.code)
+
+// --- Stage 5: hotel content model ------------------------------------------------------
+const counts5 = await one(`select
+  (select count(*)::int from room_types rt where not exists (select 1 from rooms r where r.room_type_id = rt.id)) as types_without_units,
+  (select count(*)::int from room_types rt where not exists (select 1 from room_type_images i where i.room_type_id = rt.id)) as types_without_photos,
+  (select count(*)::int from hotels) as hotels, (select count(*)::int from hotel_settings) as settings,
+  (select count(*)::int from hotels where is_featured) as featured,
+  (select count(*)::int from lookup_items) as lookup_items`)
+check('every room type has at least one unit', counts5.types_without_units === 0, JSON.stringify(counts5))
+check('every room type has photos (room_type_images)', counts5.types_without_photos === 0, JSON.stringify(counts5))
+check('every hotel has a settings row', counts5.settings === counts5.hotels, JSON.stringify(counts5))
+check('seed features 4 hotels and fills lookup lists', counts5.featured === 4 && counts5.lookup_items >= 15, JSON.stringify(counts5))
+
+let s5 = await attempt('anon', null, `select hotel_id from hotel_settings where hotel_id in ('${eko.id}', '${marrakech.id}')`)
+check('guests see settings of active hotels only', s5.ok && s5.rows.length === 1 && s5.rows[0].hotel_id === eko.id, JSON.stringify(s5.rows))
+s5 = await attempt('authenticated', U.ekoAdmin, `update hotel_settings set check_in_time = '13:00' where hotel_id = '${eko.id}'`)
+check('hotel admin can change their hotel settings', s5.ok && s5.affected === 1, s5.message)
+s5 = await attempt('authenticated', U.ekoAdmin, `update hotel_settings set check_in_time = '13:00' where hotel_id = '${valletta.id}'`)
+check('hotel admin cannot change another hotel settings', s5.ok && s5.affected === 0)
+s5 = await attempt('authenticated', U.ekoAdmin, `update hotel_settings set infant_max_age = 5, child_max_age = 4 where hotel_id = '${eko.id}'`)
+check('infant age must be below child age', !s5.ok && s5.code === '23514', s5.code)
+const newHotelSettings = await as('authenticated', U.main, async (tx) => {
+  await tx.query(`insert into hotels (slug, name, city, country) values ('abuja-central', 'Abuja Central', 'Abuja', 'Nigeria')`)
+  return (await tx.query(`select count(*)::int as n from hotel_settings s join hotels h on h.id = s.hotel_id where h.slug = 'abuja-central'`)).rows[0].n
+})
+check('a new hotel gets a settings row automatically', newHotelSettings === 1, String(newHotelSettings))
+
+s5 = await attempt('authenticated', U.ekoAdmin, `update hotels set description = 'New text' where id = '${eko.id}'`)
+check('hotel admin can edit their hotel details', s5.ok && s5.affected === 1, s5.message)
+s5 = await attempt('authenticated', U.ekoAdmin, `update hotels set is_featured = false where id = '${eko.id}'`)
+check('hotel admin cannot unfeature their hotel (main admin only)', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.ekoAdmin, `update hotels set is_active = false where id = '${eko.id}'`)
+check('hotel admin cannot deactivate their hotel (main admin only)', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.main, `update hotels set is_featured = true where id = '${marrakech.id}'`)
+check('an inactive hotel cannot be featured', !s5.ok && s5.code === '23514', s5.code)
+s5 = await attempt('authenticated', U.main, `update hotels set is_featured = false, is_active = false where id = '${eko.id}'`)
+check('main admin can unfeature and deactivate a hotel', s5.ok && s5.affected === 1, s5.message)
+
+const mkRoom = await one(`select r.id from rooms r where r.hotel_id = $1 limit 1`, [marrakech.id])
+s5 = await attempt('authenticated', U.main, `insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out)
+  values ('${marrakech.id}', '${mkRoom.id}', 'Walk In', 'walk.in@example.com', current_date + 40, current_date + 42)`)
+check('an inactive hotel cannot be booked, even by staff (RVH01)', !s5.ok && s5.code === 'RVH01', `${s5.code} ${s5.message}`)
+
+s5 = await attempt('authenticated', U.ekoAdmin, `update rooms set reopens_on = current_date + 3 where id = '${ekoRoom.id}' and status = 'available'`)
+check('a reopen date needs the room to be under maintenance', !s5.ok && s5.code === '23514', s5.code)
+s5 = await attempt('authenticated', U.ekoAdmin, `update rooms set status = 'maintenance', reopens_on = current_date + 3 where id = '${ekoRoom.id}'`)
+check('staff can set maintenance with a reopen date', s5.ok && s5.affected === 1, s5.message)
+
+const ekoType = await one(`select id from room_types where hotel_id = $1 limit 1`, [eko.id])
+const vallettaType = await one(`select id from room_types where hotel_id = $1 limit 1`, [valletta.id])
+s5 = await attempt('anon', null, `select count(*)::int as n from room_type_images where room_type_id = '${ekoType.id}'`)
+check('guests can see room photos', s5.ok && s5.rows[0].n >= 1)
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into room_type_images (room_type_id, hotel_id, storage_path, sort_order)
+  values ('${ekoType.id}', '${eko.id}', '${eko.id}/${ekoType.id}/a.jpg', 9)`)
+check('hotel admin can add photos to their room types', s5.ok, s5.message)
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into room_type_images (room_type_id, hotel_id, url) values ('${vallettaType.id}', '${valletta.id}', 'https://x.test/a.jpg')`)
+check('hotel admin cannot add photos to another hotel', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into room_type_images (room_type_id, hotel_id, storage_path) values ('${ekoType.id}', '${eko.id}', '${valletta.id}/${ekoType.id}/a.jpg')`)
+check('a stored photo must live under its own hotel/room-type folder', !s5.ok && s5.code === '23514', s5.code)
+
+const bucket = await one(`select public, file_size_limit from storage.buckets where id = 'room-images'`)
+check('room-images bucket exists, public, 5 MB limit', bucket?.public === true && Number(bucket.file_size_limit) === 5242880, JSON.stringify(bucket))
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into storage.objects (bucket_id, name) values ('room-images', '${eko.id}/${ekoType.id}/p.jpg')`)
+check('storage: hotel admin can upload into their hotel folder', s5.ok, s5.message)
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into storage.objects (bucket_id, name) values ('room-images', '${valletta.id}/x/p.jpg')`)
+check('storage: hotel admin cannot upload into another hotel folder', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into storage.objects (bucket_id, name) values ('room-images', 'not-a-hotel/p.jpg')`)
+check('storage: a path that is not a hotel folder is refused', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.alice, `insert into storage.objects (bucket_id, name) values ('room-images', '${eko.id}/x/p.jpg')`)
+check('storage: guests cannot upload room images', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.main, `insert into storage.objects (bucket_id, name) values ('room-images', '${valletta.id}/x/p.jpg')`)
+check('storage: main admin can upload for any hotel', s5.ok, s5.message)
+
+await db.exec(`insert into lookup_items (list_code, code, label, is_active) values ('room_views', 'parking-lot', 'Car park', false)`)
+s5 = await attempt('anon', null, `select code from lookup_items where list_code = 'room_views'`)
+check('guests see active lookup items only', s5.ok && s5.rows.length >= 5 && !s5.rows.some((x) => x.code === 'parking-lot'))
+s5 = await attempt('authenticated', U.ekoAdmin, `select code from lookup_items where list_code = 'room_views' and code = 'parking-lot'`)
+check('staff see inactive lookup items too', s5.ok && s5.rows.length === 1)
+s5 = await attempt('authenticated', U.ekoAdmin, `insert into lookup_items (list_code, code, label) values ('room_views', 'lake', 'Lake view')`)
+check('hotel admin cannot edit lookup lists', !s5.ok && s5.code === '42501', s5.code)
+s5 = await attempt('authenticated', U.main, `insert into lookup_items (list_code, code, label) values ('room_views', 'lake', 'Lake view')`)
+check('main admin can add lookup items', s5.ok, s5.message)
+s5 = await attempt('authenticated', U.main, `insert into lookup_items (list_code, code, label) values ('room_views', 'sea2', 'SEA VIEW')`)
+check('lookup labels are unique per list (case-insensitive)', !s5.ok && s5.code === '23505', s5.code)
+s5 = await attempt('authenticated', U.main, `delete from lookup_lists where code = 'bed_types'`)
+check('system lookup lists cannot be deleted', !s5.ok && s5.code === '42501', s5.code)
+await db.exec(`delete from lookup_items where code = 'parking-lot'`)
 
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`

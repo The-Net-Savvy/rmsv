@@ -20,6 +20,10 @@ import { GuestsPage } from './routes/dashboard/guests'
 import { bookingsQuery, guestsQuery, roomQuery, roomsQuery } from './lib/queries'
 import { Logo } from './components/ui'
 import { DesignSystemPage } from './routes/dashboard/design'
+import { HotelsPage } from './routes/dashboard/hotels'
+import { HotelDetailPage } from './routes/dashboard/hotel-detail'
+import { LookupsPage } from './routes/dashboard/lookups'
+import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
 export const queryClient = new QueryClient({
   defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false } },
@@ -144,6 +148,28 @@ const guestsRoute = createRoute({
   component: GuestsPage,
 })
 
+const hotelsRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/hotels',
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(hotelsQuery()),
+  component: HotelsPage,
+})
+
+const hotelDetailRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/hotels/$hotelId',
+  loader: ({ context: { queryClient: qc }, params }) =>
+    Promise.all([qc.ensureQueryData(hotelQuery(params.hotelId)), qc.ensureQueryData(lookupsQuery())]),
+  component: HotelDetailPage,
+})
+
+const lookupsRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/reference',
+  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(lookupsQuery()), qc.ensureQueryData(amenitiesQuery())]),
+  component: LookupsPage,
+})
+
 const designRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/design',
@@ -159,7 +185,9 @@ const routeTree = rootRoute.addChildren([
   authCallbackRoute,
   accountRoute,
   adminLoginRoute,
-  dashboardRoute.addChildren([overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, designRoute]),
+  dashboardRoute.addChildren([
+    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, lookupsRoute, designRoute,
+  ]),
 ])
 
 export const router = createRouter({

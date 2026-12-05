@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.4.0'
+export const VERSION = '0.5.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -36,6 +36,9 @@ function firstKey(name: string): string | undefined {
 }
 
 const SUPABASE_URL = env('SUPABASE_URL')!
+/** The URL browsers use. Locally SUPABASE_URL is the internal gateway (http://kong:8000), so set this. */
+const PUBLIC_URL = (env('PUBLIC_SUPABASE_URL') ?? SUPABASE_URL).replace(/\/$/, '')
+const ROOM_IMAGES_BUCKET = 'room-images'
 const ANON_KEY = env('SUPABASE_ANON_KEY') ?? firstKey('SUPABASE_PUBLISHABLE_KEYS')!
 const SERVICE_KEY = env('SUPABASE_SERVICE_ROLE_KEY') ?? firstKey('SUPABASE_SECRET_KEYS')!
 const ALLOWED_ORIGINS = (env('ALLOWED_ORIGINS') ?? 'http://localhost:5173,http://127.0.0.1:5173')
@@ -77,7 +80,7 @@ export const keysToSnake = <T = Json>(value: unknown) => convertKeys(value, toSn
 // ---------------------------------------------------------------------------
 
 export class ApiError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 405 | 409 | 422 | 429 | 500 | 502 | 503, message: string) {
+  constructor(public status: 400 | 401 | 403 | 404 | 405 | 409 | 413 | 415 | 422 | 429 | 500 | 502 | 503, message: string) {
     super(message)
   }
 }
@@ -88,7 +91,11 @@ interface PgError { code?: string; message?: string; details?: string | null; hi
 function fromDb(err: PgError, what = 'record'): ApiError {
   switch (err.code) {
     case 'PGRST116': return new ApiError(404, `${what[0]!.toUpperCase()}${what.slice(1)} not found`)
-    case '42501': return new ApiError(403, `You don't have permission to access this ${what}`)
+    case '42501':
+      // Our own triggers raise 42501 with a message that names the rule; RLS denials don't.
+      if (err.message && !/row-level security|permission denied/i.test(err.message)) return new ApiError(403, err.message)
+      return new ApiError(403, `You don't have permission to change this ${what}`)
+    case 'RVH01': return new ApiError(409, 'This hotel is not taking bookings right now (it is inactive)')
     case '23505': return new ApiError(409, `A ${what} with these details already exists`)
     case '23P01': return new ApiError(409, 'Those dates overlap an existing booking for this room')
     case '23503': return new ApiError(409, `This ${what} refers to something that doesn't exist or is still in use`)
@@ -341,6 +348,7 @@ app.get('/hotels', async (c) => {
   const country = textParam(c, 'country')
   const minPrice = c.req.query('minPrice') ? intParam(c, 'minPrice', 0, 0, 1_000_000) : undefined
   const maxPrice = c.req.query('maxPrice') ? intParam(c, 'maxPrice', 0, 0, 1_000_000) : undefined
+  const featured = enumParam(c, 'featured', ['true', 'false', 'any'] as const, 'any')
 
   const db = clientFor(auth?.token)
   // The same filters feed the page query and, if needed, a count-only query.
@@ -356,6 +364,7 @@ app.get('/hotels', async (c) => {
     if (country) query = query.ilike('country', safeLike(country))
     if (minPrice !== undefined) query = query.gte('min_price', minPrice)
     if (maxPrice !== undefined) query = query.lte('min_price', maxPrice)
+    if (featured !== 'any') query = query.eq('is_featured', featured === 'true')
     return query
   }
 
@@ -387,12 +396,42 @@ async function findHotel(db: SupabaseClient, idOrSlug: string) {
   return hotel as { id: string } & Record<string, unknown>
 }
 
-const ROOM_TYPE_SELECT = '*, amenities:room_type_amenities(amenity:amenities(id, code, name, icon)), rooms(count)'
+const SETTINGS_SELECT = 'check_in_time, check_out_time, infant_max_age, child_max_age, min_check_in_age, ' +
+  'cancellation_policy, house_rules, pets_allowed, smoking_allowed, extra, updated_at'
+
+/** Times come back as "15:00:00"; the API speaks "15:00". */
+function shapeSettings(row: Row | null) {
+  if (!row) return null
+  const hhmm = (t: unknown) => (typeof t === 'string' ? t.slice(0, 5) : t)
+  return { ...row, check_in_time: hhmm(row.check_in_time), check_out_time: hhmm(row.check_out_time) }
+}
+
+type Row = Record<string, unknown>
+
+const PHOTO_SELECT = 'photos:room_type_images(id, url, storage_path, alt, sort_order)'
+const ROOM_TYPE_SELECT = `*, amenities:room_type_amenities(amenity:amenities(id, code, name, icon)), rooms(count), ${PHOTO_SELECT}`
+
+interface RawPhoto { id: string; url: string | null; storage_path: string | null; alt: string; sort_order: number }
+
+/** A stored photo's public URL, or the external URL it was saved with. */
+const photoUrl = (p: RawPhoto) =>
+  p.url ?? `${PUBLIC_URL}/storage/v1/object/public/${ROOM_IMAGES_BUCKET}/${p.storage_path}`
+
+/** Photos in display order: `images` (URLs, first = cover) and `photos` (with ids, for editing). */
+function shapePhotos(photos: RawPhoto[] | undefined) {
+  const sorted = [...(photos ?? [])].sort((a, b) => a.sort_order - b.sort_order)
+  return {
+    images: sorted.map(photoUrl),
+    photos: sorted.map((p) => ({ id: p.id, url: photoUrl(p), alt: p.alt, sort_order: p.sort_order, stored: !!p.storage_path })),
+  }
+}
 
 /** Flatten PostgREST's nested shapes into what the client wants. */
 function shapeRoomType(rt: Record<string, unknown>) {
-  const { amenities, rooms, ...rest } = rt as { amenities?: { amenity: unknown }[]; rooms?: { count: number }[] }
-  return { ...rest, amenities: (amenities ?? []).map((a) => a.amenity), room_count: rooms?.[0]?.count ?? 0 }
+  const { amenities, rooms, photos, ...rest } = rt as {
+    amenities?: { amenity: unknown }[]; rooms?: { count: number }[]; photos?: RawPhoto[]
+  }
+  return { ...rest, ...shapePhotos(photos), amenities: (amenities ?? []).map((a) => a.amenity), room_count: rooms?.[0]?.count ?? 0 }
 }
 
 app.get('/hotels/:idOrSlug', async (c) => {
@@ -400,10 +439,11 @@ app.get('/hotels/:idOrSlug', async (c) => {
   const db = clientFor(auth?.token)
   const hotel = await findHotel(db, c.req.param('idOrSlug'))
 
-  const [amenities, roomTypes, services] = await Promise.all([
+  const [amenities, roomTypes, services, settings] = await Promise.all([
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', hotel.id),
     db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', hotel.id).eq('is_active', true).order('base_price'),
     db.from('services').select('id, name, description, price, pricing').eq('hotel_id', hotel.id).eq('is_active', true).order('price'),
+    db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', hotel.id).maybeSingle(),
   ])
 
   const amenityList = (must(amenities, 'amenities') as unknown as { amenity: { sort_order: number } }[])
@@ -415,6 +455,7 @@ app.get('/hotels/:idOrSlug', async (c) => {
     amenities: amenityList,
     room_types: (must(roomTypes, 'room types') as Record<string, unknown>[]).map(shapeRoomType),
     services: must(services, 'services'),
+    settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
   }))
 })
 
@@ -465,6 +506,87 @@ function onlyFields(body: Record<string, unknown>, allowed: readonly string[]) {
 }
 
 const digitCount = (s: string) => s.replace(/\D/g, '').length
+const todayISO = () => new Date().toISOString().slice(0, 10)
+
+type FieldSpec =
+  | { kind: 'text'; max: number; min?: number; nullable?: boolean }
+  | { kind: 'int'; min: number; max: number; nullable?: boolean }
+  | { kind: 'number'; min: number; max: number; nullable?: boolean }
+  | { kind: 'bool' }
+  | { kind: 'time' }
+  | { kind: 'date'; nullable?: boolean }
+  | { kind: 'enum'; values: readonly string[] }
+  | { kind: 'object' }
+  | { kind: 'url'; nullable?: boolean }
+
+/**
+ * Read a JSON body against a field spec: unknown fields, wrong types and out-of-range values are a 400
+ * that names the field. Returns camelCase keys (convert with keysToSnake before writing).
+ */
+async function readFields(c: Context, specs: Record<string, FieldSpec>, required: string[] = []): Promise<Record<string, unknown>> {
+  const body = await jsonBody(c)
+  onlyFields(body, Object.keys(specs))
+  for (const r of required) if (!(r in body)) throw new ApiError(400, `"${r}" is required`)
+  if (!Object.keys(body).length) throw new ApiError(400, 'Nothing to update: send at least one field')
+  const out: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(body)) {
+    const spec = specs[k]!
+    if (v === null) {
+      if ('nullable' in spec && spec.nullable) { out[k] = null; continue }
+      throw new ApiError(400, `"${k}" cannot be empty`)
+    }
+    switch (spec.kind) {
+      case 'text': case 'url': {
+        if (typeof v !== 'string') throw new ApiError(400, `"${k}" must be text`)
+        const t = v.trim()
+        const max = spec.kind === 'url' ? 2000 : spec.max
+        if (t.length > max) throw new ApiError(400, `"${k}" is too long (max ${max} characters)`)
+        if (!t) {
+          if (spec.nullable) { out[k] = null; break }
+          if (spec.kind === 'url' || (spec.min ?? 0) > 0) throw new ApiError(400, `"${k}" cannot be empty`)
+        }
+        if (spec.kind === 'url' && t && !/^https:\/\/\S+$/.test(t)) throw new ApiError(400, `"${k}" must be an https:// URL`)
+        out[k] = t
+        break
+      }
+      case 'int': case 'number': {
+        if (typeof v !== 'number' || !Number.isFinite(v) || (spec.kind === 'int' && !Number.isInteger(v))) {
+          throw new ApiError(400, `"${k}" must be a ${spec.kind === 'int' ? 'whole number' : 'number'}`)
+        }
+        if (v < spec.min || v > spec.max) throw new ApiError(400, `"${k}" must be from ${spec.min} to ${spec.max}`)
+        out[k] = v
+        break
+      }
+      case 'bool':
+        if (typeof v !== 'boolean') throw new ApiError(400, `"${k}" must be true or false`)
+        out[k] = v
+        break
+      case 'time':
+        if (typeof v !== 'string' || !/^([01]\d|2[0-3]):[0-5]\d$/.test(v)) throw new ApiError(400, `"${k}" must be a time like 14:00`)
+        out[k] = v
+        break
+      case 'date':
+        if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) {
+          throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+        }
+        out[k] = v
+        break
+      case 'enum':
+        if (typeof v !== 'string' || !spec.values.includes(v)) throw new ApiError(400, `"${k}" must be one of: ${spec.values.join(', ')}`)
+        out[k] = v
+        break
+      case 'object':
+        if (typeof v !== 'object' || Array.isArray(v)) throw new ApiError(400, `"${k}" must be a JSON object`)
+        out[k] = v
+        break
+    }
+  }
+  return out
+}
+
+/** "Sea view (west)" → "sea-view-west", for codes derived from labels. */
+const slugify = (s: string) =>
+  s.toLowerCase().normalize('NFKD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 60)
 
 // --- update my profile ---------------------------------------------------------
 
@@ -511,15 +633,19 @@ async function requireStaff(c: Context) {
   return { ...auth, role, db: clientFor(auth.token) }
 }
 
-const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, is_active, created_at, ' +
-  'room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, images, ' +
+const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, reopens_on, is_active, created_at, ' +
+  `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, ${PHOTO_SELECT}, ` +
   'amenities:room_type_amenities(amenity:amenities(name, sort_order)), ' +
-  'hotel:hotels(id, slug, name, city, country, cover_image, star_rating))'
+  'hotel:hotels(id, slug, name, city, country, cover_image, star_rating, is_active, ' +
+  'settings:hotel_settings(check_in_time, check_out_time)))'
 
-type Row = Record<string, unknown>
 interface RawRoom extends Row {
   room_number: string
-  room_type: Row & { amenities: { amenity: { name: string; sort_order: number } }[]; hotel: Row & { id: string; name: string } }
+  room_type: Row & {
+    amenities: { amenity: { name: string; sort_order: number } }[]
+    photos: RawPhoto[]
+    hotel: Row & { id: string; name: string; settings: Row | null }
+  }
 }
 
 /** Average review rating per hotel, from the hotels_full view. */
@@ -530,12 +656,14 @@ async function hotelRatings(db: SupabaseClient): Promise<Map<string, number | nu
 
 function shapeAdminRoom(raw: RawRoom, ratings: Map<string, number | null>) {
   const { room_type: rt, ...room } = raw
-  const { amenities, hotel, ...type } = rt
+  const { amenities, hotel, photos, ...type } = rt
+  const { settings, ...hotelRest } = hotel
   return {
     ...room,
-    hotel: { ...hotel, rating: ratings.get(hotel.id) ?? null },
+    hotel: { ...hotelRest, rating: ratings.get(hotel.id) ?? null, settings: shapeSettings(settings) },
     room_type: {
       ...type,
+      ...shapePhotos(photos),
       amenities: [...amenities].sort((a, b) => a.amenity.sort_order - b.amenity.sort_order).map((a) => a.amenity.name),
     },
   }
@@ -562,17 +690,22 @@ app.get('/admin/rooms/:id', async (c) => {
 
 const ROOM_STATUSES = ['available', 'maintenance'] as const
 
-/** Until the admin panel (Stage 14), staff can only switch a room in and out of maintenance. */
+/**
+ * Until the admin panel (Stage 14), staff can switch a room in and out of maintenance and set the
+ * date it reopens. Making it available clears the reopen date.
+ */
 app.patch('/admin/rooms/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
   const { db } = await requireStaff(c)
-  const body = await jsonBody(c)
-  onlyFields(body, ['status'])
-  if (!ROOM_STATUSES.includes(body.status as typeof ROOM_STATUSES[number])) {
-    throw new ApiError(400, `"status" must be one of: ${ROOM_STATUSES.join(', ')}`)
-  }
-  const res = await db.from('rooms').update({ status: body.status }).eq('id', id).select(ADMIN_ROOM_SELECT).maybeSingle()
+  const body = await readFields(c, {
+    status: { kind: 'enum', values: ROOM_STATUSES },
+    reopensOn: { kind: 'date', nullable: true },
+  }, ['status'])
+  if (body.status === 'available' && body.reopensOn) throw new ApiError(400, 'A reopen date only applies to a room under maintenance')
+  if (typeof body.reopensOn === 'string' && body.reopensOn <= todayISO()) throw new ApiError(400, 'The reopen date must be after today')
+  const patch = { status: body.status, reopens_on: body.status === 'available' ? null : body.reopensOn ?? null }
+  const res = await db.from('rooms').update(patch).eq('id', id).select(ADMIN_ROOM_SELECT).maybeSingle()
   const row = must(res, 'room') as unknown as RawRoom | null
   if (!row) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
   return c.json(keysToCamel(shapeAdminRoom(row, await hotelRatings(db))))
@@ -712,6 +845,371 @@ app.get('/admin/guests', async (c) => {
   }
   const items = [...registered, ...walkIns].sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)))
   return c.json(keysToCamel({ items }))
+})
+
+// ---------------------------------------------------------------------------
+// Stage 5: hotel content (staff) — hotels, settings, services, photos
+// ---------------------------------------------------------------------------
+
+async function requireMainAdmin(c: Context, action: string) {
+  const staff = await requireStaff(c)
+  if (staff.role !== 'main_admin') throw new ApiError(403, `Only the main admin can ${action}`)
+  return staff
+}
+
+/** The hotels this staff member manages: null = all (main admin). */
+async function managedHotelIds(db: SupabaseClient, userId: string, role: Role): Promise<string[] | null> {
+  if (role === 'main_admin') return null
+  const rows = must(await db.from('admin_hotels').select('hotel_id').eq('admin_id', userId), 'hotel scope') as { hotel_id: string }[]
+  return rows.map((r) => r.hotel_id)
+}
+
+/** Staff may read any active hotel (it's public), but manage only their own. */
+async function requireManagedHotel(db: SupabaseClient, userId: string, role: Role, hotelId: string) {
+  if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
+  const ids = await managedHotelIds(db, userId, role)
+  if (ids && !ids.includes(hotelId)) throw new ApiError(403, "You don't manage this hotel")
+}
+
+app.get('/admin/hotels', async (c) => {
+  const { db, role, user } = await requireStaff(c)
+  const ids = await managedHotelIds(db, user.id, role)
+  let hotels = db.from('hotels_full').select('*').order('name')
+  if (ids) hotels = hotels.in('id', ids)
+  const [h, settings, units] = await Promise.all([
+    hotels,
+    db.from('hotel_settings').select(`hotel_id, ${SETTINGS_SELECT}`),
+    db.from('rooms').select('hotel_id'),
+  ])
+  const byHotel = new Map((must(settings, 'hotel settings') as Row[]).map((s) => [s.hotel_id as string, s]))
+  const unitCount = new Map<string, number>()
+  for (const r of must(units, 'rooms') as { hotel_id: string }[]) unitCount.set(r.hotel_id, (unitCount.get(r.hotel_id) ?? 0) + 1)
+  const items = (must(h, 'hotels') as Row[]).map((hotel) => ({
+    ...hotel,
+    settings: shapeSettings(byHotel.get(hotel.id as string) ?? null),
+    unit_count: unitCount.get(hotel.id as string) ?? 0,
+  }))
+  return c.json(keysToCamel({ items }))
+})
+
+app.get('/admin/hotels/:id', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id)
+  const [hotel, settings, roomTypes, services, amenities] = await Promise.all([
+    db.from('hotels_full').select('*').eq('id', id).maybeSingle(),
+    db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', id).maybeSingle(),
+    // Staff see inactive room types and services too.
+    db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', id).order('base_price', { ascending: false }),
+    db.from('services').select('id, name, description, price, pricing, is_active').eq('hotel_id', id).order('name'),
+    db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', id),
+  ])
+  const row = must(hotel, 'hotel') as Row | null
+  if (!row) throw new ApiError(404, 'Hotel not found')
+  return c.json(keysToCamel({
+    ...row,
+    settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
+    room_types: (must(roomTypes, 'room types') as Row[]).map(shapeRoomType),
+    services: must(services, 'services'),
+    amenities: (must(amenities, 'amenities') as unknown as { amenity: { sort_order: number } }[])
+      .map((a) => a.amenity).sort((a, b) => a.sort_order - b.sort_order),
+  }))
+})
+
+const HOTEL_FIELDS: Record<string, FieldSpec> = {
+  name: { kind: 'text', max: 120, min: 1 },
+  description: { kind: 'text', max: 4000 },
+  address: { kind: 'text', max: 200 },
+  city: { kind: 'text', max: 80, min: 1 },
+  country: { kind: 'text', max: 80, min: 1 },
+  starRating: { kind: 'int', min: 1, max: 5, nullable: true },
+  coverImage: { kind: 'url', nullable: true },
+  latitude: { kind: 'number', min: -90, max: 90, nullable: true },
+  longitude: { kind: 'number', min: -180, max: 180, nullable: true },
+  placeId: { kind: 'text', max: 300, nullable: true },
+  formattedAddress: { kind: 'text', max: 300, nullable: true },
+  isActive: { kind: 'bool' },
+  isFeatured: { kind: 'bool' },
+}
+
+app.patch('/admin/hotels/:id', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id)
+  const body = await readFields(c, HOTEL_FIELDS)
+  if (('isActive' in body || 'isFeatured' in body) && role !== 'main_admin') {
+    throw new ApiError(403, 'Only the main admin can activate, deactivate or feature a hotel')
+  }
+  if (('latitude' in body) !== ('longitude' in body)) throw new ApiError(400, 'Send latitude and longitude together')
+  if (body.isActive === false && body.isFeatured === true) throw new ApiError(400, 'An inactive hotel cannot be featured')
+  // Deactivating takes the hotel off the featured list too.
+  if (body.isActive === false) body.isFeatured = false
+  const res = await db.from('hotels').update(keysToSnake<Row>(body)).eq('id', id).select('id').maybeSingle()
+  if (res.error?.code === '23514' && /featured/.test(res.error.message ?? '')) {
+    throw new ApiError(409, 'Activate the hotel before featuring it')
+  }
+  if (!must(res, 'hotel')) throw new ApiError(404, 'Hotel not found')
+  const full = must(await db.from('hotels_full').select('*').eq('id', id).single(), 'hotel')
+  return c.json(keysToCamel(full))
+})
+
+app.patch('/admin/hotels/:id/settings', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id)
+  const body = await readFields(c, {
+    checkInTime: { kind: 'time' },
+    checkOutTime: { kind: 'time' },
+    infantMaxAge: { kind: 'int', min: 0, max: 5 },
+    childMaxAge: { kind: 'int', min: 1, max: 17 },
+    minCheckInAge: { kind: 'int', min: 16, max: 25 },
+    cancellationPolicy: { kind: 'text', max: 2000 },
+    houseRules: { kind: 'text', max: 4000 },
+    petsAllowed: { kind: 'bool' },
+    smokingAllowed: { kind: 'bool' },
+    extra: { kind: 'object' },
+  })
+  const res = await db.from('hotel_settings').update(keysToSnake<Row>(body)).eq('hotel_id', id).select(SETTINGS_SELECT).maybeSingle()
+  if (res.error?.code === '23514') throw new ApiError(400, 'The infant age limit must be below the child age limit')
+  const row = must(res, 'hotel settings') as unknown as Row | null
+  if (!row) throw new ApiError(404, 'Hotel not found')
+  return c.json(keysToCamel(shapeSettings(row)))
+})
+
+// --- services (per hotel) -------------------------------------------------------------
+
+const SERVICE_PRICING = ['per_booking', 'per_night', 'per_guest', 'per_guest_night'] as const
+const SERVICE_FIELDS: Record<string, FieldSpec> = {
+  name: { kind: 'text', max: 80, min: 1 },
+  description: { kind: 'text', max: 500 },
+  price: { kind: 'number', min: 0, max: 100_000 },
+  pricing: { kind: 'enum', values: SERVICE_PRICING },
+  isActive: { kind: 'bool' },
+}
+const SERVICE_SELECT = 'id, hotel_id, name, description, price, pricing, is_active'
+
+app.post('/admin/hotels/:id/services', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id)
+  const body = await readFields(c, SERVICE_FIELDS, ['name', 'price', 'pricing'])
+  const row = must(await db.from('services').insert({ ...keysToSnake<Row>(body), hotel_id: id }).select(SERVICE_SELECT).single(), 'service')
+  return c.json(keysToCamel(row), 201)
+})
+
+app.patch('/admin/services/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Service id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, SERVICE_FIELDS)
+  const row = must(await db.from('services').update(keysToSnake<Row>(body)).eq('id', id).select(SERVICE_SELECT).maybeSingle(), 'service')
+  if (!row) throw new ApiError(404, 'Service not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel(row))
+})
+
+app.delete('/admin/services/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Service id must be a UUID')
+  const { db } = await requireStaff(c)
+  const res = await db.from('services').delete().eq('id', id).select('id').maybeSingle()
+  if (res.error?.code === '23503') throw new ApiError(409, 'This service is on existing bookings. Deactivate it instead of deleting it.')
+  if (!must(res, 'service')) throw new ApiError(404, 'Service not found (or it belongs to a hotel you do not manage)')
+  return c.body(null, 204)
+})
+
+// --- room type photos (Storage bucket room-images) ----------------------------------------
+
+const PHOTO_TYPES: Record<string, string> = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/avif': 'avif' }
+const PHOTO_MAX_BYTES = 5 * 1024 * 1024
+
+/**
+ * Upload a photo (multipart: `file`, optional `alt`). The upload runs with the caller's token,
+ * so the bucket's policies decide whether they may write into this hotel's folder.
+ */
+app.post('/admin/room-types/:id/images', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
+  const { db, token } = await requireStaff(c)
+  if (!(c.req.header('Content-Type') ?? '').includes('multipart/form-data')) {
+    throw new ApiError(400, 'Send the photo as multipart/form-data with a "file" field')
+  }
+  const form = await c.req.parseBody()
+  const file = form.file
+  if (!(file instanceof File)) throw new ApiError(400, 'Add the photo in a "file" field')
+  const ext = PHOTO_TYPES[file.type]
+  if (!ext) throw new ApiError(415, `Photos must be JPEG, PNG, WebP or AVIF (this file is ${file.type || 'of an unknown type'})`)
+  if (file.size > PHOTO_MAX_BYTES) throw new ApiError(413, `Photos can be at most 5 MB (this one is ${(file.size / 1048576).toFixed(1)} MB)`)
+  const alt = typeof form.alt === 'string' ? form.alt.trim().slice(0, 200) : ''
+
+  const type = must(await db.from('room_types').select('id, hotel_id, name').eq('id', id).maybeSingle(), 'room type') as
+    { id: string; hotel_id: string; name: string } | null
+  if (!type) throw new ApiError(404, 'Room type not found')
+
+  const path = `${type.hotel_id}/${type.id}/${crypto.randomUUID()}.${ext}`
+  const up = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
+  if (up.error) {
+    const status = Number((up.error as { statusCode?: string }).statusCode)
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't add photos to this hotel's rooms")
+    if (status === 413) throw new ApiError(413, 'Photos can be at most 5 MB')
+    throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
+  }
+
+  const last = must(await db.from('room_type_images').select('sort_order').eq('room_type_id', id)
+    .order('sort_order', { ascending: false }).limit(1), 'photos') as { sort_order: number }[]
+  const res = await db.from('room_type_images').insert({
+    room_type_id: id, hotel_id: type.hotel_id, storage_path: path, alt: alt || type.name,
+    sort_order: (last[0]?.sort_order ?? -1) + 1, created_by: (await verifyUserToken(c))!.user.id,
+  }).select('id, url, storage_path, alt, sort_order').single()
+  if (res.error) {
+    // Don't leave an orphaned file behind if the row could not be saved.
+    await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).remove([path])
+    throw fromDb(res.error, 'photo')
+  }
+  return c.json(keysToCamel(shapePhotos([res.data as RawPhoto]).photos[0]), 201)
+})
+
+/** Renumber a room type's photos 0..n-1 in the given order (or their current order). */
+async function renumberPhotos(db: SupabaseClient, roomTypeId: string, place?: { id: string; at: number }) {
+  const ids = (must(await db.from('room_type_images').select('id, sort_order').eq('room_type_id', roomTypeId)
+    .order('sort_order'), 'photos') as { id: string }[]).map((p) => p.id).filter((pid) => pid !== place?.id)
+  if (place) ids.splice(Math.min(place.at, ids.length), 0, place.id)
+  for (const [i, pid] of ids.entries()) {
+    const r = await db.from('room_type_images').update({ sort_order: i }).eq('id', pid)
+    if (r.error) throw fromDb(r.error, 'photo')
+  }
+}
+
+/** Move a photo to the front (cover) or anywhere else: { sortOrder }. Others shift to make room. */
+app.patch('/admin/room-images/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Photo id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, { sortOrder: { kind: 'int', min: 0, max: 999 }, alt: { kind: 'text', max: 200 } })
+  const photo = must(await db.from('room_type_images').select('id, room_type_id').eq('id', id).maybeSingle(), 'photo') as
+    { id: string; room_type_id: string } | null
+  if (!photo) throw new ApiError(404, 'Photo not found')
+  if (typeof body.sortOrder === 'number') await renumberPhotos(db, photo.room_type_id, { id, at: body.sortOrder })
+  if (typeof body.alt === 'string') must(await db.from('room_type_images').update({ alt: body.alt }).eq('id', id), 'photo')
+  const row = must(await db.from('room_type_images').select('id, url, storage_path, alt, sort_order').eq('id', id).single(), 'photo')
+  return c.json(keysToCamel(shapePhotos([row as unknown as RawPhoto]).photos[0]))
+})
+
+app.delete('/admin/room-images/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Photo id must be a UUID')
+  const { db, token } = await requireStaff(c)
+  const res = await db.from('room_type_images').delete().eq('id', id).select('storage_path, room_type_id').maybeSingle()
+  const row = must(res, 'photo') as { storage_path: string | null; room_type_id: string } | null
+  if (!row) throw new ApiError(404, 'Photo not found (or it belongs to a hotel you do not manage)')
+  if (row.storage_path) {
+    const rm = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).remove([row.storage_path])
+    if (rm.error) console.warn('Photo row deleted but the file stayed in storage:', row.storage_path, rm.error.message)
+  }
+  await renumberPhotos(db, row.room_type_id)
+  return c.body(null, 204)
+})
+
+// ---------------------------------------------------------------------------
+// Lookup lists and amenities (reference data)
+// ---------------------------------------------------------------------------
+
+app.get('/lookups', async (c) => {
+  const auth = await verifyUserToken(c)
+  const db = clientFor(auth?.token)
+  const list = textParam(c, 'list', 60)
+  let lists = db.from('lookup_lists').select('code, name, description, is_system').order('name')
+  let items = db.from('lookup_items').select('id, list_code, code, label, sort_order, is_active, meta').order('sort_order').order('label')
+  if (list) { lists = lists.eq('code', list); items = items.eq('list_code', list) }
+  const [l, i] = await Promise.all([lists, items])
+  const rows = must(l, 'lookup lists') as (Row & { code: string })[]
+  if (list && !rows.length) throw new ApiError(404, `Lookup list "${list}" not found`)
+  const byList = Map.groupBy(must(i, 'lookup items') as (Row & { list_code: string })[], (x) => x.list_code)
+  return c.json(keysToCamel({ items: rows.map((r) => ({ ...r, items: byList.get(r.code) ?? [] })) }))
+})
+
+const LOOKUP_ITEM_FIELDS: Record<string, FieldSpec> = {
+  code: { kind: 'text', max: 60, min: 1 },
+  label: { kind: 'text', max: 120, min: 1 },
+  sortOrder: { kind: 'int', min: 0, max: 999 },
+  isActive: { kind: 'bool' },
+  meta: { kind: 'object' },
+}
+const LOOKUP_ITEM_SELECT = 'id, list_code, code, label, sort_order, is_active, meta'
+const CODE = /^[a-z0-9][a-z0-9_-]*$/
+
+app.post('/admin/lookups/:code/items', async (c) => {
+  const list = c.req.param('code')
+  const { db } = await requireMainAdmin(c, 'change lookup lists')
+  const body = await readFields(c, LOOKUP_ITEM_FIELDS, ['label'])
+  const code = (body.code as string | undefined) ?? slugify(body.label as string)
+  if (!CODE.test(code)) throw new ApiError(400, '"code" may use lowercase letters, digits, - and _')
+  const res = await db.from('lookup_items').insert({ ...keysToSnake<Row>(body), code, list_code: list }).select(LOOKUP_ITEM_SELECT).single()
+  if (res.error?.code === '23503') throw new ApiError(404, `Lookup list "${list}" not found`)
+  if (res.error?.code === '23505') throw new ApiError(409, `"${body.label}" is already in this list`)
+  return c.json(keysToCamel(must(res, 'lookup item')), 201)
+})
+
+app.patch('/admin/lookup-items/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Lookup item id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'change lookup lists')
+  const body = await readFields(c, LOOKUP_ITEM_FIELDS)
+  if (typeof body.code === 'string' && !CODE.test(body.code)) throw new ApiError(400, '"code" may use lowercase letters, digits, - and _')
+  const res = await db.from('lookup_items').update(keysToSnake<Row>(body)).eq('id', id).select(LOOKUP_ITEM_SELECT).maybeSingle()
+  if (res.error?.code === '23505') throw new ApiError(409, 'Another item in this list already has that code or label')
+  const row = must(res, 'lookup item')
+  if (!row) throw new ApiError(404, 'Lookup item not found')
+  return c.json(keysToCamel(row))
+})
+
+app.delete('/admin/lookup-items/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Lookup item id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'change lookup lists')
+  const row = must(await db.from('lookup_items').delete().eq('id', id).select('id').maybeSingle(), 'lookup item')
+  if (!row) throw new ApiError(404, 'Lookup item not found')
+  return c.body(null, 204)
+})
+
+const AMENITY_FIELDS: Record<string, FieldSpec> = {
+  code: { kind: 'text', max: 60, min: 1 },
+  name: { kind: 'text', max: 60, min: 1 },
+  icon: { kind: 'text', max: 40, min: 1 },
+  scope: { kind: 'enum', values: ['hotel', 'room', 'both'] },
+  sortOrder: { kind: 'int', min: 0, max: 999 },
+}
+const AMENITY_SELECT = 'id, code, name, icon, scope, sort_order'
+
+app.post('/admin/amenities', async (c) => {
+  const { db } = await requireMainAdmin(c, 'change amenities')
+  const body = await readFields(c, AMENITY_FIELDS, ['name'])
+  const code = (body.code as string | undefined) ?? slugify(body.name as string)
+  if (!/^[a-z0-9-]+$/.test(code)) throw new ApiError(400, '"code" may use lowercase letters, digits and -')
+  const res = await db.from('amenities').insert({ icon: 'sparkles', ...keysToSnake<Row>(body), code }).select(AMENITY_SELECT).single()
+  if (res.error?.code === '23505') throw new ApiError(409, `An amenity with the code "${code}" already exists`)
+  return c.json(keysToCamel(must(res, 'amenity')), 201)
+})
+
+app.patch('/admin/amenities/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Amenity id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'change amenities')
+  const body = await readFields(c, AMENITY_FIELDS)
+  const res = await db.from('amenities').update(keysToSnake<Row>(body)).eq('id', id).select(AMENITY_SELECT).maybeSingle()
+  if (res.error?.code === '23505') throw new ApiError(409, 'Another amenity already uses that code')
+  const row = must(res, 'amenity')
+  if (!row) throw new ApiError(404, 'Amenity not found')
+  return c.json(keysToCamel(row))
+})
+
+app.delete('/admin/amenities/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Amenity id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'change amenities')
+  // Links to hotels and room types are removed with it (on delete cascade).
+  const row = must(await db.from('amenities').delete().eq('id', id).select('id').maybeSingle(), 'amenity')
+  if (!row) throw new ApiError(404, 'Amenity not found')
+  return c.body(null, 204)
 })
 
 export { app }

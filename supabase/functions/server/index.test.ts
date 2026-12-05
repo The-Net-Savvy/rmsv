@@ -91,3 +91,32 @@ Deno.test('malformed ids on staff routes are rejected before any database call',
   assertEquals(res.status, 400)
   assertEquals(await res.json(), { error: 'Room id must be a UUID' })
 })
+
+Deno.test('Stage 5 content endpoints need a signed-in staff user', async () => {
+  const id = '00000000-0000-4000-8000-000000000000'
+  const calls: [string, string][] = [
+    ['GET', '/admin/hotels'], ['PATCH', `/admin/hotels/${id}`], ['PATCH', `/admin/hotels/${id}/settings`],
+    ['POST', `/admin/hotels/${id}/services`], ['DELETE', `/admin/services/${id}`],
+    ['POST', `/admin/room-types/${id}/images`], ['DELETE', `/admin/room-images/${id}`],
+    ['POST', '/admin/lookups/room_views/items'], ['POST', '/admin/amenities'],
+  ]
+  for (const [method, path] of calls) {
+    const res = await req(path, { method })
+    assertEquals(res.status, 401, `${method} ${path}`)
+    assertEquals(Object.keys(await res.json()), ['error'])
+  }
+})
+
+Deno.test('malformed photo and service ids are rejected before any database call', async () => {
+  const photo = await req('/admin/room-types/nope/images', { method: 'POST' })
+  assertEquals(photo.status, 400)
+  assertEquals(await photo.json(), { error: 'Room type id must be a UUID' })
+  const svc = await req('/admin/services/nope', { method: 'DELETE' })
+  assertEquals(svc.status, 400)
+})
+
+Deno.test('featured filter only accepts true, false or any', async () => {
+  const res = await req('/hotels?featured=maybe')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"featured" must be one of: true, false, any' })
+})
