@@ -2,10 +2,11 @@ import { useState } from 'react'
 import { Link, Outlet, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, BedDouble, CalendarDays, Compass, Database, LayoutDashboard, LogOut, Palette, MapPin, RotateCcw, Users,
+  Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, Palette, MapPin, RotateCcw, Users,
 } from 'lucide-react'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
+import { resetDemoContent } from '../../lib/content-api'
 import { useStaffAuth } from '../../lib/auth'
 import { cn } from '../../lib/utils'
 import { toast } from '../../lib/toast'
@@ -15,6 +16,8 @@ const NAV = [
   { to: '/dashboard/rooms', label: 'Rooms', icon: BedDouble, exact: false },
   { to: '/dashboard/bookings', label: 'Bookings', icon: CalendarDays, exact: false },
   { to: '/dashboard/guests', label: 'Guests', icon: Users, exact: false },
+  { to: '/dashboard/hotels', label: 'Hotels', icon: Building2, exact: false },
+  { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
 ] as const
 
 export function DashboardLayout() {
@@ -33,8 +36,9 @@ export function DashboardLayout() {
     setResetting(true)
     try {
       await api.resetDemoData()
+      resetDemoContent()
       await qc.invalidateQueries()
-      toast.info('Demo data reset', { description: 'Rooms, guests and bookings are back to the starting set.' })
+      toast.info('Demo data reset', { description: 'Rooms, guests, bookings and hotel content are back to the starting set.' })
     } catch (err) {
       toast.fromError(err, 'Could not reset the demo data')
     } finally {

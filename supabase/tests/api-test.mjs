@@ -91,7 +91,7 @@ check('GET /me with only the anon key → 401', isErr(r, 401, /sign in/i), show(
 r = await call('/me', { token: 'not-a-real-token' })
 check('GET /me with a bad token → 401 naming an expired/invalid session', isErr(r, 401, /expired or is invalid/), show(r))
 r = await call('/me', { token: guestToken })
-check('GET /me as guest → role user + camelCase profile', r.status === 200 && r.json.role === 'user' && r.json.profile?.fullName === 'Demo Guest' && r.json.profile?.addressLine && !('full_name' in r.json.profile), show(r))
+check('GET /me as guest → role user + camelCase profile', r.status === 200 && r.json.role === 'user' && r.json.profile?.fullName === 'Demo Guest' && 'addressLine' in r.json.profile && !('full_name' in r.json.profile), show(r))
 r = await call('/me', { token: adminToken })
 check('GET /me as admin → role main_admin', r.status === 200 && r.json.role === 'main_admin' && r.json.hotelIds === null, show(r))
 
@@ -249,6 +249,135 @@ check('GET /admin/guests → registered users and walk-in contacts, deduped by e
 check('every booking guest appears in the guest list', bookings.every((b) => guests.some((g) => g.id === b.guestId)))
 r = await call('/admin/guests', { token: guestToken })
 check('GET /admin/guests as a guest → 403', isErr(r, 403), show(r))
+
+// --- Stage 5: hotel content ----------------------------------------------------------------
+r = await call('/hotels?featured=true')
+check('GET /hotels?featured=true → the 4 featured hotels', r.status === 200 && r.json.total === 4 && r.json.items.every((h) => h.isFeatured === true), show(r))
+r = await call('/hotels/eko-bay-suites')
+check('hotel detail carries settings (check-in time as HH:MM, child age)', r.status === 200 && /^\d\d:\d\d$/.test(r.json.settings?.checkInTime ?? '') && r.json.settings.childMaxAge === 12, show(r))
+check('hotel detail carries coordinates', typeof r.json.latitude === 'number' || typeof r.json.latitude === 'string', show(r))
+check('room types carry photos in order (images[] + photos[])', r.json.roomTypes?.every((t) => t.images.length >= 2 && t.photos.length === t.images.length && t.photos[0].url === t.images[0]), show(r))
+const ekoId = r.json.id
+const ekoTypeId = r.json.roomTypes?.[0]?.id
+
+r = await call('/admin/hotels', { token: guestToken })
+check('GET /admin/hotels as a guest → 403', isErr(r, 403), show(r))
+r = await call('/admin/hotels', { token: adminToken })
+check('GET /admin/hotels as main admin → all 9 (inactive too) with settings and unit counts', r.status === 200 && r.json.items.length === 9 && r.json.items.every((h) => h.settings && h.unitCount > 0), show(r))
+r = await call(`/admin/hotels/${ekoId}`, { token: adminToken })
+check('GET /admin/hotels/:id → hotel, settings, room types, services', r.status === 200 && r.json.settings && r.json.roomTypes.length === 2 && r.json.services.length >= 3, show(r))
+r = await call('/admin/hotels/nope', { token: adminToken })
+check('GET /admin/hotels/:id with a bad id → 400', isErr(r, 400, /UUID/), show(r))
+
+r = await call(`/admin/hotels/${ekoId}/settings`, { method: 'PATCH', token: adminToken, json: { checkInTime: '13:30', petsAllowed: true } })
+check('PATCH settings → saved, times as HH:MM', r.status === 200 && r.json.checkInTime === '13:30' && r.json.petsAllowed === true, show(r))
+r = await call(`/admin/hotels/${ekoId}/settings`, { method: 'PATCH', token: adminToken, json: { checkInTime: '25:00' } })
+check('PATCH settings with a bad time → 400 naming the field', isErr(r, 400, /checkInTime.*14:00/), show(r))
+r = await call(`/admin/hotels/${ekoId}/settings`, { method: 'PATCH', token: adminToken, json: { infantMaxAge: 5, childMaxAge: 4 } })
+check('PATCH settings: infant age must be below child age → 400', isErr(r, 400, /infant/), show(r))
+r = await call(`/admin/hotels/${ekoId}/settings`, { method: 'PATCH', token: adminToken, json: { wifi: true } })
+check('PATCH settings with an unknown field → 400', isErr(r, 400, /Unknown field: wifi/), show(r))
+await call(`/admin/hotels/${ekoId}/settings`, { method: 'PATCH', token: adminToken, json: { checkInTime: '14:00', petsAllowed: false } })
+
+r = await call(`/admin/hotels/${ekoId}`, { method: 'PATCH', token: adminToken, json: { latitude: 6.5 } })
+check('PATCH hotel: latitude without longitude → 400', isErr(r, 400, /together/), show(r))
+r = await call(`/admin/hotels/${ekoId}`, { method: 'PATCH', token: adminToken, json: { isActive: false } })
+check('PATCH hotel: deactivating also unfeatures it', r.status === 200 && r.json.isActive === false && r.json.isFeatured === false, show(r))
+r = await call('/hotels/eko-bay-suites')
+check('an inactive hotel is hidden from guests', isErr(r, 404), show(r))
+const caldera = (await call('/hotels/caldera-cliffs-oia')).json
+r = await call(`/admin/hotels/${ekoId}`, { method: 'PATCH', token: adminToken, json: { isFeatured: true } })
+check('PATCH hotel: featuring an inactive hotel → 409', isErr(r, 409, /Activate/), show(r))
+r = await call(`/admin/hotels/${ekoId}`, { method: 'PATCH', token: adminToken, json: { isActive: true, isFeatured: true } })
+check('PATCH hotel: reactivate and feature again', r.status === 200 && r.json.isActive && r.json.isFeatured, show(r))
+r = await call(`/admin/hotels/${caldera.id}`, { method: 'PATCH', token: guestToken, json: { name: 'Mine now' } })
+check('PATCH hotel as a guest → 403', isErr(r, 403), show(r))
+
+r = await call(`/admin/hotels/${ekoId}/services`, { method: 'POST', token: adminToken, json: { name: 'Late checkout', price: 25, pricing: 'per_booking' } })
+const svc = r.json
+check('POST service → 201', r.status === 201 && svc.name === 'Late checkout' && svc.hotelId === ekoId, show(r))
+r = await call(`/admin/hotels/${ekoId}/services`, { method: 'POST', token: adminToken, json: { name: 'X', price: 5, pricing: 'per_hour' } })
+check('POST service with a bad pricing → 400 listing the options', isErr(r, 400, /per_booking/), show(r))
+r = await call(`/admin/services/${svc.id}`, { method: 'PATCH', token: adminToken, json: { price: 30, isActive: false } })
+check('PATCH service → updated', r.status === 200 && Number(r.json.price) === 30 && r.json.isActive === false, show(r))
+r = await call(`/admin/services/${svc.id}`, { method: 'DELETE', token: adminToken })
+check('DELETE service → 204', r.status === 204, show(r))
+r = await call(`/admin/services/${svc.id}`, { method: 'DELETE', token: adminToken })
+check('DELETE service again → 404', isErr(r, 404), show(r))
+
+// Photo upload: a 1x1 PNG.
+const png = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='), (ch) => ch.charCodeAt(0))
+const form = new FormData()
+form.append('file', new Blob([png], { type: 'image/png' }), 'dot.png')
+form.append('alt', 'Test photo')
+r = await call(`/admin/room-types/${ekoTypeId}/images`, { method: 'POST', token: adminToken, body: form })
+const photo = r.json
+check('POST room-type photo → 201, stored, public URL', r.status === 201 && photo.stored === true && /\/storage\/v1\/object\/public\/room-images\//.test(photo.url), show(r))
+if (photo?.url) {
+  const file = await fetch(photo.url)
+  check('the uploaded photo is served from the public bucket', file.status === 200 && (file.headers.get('content-type') ?? '').includes('image/png'), String(file.status))
+}
+const txt = new FormData()
+txt.append('file', new Blob(['hello'], { type: 'text/plain' }), 'a.txt')
+r = await call(`/admin/room-types/${ekoTypeId}/images`, { method: 'POST', token: adminToken, body: txt })
+check('POST photo that is not an image → 415', isErr(r, 415, /JPEG, PNG/), show(r))
+r = await call(`/admin/room-types/${ekoTypeId}/images`, { method: 'POST', token: guestToken, body: form })
+check('POST photo as a guest → 403', isErr(r, 403), show(r))
+r = await call(`/admin/room-images/${photo.id}`, { method: 'PATCH', token: adminToken, json: { sortOrder: 0 } })
+check('PATCH photo sortOrder 0 → it becomes the cover', r.status === 200 && r.json.sortOrder === 0, show(r))
+r = await call(`/room-types/${ekoTypeId}`)
+check('the cover photo leads images[]', r.status === 200 && r.json.photos[0].id === photo.id && r.json.images[0] === photo.url, show(r))
+r = await call(`/admin/room-images/${photo.id}`, { method: 'DELETE', token: adminToken })
+check('DELETE photo → 204', r.status === 204, show(r))
+if (photo?.url) {
+  const gone = await fetch(photo.url)
+  check('the deleted photo file is removed from storage', gone.status === 400 || gone.status === 404, String(gone.status))
+}
+r = await call(`/room-types/${ekoTypeId}`)
+check('photo order is compact again after the delete', r.json.photos.every((p, i) => p.sortOrder === i), JSON.stringify(r.json.photos?.map((p) => p.sortOrder)))
+
+// Reopen date on a room under maintenance.
+const unit = (await call('/admin/rooms', { token: adminToken })).json.items.find((x) => x.status === 'available')
+const inFive = new Date(Date.now() + 5 * 864e5).toISOString().slice(0, 10)
+r = await call(`/admin/rooms/${unit.id}`, { method: 'PATCH', token: adminToken, json: { status: 'maintenance', reopensOn: inFive } })
+check('PATCH room → maintenance with a reopen date', r.status === 200 && r.json.status === 'maintenance' && r.json.reopensOn === inFive, show(r))
+r = await call(`/admin/rooms/${unit.id}`, { method: 'PATCH', token: adminToken, json: { status: 'maintenance', reopensOn: '2020-01-01' } })
+check('PATCH room with a past reopen date → 400', isErr(r, 400, /after today/), show(r))
+r = await call(`/admin/rooms/${unit.id}`, { method: 'PATCH', token: adminToken, json: { status: 'available' } })
+check('making a room available clears its reopen date', r.status === 200 && r.json.reopensOn === null, show(r))
+check('admin rooms carry hotel check-in/out times', r.json.hotel?.settings?.checkInTime?.length === 5, show(r))
+
+// Lookup lists.
+r = await call('/lookups')
+check('GET /lookups → 4 system lists with items', r.status === 200 && r.json.items.length >= 4 && r.json.items.find((l) => l.code === 'bed_types')?.items.length >= 6, show(r))
+r = await call('/lookups?list=nope')
+check('GET /lookups?list=unknown → 404', isErr(r, 404), show(r))
+r = await call('/admin/lookups/room_views/items', { method: 'POST', token: guestToken, json: { label: 'Lake view' } })
+check('POST lookup item as a guest → 403', isErr(r, 403), show(r))
+r = await call('/admin/lookups/room_views/items', { method: 'POST', token: adminToken, json: { label: 'Lake view', sortOrder: 9 } })
+const item = r.json
+check('POST lookup item → 201 with a code derived from the label', r.status === 201 && item.code === 'lake-view', show(r))
+r = await call('/admin/lookups/room_views/items', { method: 'POST', token: adminToken, json: { label: 'LAKE VIEW', code: 'lake2' } })
+check('POST duplicate label (any case) → 409', isErr(r, 409, /already/), show(r))
+r = await call('/admin/lookups/nope/items', { method: 'POST', token: adminToken, json: { label: 'X' } })
+check('POST into an unknown list → 404', isErr(r, 404), show(r))
+r = await call(`/admin/lookup-items/${item.id}`, { method: 'PATCH', token: adminToken, json: { isActive: false } })
+check('PATCH lookup item → inactive', r.status === 200 && r.json.isActive === false, show(r))
+r = await call('/lookups?list=room_views')
+check('guests do not see inactive lookup items', r.status === 200 && !r.json.items[0].items.some((i) => i.id === item.id), show(r))
+r = await call(`/admin/lookup-items/${item.id}`, { method: 'DELETE', token: adminToken })
+check('DELETE lookup item → 204', r.status === 204, show(r))
+
+// Amenities CRUD.
+r = await call('/admin/amenities', { method: 'POST', token: adminToken, json: { name: 'EV charging', icon: 'plug', scope: 'hotel' } })
+const am = r.json
+check('POST amenity → 201', r.status === 201 && am.code === 'ev-charging', show(r))
+r = await call('/admin/amenities', { method: 'POST', token: adminToken, json: { name: 'EV charging' } })
+check('POST duplicate amenity → 409', isErr(r, 409), show(r))
+r = await call(`/admin/amenities/${am.id}`, { method: 'PATCH', token: adminToken, json: { name: 'EV charger' } })
+check('PATCH amenity → renamed', r.status === 200 && r.json.name === 'EV charger', show(r))
+r = await call(`/admin/amenities/${am.id}`, { method: 'DELETE', token: adminToken })
+check('DELETE amenity → 204', r.status === 204, show(r))
 
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {

@@ -16,6 +16,8 @@ export interface Room {
   description: string
   facilities: string[]
   status: RoomStatus
+  /** Under maintenance until this date (YYYY-MM-DD); null = no date set. */
+  reopensOn?: string | null
   /** Supabase mode: the hotel and door number this physical room belongs to. */
   hotelName?: string
   roomNumber?: string
@@ -153,9 +155,13 @@ export interface AdminRoom {
   roomNumber: string
   floor: number | null
   status: RoomStatus
+  reopensOn: string | null
   isActive: boolean
   createdAt: string
-  hotel: { id: string; slug: string; name: string; city: string; country: string; coverImage: string | null; starRating: number | null; rating: number | null }
+  hotel: {
+    id: string; slug: string; name: string; city: string; country: string; coverImage: string | null; starRating: number | null
+    rating: number | null; isActive: boolean; settings: { checkInTime: string; checkOutTime: string } | null
+  }
   roomType: {
     id: string; name: string; description: string; basePrice: number; maxAdults: number; maxChildren: number
     beds: string | null; sizeSqm: number | null; images: string[]; amenities: string[]
@@ -185,4 +191,117 @@ export interface AdminBooking {
   checkedOutAt: string | null
   room: AdminRoom
   guest: AdminGuest
+}
+
+/* ------------------------------------------------------------ hotel content (Stage 5) */
+
+export type ServicePricing = 'per_booking' | 'per_night' | 'per_guest' | 'per_guest_night'
+export const SERVICE_PRICING_LABEL: Record<ServicePricing, string> = {
+  per_booking: 'per stay', per_night: 'per night', per_guest: 'per guest', per_guest_night: 'per guest per night',
+}
+
+/** Per-hotel config: arrival/departure times, child age rules and policies. */
+export interface HotelSettings {
+  checkInTime: string // "HH:MM"
+  checkOutTime: string
+  infantMaxAge: number
+  childMaxAge: number
+  minCheckInAge: number
+  cancellationPolicy: string
+  houseRules: string
+  petsAllowed: boolean
+  smokingAllowed: boolean
+  extra: Record<string, unknown>
+  updatedAt?: string
+}
+export type HotelSettingsPatch = Partial<Omit<HotelSettings, 'updatedAt'>>
+
+export interface ContentHotel {
+  id: string
+  slug: string
+  name: string
+  description: string
+  address: string
+  city: string
+  country: string
+  starRating: number | null
+  coverImage: string | null
+  isActive: boolean
+  isFeatured: boolean
+  latitude: number | null
+  longitude: number | null
+  placeId: string | null
+  formattedAddress: string | null
+  minPrice?: number | null
+  rating?: number | null
+  reviewCount?: number
+  settings: HotelSettings | null
+  unitCount: number
+}
+export type HotelPatch = Partial<Pick<ContentHotel,
+  'name' | 'description' | 'address' | 'city' | 'country' | 'starRating' | 'coverImage' |
+  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured'>>
+
+export interface RoomPhoto {
+  id: string
+  url: string
+  alt: string
+  sortOrder: number
+  /** true = uploaded to the room-images bucket; false = an external URL. */
+  stored: boolean
+}
+
+export interface ContentRoomType {
+  id: string
+  name: string
+  basePrice: number
+  roomCount: number
+  images: string[]
+  photos: RoomPhoto[]
+}
+
+export interface HotelService {
+  id: string
+  hotelId: string
+  name: string
+  description: string
+  price: number
+  pricing: ServicePricing
+  isActive: boolean
+}
+export type ServiceInput = Pick<HotelService, 'name' | 'description' | 'price' | 'pricing' | 'isActive'>
+
+export interface Amenity {
+  id: string
+  code: string
+  name: string
+  icon: string
+  scope: 'hotel' | 'room' | 'both'
+  sortOrder: number
+}
+export type AmenityInput = Partial<Omit<Amenity, 'id'>> & { name: string }
+
+export interface ContentHotelDetail extends Omit<ContentHotel, 'unitCount'> {
+  roomTypes: ContentRoomType[]
+  services: HotelService[]
+  amenities: Amenity[]
+}
+
+export interface LookupItem {
+  id: string
+  listCode: string
+  code: string
+  label: string
+  sortOrder: number
+  isActive: boolean
+  meta: Record<string, unknown>
+}
+export type LookupItemInput = Partial<Pick<LookupItem, 'code' | 'label' | 'sortOrder' | 'isActive'>>
+
+export interface LookupList {
+  code: string
+  name: string
+  description: string | null
+  isSystem: boolean
+  items: LookupItem[]
 }

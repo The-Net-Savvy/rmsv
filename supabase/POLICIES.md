@@ -59,6 +59,15 @@ Grants: **authenticated**: INSERT, SELECT, UPDATE
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 
+## hotel_settings
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| settings follow hotel visibility | SELECT | anon, authenticated |
+| staff update their hotels' settings | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: SELECT, UPDATE
+
 ## hotels
 
 | Policy | Command | Roles |
@@ -67,6 +76,24 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 | main admin creates hotels | INSERT | authenticated |
 | active hotels are public; staff see theirs | SELECT | anon, authenticated |
 | staff update their hotels | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## lookup_items
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| main admin manages lookup items | ALL | authenticated |
+| active lookup items are public; staff see all | SELECT | anon, authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## lookup_lists
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| main admin manages lookup lists | ALL | authenticated |
+| lookup lists are public | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
@@ -105,6 +132,15 @@ Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | room type amenities follow room type visibility | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
+
+## room_type_images
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff manage their hotels' images | ALL | authenticated |
+| images follow room type visibility | SELECT | anon, authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 ## room_types
 

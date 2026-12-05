@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import {
@@ -7,10 +7,10 @@ import {
 import { Calendar } from '../../components/Calendar'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
 import { CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT } from '../../lib/types'
-import { Avatar, Button, Card, ErrorNote, FacilityIcon, Img, Select, StatusBadge, TierBadge } from '../../components/ui'
+import { Avatar, Button, Card, ErrorNote, FacilityIcon, Field, Img, Input, Modal, Select, StatusBadge, TierBadge } from '../../components/ui'
 import { api } from '../../lib/api'
 import { bookingsQuery, guestsQuery, roomQuery, useCreateBooking, useUpdateRoom } from '../../lib/queries'
-import { cn, fmtRange, fmtTime, money, nightsBetween, parseISO, toISO, todayISO, addDays } from '../../lib/utils'
+import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween, parseISO, toISO, todayISO, addDays } from '../../lib/utils'
 import { AddGuestModal } from './guests'
 import { RoomFormModal } from './rooms'
 import { toast } from '../../lib/toast'
@@ -42,6 +42,7 @@ export function RoomDetailPage() {
   const [guestId, setGuestId] = useState(() => guests.find((g) => g.tier === 'superstar')?.id ?? guests[0]?.id ?? '')
   const [addingGuest, setAddingGuest] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [pausing, setPausing] = useState(false)
   const [success, setSuccess] = useState<string | null>(null)
 
   const roomBookings = bookings.filter((b) => b.roomId === room.id)
@@ -95,7 +96,7 @@ export function RoomDetailPage() {
     <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Rooms', to: '/dashboard/rooms' }, { label: room.name }]} className="-mt-1 px-1" />
     <PageBanner
       image={gallery[active] ?? room.image}
-      chip={maintenance ? 'Under maintenance · bookings paused' : `${upcoming.length} upcoming stays · ${CATEGORY_LABEL[room.category]}`}
+      chip={maintenance ? `Under maintenance · ${room.reopensOn ? `reopens ${fmtDate(room.reopensOn)}` : 'bookings paused'}` : `${upcoming.length} upcoming stays · ${CATEGORY_LABEL[room.category]}`}
       eyebrow={room.location}
       title={room.name}
       accent={`${money(room.price)} / night`}
@@ -114,12 +115,12 @@ export function RoomDetailPage() {
           )}
           <BannerButton
             disabled={updateRoom.isPending}
-            onClick={() => updateRoom.mutate({ id: room.id, patch: { status: maintenance ? 'available' : 'maintenance' } }, {
-              onSuccess: () => maintenance
-                ? toast.success(`${room.name} is open for booking again`)
-                : toast.warning(`${room.name} is under maintenance`, { description: 'New bookings are paused for this room.' }),
-              onError: (err) => toast.fromError(err, 'Could not change the room status'),
-            })}
+            onClick={() => maintenance
+              ? updateRoom.mutate({ id: room.id, patch: { status: 'available' } }, {
+                onSuccess: () => toast.success(`${room.name} is open for booking again`),
+                onError: (err) => toast.fromError(err, 'Could not change the room status'),
+              })
+              : setPausing(true)}
           >
             <Wrench className="size-4" />
             <span className="hidden sm:inline">{maintenance ? 'Mark available' : 'Maintenance'}</span>
@@ -153,7 +154,8 @@ export function RoomDetailPage() {
         <Card className="p-6">
           {maintenance && (
             <p className="mb-4 flex items-center gap-2 rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">
-              <Wrench className="size-4" /> This room is under maintenance and hidden from occupancy.
+              <Wrench className="size-4" /> This room is under maintenance and hidden from occupancy
+              {room.reopensOn ? ` until ${fmtDate(room.reopensOn, { weekday: 'short', month: 'short', day: 'numeric' })}.` : '.'}
             </p>
           )}
           <div className="flex items-center justify-between">
@@ -308,8 +310,47 @@ export function RoomDetailPage() {
       </div>
 
       <RoomFormModal open={editing} onClose={() => setEditing(false)} room={room} />
+      <MaintenanceModal open={pausing} onClose={() => setPausing(false)} roomId={room.id} roomName={room.name} />
       <AddGuestModal open={addingGuest} onClose={() => setAddingGuest(false)} onCreated={(g) => setGuestId(g.id)} />
     </div>
     </div>
+  )
+}
+
+/** Put a room under maintenance, optionally with the date it reopens. */
+function MaintenanceModal({ open, onClose, roomId, roomName }: { open: boolean; onClose: () => void; roomId: string; roomName: string }) {
+  const updateRoom = useUpdateRoom()
+  const [reopensOn, setReopensOn] = useState('')
+  const tomorrow = toISO(addDays(new Date(), 1))
+
+  function save(e: FormEvent) {
+    e.preventDefault()
+    updateRoom.mutate({ id: roomId, patch: { status: 'maintenance', reopensOn: reopensOn || null } }, {
+      onSuccess: () => {
+        toast.warning(`${roomName} is under maintenance`, {
+          description: reopensOn ? `New bookings are paused until ${fmtDate(reopensOn)}.` : 'New bookings are paused for this room.',
+        })
+        setReopensOn('')
+        onClose()
+      },
+    })
+  }
+
+  return (
+    <Modal open={open} onClose={() => { updateRoom.reset(); onClose() }} title="Pause for maintenance">
+      <form onSubmit={save} className="space-y-4">
+        <p className="text-sm leading-relaxed text-muted">
+          {roomName} stops taking new bookings. Stays already booked are not changed.
+        </p>
+        <Field label="Reopens on (optional)" hint="Leave empty if you don't know yet. Marking the room available clears it.">
+          <Input type="date" min={tomorrow} value={reopensOn} onChange={(e) => setReopensOn(e.target.value)} />
+        </Field>
+        {updateRoom.error && <ErrorNote>{updateRoom.error.message}</ErrorNote>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={updateRoom.isPending}><Wrench className="size-4" /> Pause room</Button>
+        </div>
+      </form>
+    </Modal>
   )
 }

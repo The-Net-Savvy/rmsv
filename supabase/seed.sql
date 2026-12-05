@@ -58,11 +58,45 @@ begin
      'Closed for renovation until spring. A twelve-room riad around a tiled courtyard and orange trees.',
      'Derb Sidi Bouloukat', 'Marrakech', 'Morocco', 4, format(img, 'photo-1544124499-58912cbddaad'), false);
 
-  -- Room types --------------------------------------------------------------
-  insert into public.room_types (hotel_id, name, description, base_price, max_adults, max_children, beds, size_sqm, images)
-  select h.id, rt.name, rt.description, rt.price, rt.adults, rt.children, rt.beds, rt.size,
-         array[format(img, rt.img1), format(img, rt.img2)]
+  -- Featured hotels, map coordinates and formatted addresses (as Google Places would return them).
+  update public.hotels h set is_featured = x.featured, latitude = x.lat, longitude = x.lng,
+         formatted_address = h.address || ', ' || h.city || ', ' || h.country
   from (values
+    ('harbour-house-valletta', true,  35.898900,  14.514600),
+    ('caldera-cliffs-oia',     true,  36.461800,  25.375300),
+    ('lagoon-atoll-resort',    true,   4.175500,  73.509300),
+    ('eko-bay-suites',         true,   6.428100,   3.421900),
+    ('osu-garden-hotel',       false,  5.556000,  -0.182300),
+    ('table-mountain-lodge',   false, -33.940600, 18.403900),
+    ('karura-forest-retreat',  false, -1.238600,  36.831200),
+    ('stone-town-spice-inn',   false, -6.162200,  39.188200),
+    ('medina-riad-marrakech',  false, 31.629500,  -7.989300)
+  ) as x(slug, featured, lat, lng)
+  where h.slug = x.slug;
+
+  -- Hotel config (the hotel trigger already created a settings row for each hotel).
+  update public.hotel_settings s set
+    check_in_time = x.check_in, check_out_time = x.check_out, child_max_age = x.child_age,
+    pets_allowed = x.pets, cancellation_policy = x.policy,
+    house_rules = 'Quiet hours 22:00–07:00. No parties or events.'
+  from (values
+    ('harbour-house-valletta', '15:00'::time, '11:00'::time, 12, false, 'Free cancellation up to 7 days before arrival.'),
+    ('caldera-cliffs-oia',     '14:00', '11:00', 12, false, 'Non-refundable within 14 days of arrival.'),
+    ('lagoon-atoll-resort',    '14:00', '12:00', 11, false, 'Free cancellation up to 30 days before arrival.'),
+    ('eko-bay-suites',         '14:00', '12:00', 12, false, 'Free cancellation up to 24 hours before arrival.'),
+    ('osu-garden-hotel',       '14:00', '11:00', 12, true,  'Free cancellation up to 48 hours before arrival.'),
+    ('table-mountain-lodge',   '15:00', '10:00', 12, true,  'Free cancellation up to 7 days before arrival.'),
+    ('karura-forest-retreat',  '13:00', '11:00', 15, true,  'Free cancellation up to 72 hours before arrival.'),
+    ('stone-town-spice-inn',   '13:00', '10:00', 12, false, 'Free cancellation up to 48 hours before arrival.'),
+    ('medina-riad-marrakech',  '15:00', '11:00', 12, false, 'Free cancellation up to 7 days before arrival.')
+  ) as x(slug, check_in, check_out, child_age, pets, policy)
+  join public.hotels h on h.slug = x.slug
+  where s.hotel_id = h.id;
+
+  -- Room types --------------------------------------------------------------
+  -- Room types and their photos (room_type_images, in order) from one list.
+  with src as (
+    select * from (values
     ('harbour-house-valletta', 'Harbour Suite',   'Private terrace and plunge pool over the harbour.',          1421, 2, 0, '1 king bed',        48, 'photo-1582719478250-c89cae4dc85b', 'photo-1533105079780-92b9be482077'),
     ('harbour-house-valletta', 'Classic Double',  'Quiet courtyard-facing double with original stone walls.',     380, 2, 1, '1 queen bed',       24, 'photo-1590490360182-c33d57733427', 'photo-1611892440504-42a792e24d32'),
     ('harbour-house-valletta', 'Family Loft',     'Split-level loft with a sofa bed for the kids.',                640, 2, 2, '1 king + 1 sofa bed', 40, 'photo-1631049307264-da0ec9d70304', 'photo-1618773928121-c32242e63f39'),
@@ -81,8 +115,19 @@ begin
     ('stone-town-spice-inn',   'Sultan Room',     'Four-poster bed under carved ceilings.',                        190, 2, 1, '1 king bed',        30, 'photo-1566073771259-6a8506099945', 'photo-1590490360182-c33d57733427'),
     ('stone-town-spice-inn',   'Rooftop Double',  'Top floor, opening onto the breakfast terrace.',                150, 2, 0, '1 queen bed',       22, 'photo-1611892440504-42a792e24d32', 'photo-1582719478250-c89cae4dc85b'),
     ('medina-riad-marrakech',  'Courtyard Room',  'Overlooks the tiled courtyard and orange trees.',                220, 2, 1, '1 queen bed',       27, 'photo-1544124499-58912cbddaad', 'photo-1590490360182-c33d57733427')
-  ) as rt(slug, name, description, price, adults, children, beds, size, img1, img2)
-  join public.hotels h on h.slug = rt.slug;
+    ) as v(slug, name, description, price, adults, children, beds, size, img1, img2)
+  ), ins as (
+    insert into public.room_types (hotel_id, name, description, base_price, max_adults, max_children, beds, size_sqm)
+    select h.id, src.name, src.description, src.price, src.adults, src.children, src.beds, src.size
+    from src join public.hotels h on h.slug = src.slug
+    returning id, hotel_id, name
+  )
+  insert into public.room_type_images (room_type_id, hotel_id, url, alt, sort_order)
+  select ins.id, ins.hotel_id, format(img, photo.id), ins.name, photo.n
+  from ins
+  join public.hotels h on h.id = ins.hotel_id
+  join src on src.slug = h.slug and src.name = ins.name
+  cross join lateral (values (0, src.img1), (1, src.img2)) as photo(n, id);
 
   -- Rooms: 2–4 units per room type, numbered per hotel (101, 102, … per floor).
   insert into public.rooms (hotel_id, room_type_id, room_number, floor)
@@ -96,8 +141,8 @@ begin
   join public.room_types rt on rt.id = t.id
   cross join lateral generate_series(1, case when rt.base_price > 1500 then 2 when rt.base_price > 500 then 3 else 4 end) as u(n);
 
-  -- One room under maintenance, to show the status.
-  update public.rooms set status = 'maintenance'
+  -- One room under maintenance until a reopen date, to show the status.
+  update public.rooms set status = 'maintenance', reopens_on = current_date + 5
   where room_number = '104'
     and hotel_id = (select id from public.hotels where slug = 'eko-bay-suites');
 
@@ -126,6 +171,24 @@ begin
      or (a.code = 'sea-view' and rt.name ~* '(harbour|caldera|overwater|beach|cave)')
      or (a.code = 'balcony' and rt.name ~* '(suite|treetop|mountain|rooftop)')
      or (a.code = 'kitchenette' and rt.name ~* '(cottage|loft|villa)');
+
+  -- Lookup items (the lists themselves ship with the migration) -------------
+  insert into public.lookup_items (list_code, code, label, sort_order)
+  select x.list_code, x.code, x.label, x.n
+  from (values
+    ('bed_types', 'king', '1 king bed', 1), ('bed_types', 'queen', '1 queen bed', 2),
+    ('bed_types', 'twin', '2 single beds', 3), ('bed_types', 'king-single', '1 king + 1 single', 4),
+    ('bed_types', 'two-king', '2 king beds', 5), ('bed_types', 'sofa-bed', 'Sofa bed', 6),
+    ('room_views', 'sea', 'Sea view', 1), ('room_views', 'city', 'City view', 2),
+    ('room_views', 'garden', 'Garden view', 3), ('room_views', 'mountain', 'Mountain view', 4),
+    ('room_views', 'courtyard', 'Courtyard', 5),
+    ('cancellation_policies', 'flexible', 'Free cancellation up to 24 hours before arrival', 1),
+    ('cancellation_policies', 'moderate', 'Free cancellation up to 7 days before arrival', 2),
+    ('cancellation_policies', 'strict', 'Non-refundable within 14 days of arrival', 3),
+    ('service_categories', 'food', 'Food and drink', 1), ('service_categories', 'transport', 'Transport', 2),
+    ('service_categories', 'wellness', 'Wellness', 3), ('service_categories', 'stay', 'Stay extras', 4)
+  ) as x(list_code, code, label, n)
+  on conflict do nothing;
 
   -- Services ----------------------------------------------------------------
   insert into public.services (hotel_id, name, description, price, pricing)
@@ -178,8 +241,9 @@ begin
   from public.rooms r join public.hotels h on h.id = r.hotel_id
   where h.slug = 'harbour-house-valletta' and r.room_number = '303';
 
-  raise notice 'seed.sql: inserted % hotels, % room types, % rooms, % bookings',
+  raise notice 'seed.sql: inserted % hotels, % room types, % rooms, % photos, % bookings',
     (select count(*) from public.hotels), (select count(*) from public.room_types),
-    (select count(*) from public.rooms), (select count(*) from public.bookings);
+    (select count(*) from public.rooms), (select count(*) from public.room_type_images),
+    (select count(*) from public.bookings);
 end
 $seed$;
