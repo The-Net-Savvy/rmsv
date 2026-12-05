@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.8.0'
+export const VERSION = '0.9.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -95,7 +95,9 @@ function fromDb(err: PgError, what = 'record'): ApiError {
       // Our own triggers raise 42501 with a message that names the rule; RLS denials don't.
       if (err.message && !/row-level security|permission denied/i.test(err.message)) return new ApiError(403, err.message)
       return new ApiError(403, `You don't have permission to change this ${what}`)
-    case 'RVH01': return new ApiError(409, 'This hotel is not taking bookings right now (it is inactive)')
+    // Checkout names the hotel; the insert trigger only knows its id.
+    case 'RVH01': return new ApiError(409, err.message && !/^Hotel [0-9a-f-]{36} /.test(err.message)
+      ? `${err.message} (it is inactive)` : 'This hotel is not taking bookings right now (it is inactive)')
     // Holds (Stage 8): not enough rooms left (the message says how many), or the hold is over.
     case 'RVH02': return new ApiError(409, err.message ?? 'Not enough rooms are left for those dates')
     case 'RVH03':
@@ -718,6 +720,66 @@ app.delete('/holds/:group', async (c) => {
   return c.json(keysToCamel(must(res, 'hold') as Row))
 })
 
+// --- checkout (Stage 9) ------------------------------------------------------------------------
+
+const MAX_TEXT = (v: unknown, field: string, max: number): string | null => {
+  if (v === undefined || v === null) return null
+  if (typeof v !== 'string') throw new ApiError(400, `"${field}" must be text`)
+  if (v.length > max) throw new ApiError(400, `"${field}" can be at most ${max} characters`)
+  return v
+}
+
+/**
+ * Confirm a live hold: POST { clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }],
+ * specialRequests }. Signed-in guests may leave guest fields out (their profile fills them; no address
+ * needed). Pay at the hotel until online payment (Stage 10). 201 with the confirmation; a repeated
+ * submit gets 200 and the same booking with alreadyConfirmed: true.
+ */
+app.post('/holds/:group/checkout', async (c) => {
+  const group = c.req.param('group')
+  if (!UUID.test(group)) throw new ApiError(400, 'Hold id must be a UUID')
+  const body = await jsonBody(c)
+  onlyFields(body, ['clientId', 'guest', 'services', 'specialRequests'])
+  const auth = await verifyUserToken(c)
+  const clientId = clientIdFrom(body.clientId, !auth)
+  const guest = body.guest ?? {}
+  if (typeof guest !== 'object' || Array.isArray(guest)) throw new ApiError(400, '"guest" must be an object with fullName, email and phone')
+  onlyFields(guest as Record<string, unknown>, ['fullName', 'email', 'phone'])
+  const g = guest as Record<string, unknown>
+  const services = body.services ?? []
+  if (!Array.isArray(services) || services.length > 20) throw new ApiError(400, '"services" must be a list of at most 20 extras')
+  const lines = services.map((x, i) => {
+    const line = x as Record<string, unknown>
+    if (!line || typeof line !== 'object' || typeof line.serviceId !== 'string' || !UUID.test(line.serviceId)) {
+      throw new ApiError(400, `services[${i}].serviceId must be a UUID`)
+    }
+    if (typeof line.quantity !== 'number' || !Number.isInteger(line.quantity) || line.quantity < 1 || line.quantity > 20) {
+      throw new ApiError(400, `services[${i}].quantity must be a whole number from 1 to 20`)
+    }
+    return { service_id: line.serviceId, quantity: line.quantity }
+  })
+  const res = await clientFor(auth?.token).rpc('complete_checkout', {
+    p_group: group, p_client_id: clientId,
+    p_guest_name: MAX_TEXT(g.fullName, 'guest.fullName', 120), p_guest_email: MAX_TEXT(g.email, 'guest.email', 254),
+    p_guest_phone: MAX_TEXT(g.phone, 'guest.phone', 40),
+    p_services: lines, p_special_requests: MAX_TEXT(body.specialRequests, 'specialRequests', 1000),
+  })
+  const booking = must(res, 'hold') as Row
+  return c.json(keysToCamel(booking), booking.already_confirmed ? 200 : 201)
+})
+
+/** Reopen a confirmation: ?reference=RV-…&email=… (email optional for the signed-in guest who booked). */
+app.get('/bookings/lookup', async (c) => {
+  const reference = c.req.query('reference')?.trim()
+  const email = c.req.query('email')?.trim() || null
+  if (!reference) throw new ApiError(400, '"reference" is required (it looks like RV-1A2B3C4D)')
+  if (email !== null && email.length > 254) throw new ApiError(400, '"email" is too long')
+  const auth = await verifyUserToken(c)
+  if (!email && !auth) throw new ApiError(400, 'Enter the email address the booking was made with')
+  const res = await clientFor(auth?.token).rpc('find_booking', { p_reference: reference, p_email: email })
+  return c.json(keysToCamel(must(res, 'booking') as Row))
+})
+
 // --- platform settings ------------------------------------------------------------------------
 
 /** Settings guests may see: { holdMinutes }. */
@@ -1023,6 +1085,7 @@ const DESK_MOVES: Record<DeskStatus, DeskStatus[]> = {
 
 const BOOKING_SELECT = 'id, reference, hotel_id, room_id, user_id, guest_name, guest_email, guest_phone, check_in, check_out, ' +
   'adults, children, status_id, total, currency, notes, checked_in_at, checked_out_at, created_at, hold_group, hold_expires_at, ' +
+  'payment_status, payment_method, special_requests, confirmed_at, ' +
   `user:users(id, full_name, email, phone, tier, created_at), room:rooms(${ADMIN_ROOM_SELECT})`
 
 interface RawBooking extends Row {
@@ -1059,9 +1122,10 @@ app.get('/admin/bookings', async (c) => {
   const { db } = await requireStaff(c)
   // Failed and expired checkouts never held a room; they appear in the admin panel's payment views (Stage 14).
   const [rows, ratings] = await Promise.all([
-    // Released holds (cancelled) never were stays, so the desk doesn't list them; live holds it does.
+    // Released holds (cancelled, never confirmed) never were stays, so the desk doesn't list them;
+    // live holds and every booking confirmed online it does.
     db.from('bookings').select(BOOKING_SELECT).in('status_id', [1, 2, 3, 4])
-      .or('hold_group.is.null,status_id.eq.1').order('check_in', { ascending: false }),
+      .or('hold_group.is.null,status_id.eq.1,confirmed_at.not.is.null').order('check_in', { ascending: false }),
     hotelRatings(db),
   ])
   const now = Date.now()

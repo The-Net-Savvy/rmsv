@@ -573,6 +573,61 @@ await call('/admin/config', { method: 'PATCH', token: adminToken, json: { holdMi
 
 // Leave no test holds behind.
 if (SERVICE_KEY) await rest('bookings?client_id=like.apitest-*', { method: 'DELETE' })
+// --- Stage 9: checkout and confirmation --------------------------------------------------------
+const CK = 'apitest-checkout-1'
+const services9 = (await call(`/room-types/${classic.id}`)).json.services ?? []
+const perStay = services9.find((x) => x.pricing === 'per_booking')
+r = await call('/holds', { method: 'POST', json: holdBody(260, 262, 2, CK, { adults: 2, childAges: [7] }) })
+const ck = r.json
+const guestBody = { fullName: 'Api Tester', email: 'API.Tester@Example.com', phone: '+356 2100 0000' }
+r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: 'apitest-someone-else', guest: guestBody } })
+check('another browser cannot check out the hold → 404', isErr(r, 404, /Hold not found/), show(r))
+r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: CK, guest: { ...guestBody, phone: '123' } } })
+check('a short phone number → 400 naming the phone', isErr(r, 400, /phone/), show(r))
+const extras9 = perStay ? [{ serviceId: perStay.id, quantity: 1 }] : []
+r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: CK, guest: guestBody, services: extras9, specialRequests: 'Quiet room please' } })
+const conf9 = r.json
+check('POST /holds/:group/checkout → 201 confirmed, pay at the hotel', r.status === 201 && conf9.status === 'confirmed' && conf9.rooms === 2
+  && conf9.paymentMethod === 'pay_at_hotel' && conf9.paymentStatus === 'unpaid' && conf9.alreadyConfirmed === false
+  && conf9.guest.email === 'api.tester@example.com' && conf9.specialRequests === 'Quiet room please', show(r))
+const q9 = await call(`/quote?roomTypeId=${classic.id}&checkIn=${day(260)}&checkOut=${day(262)}&rooms=2&adults=2&children=1&ages=7${perStay ? `&services=${perStay.id}:1` : ''}`)
+check('the booked total matches the quote', Math.abs(Number(conf9.total) - Number(q9.json.total)) <= 0.02 && Number(conf9.servicesTotal) === Number(q9.json.servicesTotal),
+  `booking ${conf9.total}, quote ${q9.json.total}`)
+r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: CK, guest: guestBody, services: extras9 } })
+check('a repeated submit → 200 with the same booking, flagged', r.status === 200 && r.json.alreadyConfirmed === true && r.json.reference === conf9.reference, show(r))
+r = await call(`/bookings/lookup?reference=${conf9.references[1].toLowerCase()}&email=${encodeURIComponent('API.TESTER@example.com')}`)
+check('GET /bookings/lookup reopens the confirmation by reference + email', r.status === 200 && r.json.reference === conf9.reference && r.json.hotel.name === 'Harbour House Valletta', show(r))
+r = await call(`/bookings/lookup?reference=${conf9.reference}&email=wrong@example.com`)
+check('lookup with the wrong email → 404 that says so', isErr(r, 404, /No booking matches that reference and email/), show(r))
+r = await call(`/bookings/lookup?reference=RV-12&email=a@b.co`)
+check('lookup with a malformed reference → 400', isErr(r, 400, /RV-1A2B3C4D/), show(r))
+r = await call(`/holds/${ck.holdGroup}?clientId=${CK}`)
+check('a confirmed hold is no longer a live hold → 410', r.status === 410, show(r))
+r = await call('/admin/bookings', { token: adminToken })
+const desk9 = r.json.items?.filter((b) => conf9.references.includes(b.reference)) ?? []
+check('the desk lists online bookings as confirmed with the guest', desk9.length === 2 && desk9.every((b) => b.status === 'confirmed' && b.guest.fullName === 'Api Tester'), show(r))
+
+r = await call('/holds', { method: 'POST', token: guestToken, json: holdBody(270, 271, 1, 'apitest-guest-ck') })
+const gk = r.json
+r = await call(`/holds/${gk.holdGroup}/checkout`, { method: 'POST', token: guestToken, json: { guest: { phone: '+356 7900 1234' } } })
+check('a signed-in guest checks out with profile details (no browser id or address needed)', r.status === 201 && r.json.guest.email && r.json.guest.name, show(r))
+const gref = r.json.reference
+r = await call(`/bookings/lookup?reference=${gref}`, { token: guestToken })
+check('the guest reopens their booking without the email', r.status === 200 && r.json.reference === gref, show(r))
+
+r = await call('/holds', { method: 'POST', json: holdBody(280, 281, 1, 'apitest-expire-ck') })
+const ek = r.json
+if (SERVICE_KEY) {
+  await rest(`bookings?hold_group=eq.${ek.holdGroup}`, { method: 'PATCH', body: JSON.stringify({ hold_expires_at: new Date(Date.now() - 60_000).toISOString() }) })
+  r = await call(`/holds/${ek.holdGroup}/checkout`, { method: 'POST', json: { clientId: 'apitest-expire-ck', guest: guestBody } })
+  check('checkout after expiry → 410 saying it expired', isErr(r, 410, /expired/), show(r))
+}
+
+// Leave no test bookings behind.
+if (SERVICE_KEY) {
+  await rest('bookings?client_id=like.apitest-*', { method: 'DELETE' })
+  await rest(`bookings?reference=eq.${gref}`, { method: 'DELETE' })
+}
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {
   console.log(failures.map((f) => `  ✗ ${f}`).join('\n'))

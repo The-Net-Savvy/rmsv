@@ -593,6 +593,94 @@ cfg = await attempt('anon', null, `select app.expire_holds()`)
 check('guests cannot call internal hold helpers directly', !cfg.ok && cfg.code === '42501', cfg.code)
 await db.exec('rollback to savepoint holds8')
 
+// --- Stage 9: checkout ------------------------------------------------------------------------
+await db.exec('savepoint checkout9')
+const svc9 = Object.fromEntries((await db.query(`select pricing::text p, id from services where hotel_id = $1 and is_active order by price`, [valletta.id])).rows.map((r) => [r.p, r.id]))
+const otherSvc = await one(`select id from services where hotel_id <> $1 limit 1`, [valletta.id])
+const checkout9 = (group, client, guest, services = [], requests = null, sub = '') =>
+  rpc8(`select complete_checkout($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+    [group, client, guest.name ?? null, guest.email ?? null, guest.phone ?? null, JSON.stringify(services), requests], sub)
+const guest9 = { name: 'Grace Hopper', email: 'Grace@Example.com', phone: '+356 2123 4567' }
+const extras9 = [
+  ...(svc9.per_guest_night ? [{ service_id: svc9.per_guest_night, quantity: 1 }] : []),
+  ...(svc9.per_booking ? [{ service_id: svc9.per_booking, quantity: 2 }] : []),
+]
+
+let c9 = await hold8(500, 503, 2, 2, [4, 9], 'checkout-browser-1')
+const hold9 = c9.v
+const anonCheckout = await attempt('anon', null, `select complete_checkout('${hold9.hold_group}', 'someone-else-1', 'X Y', 'x@y.zz', '1234567') as v`)
+check('anon may call complete_checkout, but only for its own hold (P0002)', !anonCheckout.ok && anonCheckout.code === 'P0002', anonCheckout.code)
+c9 = await checkout9(hold9.hold_group, 'checkout-browser-1', guest9, extras9, 'Late arrival, around 22:00')
+const conf9 = c9.v
+check('guest checkout confirms every held room, pay at the hotel, unpaid', c9.ok && conf9.status === 'confirmed' && conf9.rooms === 2
+  && conf9.references.length === 2 && conf9.payment_method === 'pay_at_hotel' && conf9.payment_status === 'unpaid' && conf9.already_confirmed === false,
+  c9.message ?? JSON.stringify(conf9).slice(0, 200))
+check('the confirmation carries the guest (email lower-cased) and the request', conf9?.guest.email === 'grace@example.com'
+  && conf9.guest.name === 'Grace Hopper' && conf9.special_requests === 'Late arrival, around 22:00')
+const q9 = (await one(`select quote_stay($1, current_date + 500, current_date + 503, 2, 2, '{4,9}', $2::jsonb) q`, [avType.id, JSON.stringify(extras9)])).q
+check('extras on the booking add up to the quote (per-stay once, per-guest on each room)',
+  Number(conf9?.services_total) === Number(q9.services_total) && Math.abs(Number(conf9.total) - Number(q9.total)) <= 0.02,
+  `booking ${conf9?.services_total}/${conf9?.total} vs quote ${q9.services_total}/${q9.total}`)
+const rows9 = (await db.query(`select status_id, hold_expires_at, confirmed_at from bookings where hold_group = $1`, [hold9.hold_group])).rows
+check('confirmed bookings never expire and keep their rooms', rows9.every((r) => r.status_id === 2 && r.hold_expires_at === null && r.confirmed_at)
+  && await freeOn(500, 503) === avType.n - 2)
+c9 = await checkout9(hold9.hold_group, 'checkout-browser-1', guest9, extras9)
+check('a repeated submit returns the same booking, flagged, with no extra lines', c9.ok && c9.v.already_confirmed === true
+  && c9.v.reference === conf9.reference && Number(c9.v.total) === Number(conf9.total), c9.message)
+
+let f9 = await attempt('anon', null, `select find_booking('${conf9.references[1].toLowerCase()}', ' GRACE@example.com ') as v`)
+check('anyone with the reference and email reopens the confirmation (any room, any case)', f9.ok && f9.rows[0].v.reference === conf9.reference && f9.rows[0].v.rooms === 2, f9.message)
+f9 = await attempt('anon', null, `select find_booking('${conf9.reference}', 'someone@else.com')`)
+check('a wrong email finds nothing (P0002)', !f9.ok && f9.code === 'P0002' && /No booking matches/.test(f9.message), f9.code)
+f9 = await attempt('anon', null, `select find_booking('nonsense', 'grace@example.com')`)
+check('a malformed reference says what references look like (22023)', !f9.ok && f9.code === '22023' && /RV-/.test(f9.message), f9.message)
+f9 = await attempt('anon', null, `select find_booking('${hold9.references[0]}', null)`)
+check('without an email or an account nothing is found', !f9.ok && f9.code === 'P0002')
+f9 = await attempt('anon', null, `select app.booking_json('${conf9.reference}')`)
+check('guests cannot call the internal confirmation builder', !f9.ok && f9.code === '42501', f9.code)
+
+c9 = await hold8(510, 511, 1, 1, [], 'alice-browser-9', U.alice)
+const alice9 = c9.v
+c9 = await checkout9(alice9.hold_group, 'alice-browser-9', { phone: '+356 7900 0001' }, [], null, U.alice)
+check('a signed-in guest checks out with profile details and no address', c9.ok && c9.v.guest.name === 'Alice Guest' && /@/.test(c9.v.guest.email), c9.message)
+f9 = await rpc8(`select find_booking($1)`, [alice9.references[0]], U.alice)
+check('a guest reopens their own booking without typing the email', f9.ok && f9.v.reference === alice9.references[0], f9.message)
+f9 = await rpc8(`select find_booking($1)`, [alice9.references[0]], U.bob)
+check('another guest cannot open it', !f9.ok && f9.code === 'P0002', f9.code)
+
+c9 = await hold8(520, 521, 1, 1, [], 'checkout-browser-2')
+let e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', { ...guest9, email: 'not-an-email' })
+check('a bad email is named (22023)', !e9.ok && e9.code === '22023' && /email/.test(e9.message), e9.message)
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', { ...guest9, phone: '12' })
+check('a short phone number is named (22023)', !e9.ok && e9.code === '22023' && /phone/.test(e9.message), e9.message)
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', { ...guest9, name: '  ' })
+check('a missing name is named (22023)', !e9.ok && e9.code === '22023' && /name/.test(e9.message), e9.message)
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', guest9, [{ service_id: otherSvc.id, quantity: 1 }])
+check('another hotel\'s extra is refused (22023)', !e9.ok && e9.code === '22023' && /offered/.test(e9.message), e9.message)
+if (extras9.length) {
+  e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', guest9, [{ ...extras9[0], quantity: 21 }])
+  check('an extra quantity over 20 is refused', !e9.ok && e9.code === '22023' && /1 to 20/.test(e9.message), e9.message)
+}
+check('failed checkouts leave the hold as it was', (await one(`select bool_and(status_id = 1 and hold_expires_at > now()) ok from bookings where hold_group = $1`, [c9.v.hold_group])).ok === true)
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-3', guest9)
+check('another browser cannot check out the hold (P0002)', !e9.ok && e9.code === 'P0002', e9.code)
+
+await db.query(`update hotels set is_active = false, is_featured = false where id = $1`, [valletta.id])
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', guest9)
+check('checkout at a hotel deactivated during the hold is refused (RVH01)', !e9.ok && e9.code === 'RVH01' && /not taking bookings/.test(e9.message), e9.message)
+await db.query(`update hotels set is_active = true where id = $1`, [valletta.id])
+
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [c9.v.hold_group])
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', guest9)
+check('checkout after the hold expired says so (RVH03)', !e9.ok && e9.code === 'RVH03' && /expired/.test(e9.message), e9.message)
+c9 = await hold8(530, 531, 1, 1, [], 'checkout-browser-2')
+await rpc8(`select release_hold($1, $2)`, [c9.v.hold_group, 'checkout-browser-2'])
+e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', guest9)
+check('checkout of a released hold says so (RVH04)', !e9.ok && e9.code === 'RVH04', e9.code)
+f9 = await attempt('anon', null, `select find_booking('${c9.v.references[0]}', null)`)
+check('released holds are never found as bookings', !f9.ok && f9.code === 'P0002')
+await db.exec('rollback to savepoint checkout9')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

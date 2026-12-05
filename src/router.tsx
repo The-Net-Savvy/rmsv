@@ -12,6 +12,7 @@ import { RoomPage } from './routes/public/room'
 import { ComparePage } from './routes/public/compare'
 import { WishlistPage } from './routes/public/wishlist'
 import { BookPage } from './routes/public/book'
+import { BookingConfirmationPage, FindBookingPage } from './routes/public/booking'
 import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
 import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
@@ -91,6 +92,19 @@ const bookRoute = createRoute({
   }),
   component: BookPage,
 })
+
+/** Find a booking (reference + email); `?reference=` prefills it. */
+const findBookingRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/booking',
+  validateSearch: (s: Record<string, unknown>): { reference?: string } => ({
+    reference: typeof s.reference === 'string' && /^RV-[0-9A-F]{8}$/i.test(s.reference) ? s.reference.toUpperCase() : undefined,
+  }),
+  component: FindBookingPage,
+})
+
+/** A booking confirmation (the email comes from this tab, the guest's account, or the lookup form). */
+const bookingRoute = createRoute({ getParentRoute: () => publicRoute, path: '/booking/$reference', component: BookingConfirmationPage })
 
 /** `?redirect=/somewhere` brings a guest back after signing in (same-site paths only). */
 const redirectSearch = (s: Record<string, unknown>): { redirect?: string } => ({ redirect: safeNext(s.redirect) })
@@ -233,7 +247,7 @@ const designRoute = createRoute({
 })
 
 const routeTree = rootRoute.addChildren([
-  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute]),
+  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute]),
   loginRoute,
   registerRoute,
   forgotPasswordRoute,

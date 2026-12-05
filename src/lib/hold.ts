@@ -4,6 +4,7 @@
  * the browser id below goes with every call, and a new hold releases this browser's old one.
  * Same pattern as api.ts: the Edge Function, or a demo backend over localStorage.
  */
+import { latency, localDb } from './api'
 import { customerAuth, staffAuth } from './auth'
 import { demoHoldIsLive, demoHoldMinutes, readDemoHolds, setDemoHoldMinutes, writeDemoHolds, type DemoHold } from './demo-holds'
 import { ApiRequestError, fetchAPI } from './http'
@@ -11,7 +12,7 @@ import { publicApi } from './public-api'
 import type { StaySearch } from './search'
 import { isSupabaseConfigured } from './supabase'
 import { toast } from './toast'
-import type { Hold, HoldRequest, ReleasedHold } from './types'
+import type { BookingConfirmation, CheckoutRequest, Guest, Hold, HoldRequest, ReleasedHold } from './types'
 import { uid } from './utils'
 
 const CLIENT_KEY = 'roomsville:client-id'
@@ -55,6 +56,13 @@ export interface HoldApi {
   get(group: string): Promise<Hold>
   /** Release a hold. Safe to repeat: an already released hold releases nothing. */
   release(group: string): Promise<ReleasedHold[]>
+  /**
+   * Confirm a live hold with the guest's details and extras (pay at the hotel until Stage 10).
+   * A repeated submit returns the same booking with alreadyConfirmed: true.
+   */
+  checkout(group: string, req: CheckoutRequest): Promise<BookingConfirmation>
+  /** Reopen a confirmation by reference + email, or (signed in) by reference alone. */
+  findBooking(reference: string, email?: string | null): Promise<BookingConfirmation>
   holdMinutes(): Promise<number>
   /** Main admin only. */
   setHoldMinutes(minutes: number): Promise<number>
@@ -105,6 +113,15 @@ function demoRelease(all: DemoHold[], group?: string): { all: DemoHold[]; releas
     return { ...h, released: true }
   })
   return { all: next, released }
+}
+
+interface DemoConfirmation { group: string; userId: string | null; data: BookingConfirmation }
+const CONFIRMATIONS_KEY = 'roomsville:demo-confirmations'
+function readDemoConfirmations(): DemoConfirmation[] {
+  try { return JSON.parse(localStorage.getItem(CONFIRMATIONS_KEY) ?? '[]') as DemoConfirmation[] } catch { return [] }
+}
+function writeDemoConfirmations(list: DemoConfirmation[]) {
+  try { localStorage.setItem(CONFIRMATIONS_KEY, JSON.stringify(list.slice(-50))) } catch { /* storage full or blocked */ }
 }
 
 const localHolds: HoldApi = {
@@ -161,6 +178,85 @@ const localHolds: HoldApi = {
     return released
   },
 
+  async checkout(group, req) {
+    const all = readDemoHolds()
+    const rows = all.filter((h) => h.group === group)
+    if (!rows.length || !rows.some(demoMine)) throw new ApiRequestError(404, 'Hold not found')
+    const done = readDemoConfirmations().find((c) => c.group === group)
+    if (done) return { ...done.data, alreadyConfirmed: true }
+    const hold = demoHoldJson(rows)
+    if (hold.status === 'expired') throw new ApiRequestError(410, 'This hold expired before checkout finished: choose your room and dates again')
+    if (hold.status !== 'held') throw new ApiRequestError(410, 'This hold was released: choose your room and dates again')
+
+    // The hotel may have been switched off while the guest was filling in the form.
+    const room = await publicApi.getRoomType(hold.roomType.id).catch((err: unknown) => {
+      if (err instanceof ApiRequestError && err.status === 404) throw new ApiRequestError(409, `${hold.hotel.name} is not taking bookings right now (it is inactive)`)
+      throw err
+    })
+
+    const user = customerAuth.user
+    const profile = user?.role === 'user' ? user.profile : null
+    const name = req.guest.fullName?.trim() || profile?.fullName?.trim() || ''
+    const email = (req.guest.email?.trim() || (profile ? user?.email : '') || '').toLowerCase()
+    const phone = req.guest.phone?.trim() || profile?.phone?.trim() || ''
+    if (!name || name.length > 120) throw new ApiRequestError(400, "Enter the guest's full name (up to 120 characters)")
+    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ApiRequestError(400, 'Enter a valid email address for the confirmation')
+    if (phone.replace(/\D/g, '').length < 7) throw new ApiRequestError(400, 'Enter a phone number with at least 7 digits so the hotel can reach you')
+    const requests = req.specialRequests?.trim() || null
+    if (requests && requests.length > 1000) throw new ApiRequestError(400, 'Special requests can be at most 1000 characters')
+
+    // Same checks and maths as the quote (extras must be this hotel's, 1–20 each, once).
+    const price = await publicApi.quote({
+      roomTypeId: hold.roomType.id, checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults,
+      childAges: hold.childAges, services: req.services,
+    })
+    const settings = room.hotel.settings
+    const data: BookingConfirmation = {
+      reference: hold.references[0]!, references: hold.references, status: 'confirmed', paymentStatus: 'unpaid', paymentMethod: 'pay_at_hotel',
+      confirmedAt: new Date().toISOString(),
+      hotel: {
+        id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, address: '', city: room.hotel.city, country: room.hotel.country,
+        coverImage: room.hotel.coverImage, checkInTime: settings?.checkInTime ?? null, checkOutTime: settings?.checkOutTime ?? null,
+        cancellationPolicy: settings?.cancellationPolicy ?? '',
+      },
+      roomType: { id: room.id, name: room.name },
+      checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults, children: hold.children, childAges: hold.childAges,
+      guest: { name, email, phone }, specialRequests: requests,
+      services: price.services.map((l) => ({ serviceId: l.id ?? '', name: l.name, pricing: l.pricing, quantity: l.quantity, unitPrice: l.price, total: l.total })),
+      roomTotal: price.roomTotal, childFees: price.childFees, servicesTotal: price.servicesTotal, taxTotal: price.taxTotal, total: price.total,
+      currency: 'USD', alreadyConfirmed: false,
+    }
+
+    // The hold becomes a desk booking: it keeps the room from now on, and the dashboard lists it.
+    const db = localDb.load()
+    let guest = db.guests.find((g) => g.email.toLowerCase() === email)
+    if (!guest) {
+      guest = { id: uid(), fullName: name, email, phone, tier: 'member', createdAt: new Date().toISOString(), registered: false } satisfies Guest
+      db.guests.push(guest)
+    }
+    for (const r of rows) {
+      db.bookings.push({
+        id: uid(), reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: 'confirmed',
+        total: price.total / rows.length, notes: ['Booked online, pay at the hotel', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
+      })
+    }
+    localDb.save(db)
+    writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
+    writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
+    return data
+  },
+
+  async findBooking(reference, email) {
+    const ref = reference.trim().toUpperCase()
+    if (!/^RV-[0-9A-F]{8}$/.test(ref)) throw new ApiRequestError(400, 'Booking references look like RV-1A2B3C4D')
+    const user = customerAuth.user
+    if (!email?.trim() && !user) throw new ApiRequestError(400, 'Enter the email address the booking was made with')
+    const found = readDemoConfirmations().find((c) => c.data.references.includes(ref)
+      && ((email && c.data.guest.email === email.trim().toLowerCase()) || (!!user && c.userId === user.id)))
+    if (!found) throw new ApiRequestError(404, 'No booking matches that reference and email')
+    return latency(found.data)
+  },
+
   async holdMinutes() { return demoHoldMinutes() },
   async setHoldMinutes(minutes) {
     if (!Number.isInteger(minutes) || minutes < 1 || minutes > 60) throw new ApiRequestError(400, '"holdMinutes" must be a whole number from 1 to 60')
@@ -181,6 +277,14 @@ function holdFromServer<T extends Hold>(h: T): T {
   }
 }
 
+function confirmationFromServer(b: BookingConfirmation): BookingConfirmation {
+  const n = (v: unknown) => Number(v)
+  return {
+    ...b, roomTotal: n(b.roomTotal), childFees: n(b.childFees), servicesTotal: n(b.servicesTotal), taxTotal: n(b.taxTotal), total: n(b.total),
+    services: b.services.map((l) => ({ ...l, unitPrice: n(l.unitPrice), total: n(l.total) })),
+  }
+}
+
 const clientQuery = () => `clientId=${encodeURIComponent(browserClientId())}`
 
 const supabaseHolds: HoldApi = {
@@ -195,6 +299,17 @@ const supabaseHolds: HoldApi = {
   },
   async release(group) {
     return (await fetchAPI<{ released: ReleasedHold[] }>(`/holds/${group}?${clientQuery()}`, { method: 'DELETE', token: await customerAuth.token() })).released
+  },
+  async checkout(group, req) {
+    // The browser id goes along even when signed in, so a hold made before signing in is found.
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/holds/${group}/checkout`, {
+      method: 'POST', body: { ...req, clientId: browserClientId() }, token: await customerAuth.token(),
+    }))
+  },
+  async findBooking(reference, email) {
+    const p = new URLSearchParams({ reference: reference.trim() })
+    if (email?.trim()) p.set('email', email.trim())
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/bookings/lookup?${p}`, { token: await customerAuth.token() }))
   },
   async holdMinutes() {
     return (await fetchAPI<{ holdMinutes: number }>('/config')).holdMinutes

@@ -73,3 +73,10 @@ export const holdMinutesQuery = () => queryOptions({
   queryFn: () => holdApi.holdMinutes(),
   staleTime: 60_000,
 })
+
+/** A confirmation by reference + email (or the signed-in guest's own). 404/400 name the problem. */
+export const bookingQuery = (reference: string, email: string | null) => queryOptions({
+  queryKey: ['booking', reference.toUpperCase(), email],
+  queryFn: () => holdApi.findBooking(reference, email),
+  retry: false,
+})

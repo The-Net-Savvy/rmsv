@@ -188,3 +188,30 @@ Deno.test('holds validate the request before any database call', async () => {
   assertEquals(res.status, 400)
   assertEquals(await res.json(), { error: '"clientId" is required (the browser id that owns the hold)' })
 })
+
+Deno.test('checkout and booking lookup validate the request before any database call', async () => {
+  const id = '00000000-0000-4000-8000-000000000000'
+  const post = (body: unknown) => req(`/holds/${id}/checkout`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const good = { clientId: 'browser-12345678', guest: { fullName: 'Ada L', email: 'ada@example.com', phone: '+356 2123 4567' } }
+  const cases: [unknown, string][] = [
+    [{ ...good, clientId: undefined }, '"clientId" is required (the browser id that owns the hold)'],
+    [{ ...good, guest: 'Ada' }, '"guest" must be an object with fullName, email and phone'],
+    [{ ...good, guest: { ...good.guest, address: 'x' } }, 'Unknown field: address (allowed: fullName, email, phone)'],
+    [{ ...good, guest: { ...good.guest, fullName: 'x'.repeat(121) } }, '"guest.fullName" can be at most 120 characters'],
+    [{ ...good, services: [{ serviceId: 'x', quantity: 1 }] }, 'services[0].serviceId must be a UUID'],
+    [{ ...good, services: [{ serviceId: id, quantity: 0 }] }, 'services[0].quantity must be a whole number from 1 to 20'],
+    [{ ...good, specialRequests: 42 }, '"specialRequests" must be text'],
+    [{ ...good, total: 1 }, 'Unknown field: total (allowed: clientId, guest, services, specialRequests)'],
+  ]
+  for (const [body, error] of cases) {
+    const res = await post(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    assertEquals(await res.json(), { error }, JSON.stringify(body))
+  }
+  let res = await req('/bookings/lookup?email=a@b.co')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"reference" is required (it looks like RV-1A2B3C4D)' })
+  res = await req('/bookings/lookup?reference=RV-1A2B3C4D')
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Enter the email address the booking was made with' })
+})
