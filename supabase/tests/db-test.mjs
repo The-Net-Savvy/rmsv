@@ -406,6 +406,91 @@ check('calendar of an inactive hotel is not found for guests (P0002)', !bad6.ok 
 bad6 = await attempt('anon', null, `select app.room_is_free('${avRooms[0].id}', current_date, current_date + 1)`)
 check('guests can call the room helper but it only answers yes/no', bad6.ok && typeof bad6.rows[0].room_is_free === 'boolean', bad6.message)
 
+// --- Stage 7: pricing (one set of rules in Postgres, mirrored by src/lib/pricing.ts) -------
+const examples = JSON.parse(readFileSync(join(root, 'tests', 'pricing-examples.json'), 'utf8'))
+const money = (v) => Number(v)
+await db.exec('savepoint pricing7')
+for (const ex of examples) {
+  const r = ex.rules
+  await db.query(`update hotel_settings set infant_max_age = $2, child_max_age = $3, infant_fee = $4, child_fee = $5,
+    teen_fee = $6, tax_rate = $7 where hotel_id = $1`, [valletta.id, r.infantMaxAge, r.childMaxAge, r.infantFee, r.childFee, r.teenFee, r.taxRate])
+  await db.query(`update room_types set base_price = $2 where id = $1`, [avType.id, ex.nightlyRate])
+  await db.query(`delete from services where hotel_id = $1 and name like 'Example %'`, [valletta.id])
+  const lines = []
+  for (const s of ex.services) {
+    const row = await one(`insert into services (hotel_id, name, price, pricing) values ($1, $2, $3, $4) returning id`,
+      [valletta.id, `Example ${s.name}`, s.price, s.pricing])
+    lines.push({ service_id: row.id, quantity: s.quantity })
+  }
+  const q = await attempt('anon', null, `select quote_stay($1, current_date + 100, current_date + 100 + $2::int, $3, $4, $5::int[], $6::jsonb) as q`,
+    [avType.id, ex.nights, ex.rooms, ex.adults, `{${ex.childAges.join(',')}}`, JSON.stringify(lines)])
+  const got = q.ok ? q.rows[0].q : null
+  const e = ex.expect
+  const same = got && money(got.room_total) === e.roomTotal && money(got.child_fees) === e.childFees
+    && money(got.services_total) === e.servicesTotal && money(got.subtotal) === e.subtotal
+    && money(got.tax_total) === e.taxTotal && money(got.total) === e.total
+  check(`pricing example ${ex.name}`, !!same, q.ok ? JSON.stringify({ room: got.room_total, child: got.child_fees, services: got.services_total, tax: got.tax_total, total: got.total }) : q.message)
+}
+await db.exec('rollback to savepoint pricing7')
+
+let bad7 = await attempt('anon', null, `select quote_stay($1, current_date + 5, current_date + 7, 1, 2, '{19}')`, [avType.id])
+check('quote: child ages must be 0–17 (22023)', !bad7.ok && bad7.code === '22023' && /0 to 17/.test(bad7.message), `${bad7.code} ${bad7.message}`)
+bad7 = await attempt('anon', null, `select quote_stay($1, current_date + 5, current_date + 7, 1, 2, '{}', $2::jsonb)`,
+  [avType.id, JSON.stringify([{ service_id: (await one(`select id from services where hotel_id <> $1 limit 1`, [valletta.id])).id }])])
+check('quote: another hotel\'s extra is refused (22023)', !bad7.ok && bad7.code === '22023' && /isn't offered/.test(bad7.message), `${bad7.code} ${bad7.message}`)
+bad7 = await attempt('anon', null, `select quote_stay((select id from room_types where hotel_id = '${marrakech.id}' limit 1), current_date + 5, current_date + 7)`)
+check('quote: inactive hotel is not found for guests (P0002)', !bad7.ok && bad7.code === 'P0002', bad7.code)
+bad7 = await attempt('anon', null, `select quote_stay($1, current_date + 5, current_date + 7, 2, 1)`, [avType.id])
+check('quote: each room needs an adult', !bad7.ok && bad7.code === '22023' && /at least one adult/.test(bad7.message), bad7.message)
+
+// Bookings are priced by the server: on insert, when lines change, and when the stay changes.
+await db.exec('savepoint booking7')
+await db.query(`update hotel_settings set infant_max_age = 2, child_max_age = 12, infant_fee = 0, child_fee = 20, teen_fee = 35, tax_rate = 10
+  where hotel_id = $1`, [valletta.id])
+await db.query(`update room_types set base_price = 100 where id = $1`, [avType.id])
+const svc = await one(`insert into services (hotel_id, name, price, pricing) values ($1, 'Example Breakfast', 10, 'per_guest_night') returning id`, [valletta.id])
+let bk = await one(`insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, adults, children, child_ages,
+  nightly_rate, total, status_id) values ($1, $2, 'Price Test', 'price@example.com', current_date + 300, current_date + 302, 2, 1, '{7}', 1, 1, 1)
+  returning id, nightly_rate, room_total, child_fees, tax_total, total`, [valletta.id, avRooms[0].id])
+check('booking insert: rate comes from the room type and a sent total is ignored',
+  money(bk.nightly_rate) === 100 && money(bk.room_total) === 200 && money(bk.child_fees) === 40 && money(bk.tax_total) === 24 && money(bk.total) === 264,
+  JSON.stringify(bk))
+await db.query(`insert into booking_services (booking_id, service_id, quantity, unit_price, total) values ($1, $2, 1, 0, 0)`, [bk.id, svc.id])
+let line = await one(`select unit_price, total from booking_services where booking_id = $1`, [bk.id])
+bk = await one(`select services_total, tax_total, total from bookings where id = $1`, [bk.id])
+check('adding an extra: price from the service, line and booking re-totalled',
+  money(line.unit_price) === 10 && money(line.total) === 60 && money(bk.services_total) === 60 && money(bk.total) === 330, JSON.stringify({ line, bk }))
+bk = await one(`update bookings set check_out = check_out + 1 where guest_email = 'price@example.com'
+  returning id, room_total, child_fees, services_total, tax_total, total`)
+line = await one(`select total from booking_services where booking_id = $1`, [bk.id])
+check('changing the stay re-prices rooms, child fees and per-night extras (no trigger loop)',
+  money(bk.room_total) === 300 && money(bk.child_fees) === 60 && money(line.total) === 90 && money(bk.services_total) === 90 && money(bk.total) === 495,
+  JSON.stringify({ bk, line }))
+await db.query(`update room_types set base_price = 999 where id = $1`, [avType.id])
+await db.query(`update services set price = 99 where id = $1`, [svc.id])
+bk = await one(`update bookings set status_id = 2, nightly_rate = 1, total = 1 where id = $1 returning nightly_rate, services_total, total`, [bk.id])
+check('other updates keep the price snapshot (later rate changes and tampering are ignored)',
+  money(bk.nightly_rate) === 100 && money(bk.services_total) === 90 && money(bk.total) === 495, JSON.stringify(bk))
+await db.query(`delete from booking_services where service_id = $1`, [svc.id])
+bk = await one(`select services_total, total from bookings where guest_email = 'price@example.com'`)
+check('removing an extra re-totals the booking', money(bk.services_total) === 0 && money(bk.total) === 396, JSON.stringify(bk))
+bad7 = await attempt('service_role', null, `insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, adults, children, child_ages)
+  values ('${valletta.id}', '${avRooms[1].id}', 'Ages', 'ages@example.com', current_date + 310, current_date + 311, 2, 2, '{4}')`)
+check('a booking needs one age per child (23514)', !bad7.ok && bad7.code === '23514', bad7.code)
+await db.exec('rollback to savepoint booking7')
+
+// These two need a database seeded with this stage's seed.sql (PGlite always is; run `supabase db reset` first with --url).
+const seededForPricing = !!(await one(`select 1 as ok from booking_services bs join bookings b on b.id = bs.booking_id where b.guest_email = 'noah.fischer@example.com'`))
+if (!seededForPricing) console.log('• skipped 2 seed pricing checks: this database was seeded before Stage 7 (run supabase db reset)')
+else {
+const noah = await one(`select room_total, child_fees, services_total, tax_rate, tax_total, total from bookings where guest_email = 'noah.fischer@example.com'`)
+check('seeded bookings are priced by the same rules (room + extras + tax)',
+  money(noah.services_total) === 60 && money(noah.total) === Math.round((money(noah.room_total) + 60) * (1 + money(noah.tax_rate) / 100) * 100) / 100,
+  JSON.stringify(noah))
+const elena = await one(`select child_ages, child_fees from bookings where guest_email = 'elena.petrova@example.com'`)
+check('seeded child ages are stored and charged', JSON.stringify(elena.child_ages) === '[9]' && money(elena.child_fees) > 0, JSON.stringify(elena))
+}
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

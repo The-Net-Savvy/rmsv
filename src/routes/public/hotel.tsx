@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { Baby, Ban, Check, Cigarette, Clock, Dog, MapPin, Search, Star } from 'lucide-react'
+import { Baby, Ban, Check, Cigarette, Clock, Dog, MapPin, Receipt, Search, Star } from 'lucide-react'
 import { Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
 import { WishlistButton } from '../../components/public/HotelCard'
@@ -101,6 +101,13 @@ export function HotelPage() {
               <ul className="space-y-3 text-sm text-text">
                 <li className="flex gap-3"><Clock className="size-4 shrink-0 text-primary" /> Check-in from {fmtTime(settings.checkInTime)}, check-out by {fmtTime(settings.checkOutTime)}</li>
                 <li className="flex gap-3"><Baby className="size-4 shrink-0 text-primary" /> Infants up to {settings.infantMaxAge}, children up to {settings.childMaxAge}. The lead guest must be {settings.minCheckInAge}+.</li>
+                <li className="flex gap-3"><Receipt className="size-4 shrink-0 text-primary" />
+                  <span>
+                    Per child per night: {[['infants', settings.infantFee], ['children', settings.childFee], ['teens', settings.teenFee]]
+                      .map(([who, fee]) => `${who} ${Number(fee) > 0 ? money(Number(fee)) : 'free'}`).join(', ')}.
+                    {Number(settings.taxRate) > 0 ? ` ${settings.taxLabel} of ${Number(settings.taxRate)}% is added to the total.` : ' No tax is added.'}
+                  </span>
+                </li>
                 <li className="flex gap-3">{settings.petsAllowed ? <Dog className="size-4 shrink-0 text-primary" /> : <Ban className="size-4 shrink-0 text-muted" />} {settings.petsAllowed ? 'Pets welcome' : 'No pets'}</li>
                 <li className="flex gap-3">{settings.smokingAllowed ? <Cigarette className="size-4 shrink-0 text-primary" /> : <Ban className="size-4 shrink-0 text-muted" />} {settings.smokingAllowed ? 'Smoking allowed in set areas' : 'Non-smoking'}</li>
                 {settings.cancellationPolicy && <li className="rounded-2xl bg-surface-2 p-3"><span className="font-semibold">Cancellation:</span> {settings.cancellationPolicy}</li>}

@@ -1,7 +1,11 @@
 export const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
+/** "$1,421", or "$780.84" when there are cents (never silently rounds a price). */
 export const money = (n: number) =>
-  '$' + n.toLocaleString('en-US', { maximumFractionDigits: 0 })
+  '$' + n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })
+/** Always to the cent, for price breakdowns: "$4,338.00". */
+export const moneyExact = (n: number) =>
+  '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const toISO = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`

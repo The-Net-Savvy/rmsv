@@ -1,6 +1,6 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
 import { publicApi } from './public-api'
-import type { HotelQuery, Stay } from './types'
+import type { HotelQuery, QuoteRequest, Stay } from './types'
 
 const stayKey = (stay: Stay | null | undefined) =>
   stay ? [stay.checkIn, stay.checkOut, stay.rooms, stay.adults, stay.children] : null
@@ -47,4 +47,13 @@ export const hotelAmenitiesQuery = () => queryOptions({
   queryKey: ['public', 'amenities', 'hotel'],
   queryFn: () => publicApi.hotelAmenities(),
   staleTime: 10 * 60_000,
+})
+
+/** Server (or demo) price for a stay. Retries are off: a 400 names what to fix, retrying won't help. */
+export const quoteQuery = (req: QuoteRequest) => queryOptions({
+  queryKey: ['public', 'quote', req],
+  queryFn: () => publicApi.quote(req),
+  placeholderData: keepPreviousData,
+  retry: false,
+  staleTime: 15_000,
 })

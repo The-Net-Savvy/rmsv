@@ -83,6 +83,17 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > (adults and children divided by rooms, rounded up) fits `max_adults` / `max_children`. Visitors keep
 > a wishlist in localStorage; signing in merges it into the account (`POST /me/wishlist/merge`).
 
+> **Pricing (since Stage 7):** one set of rules, computed in Postgres and mirrored to the cent by
+> `src/lib/pricing.ts`: nightly rate × nights × rooms, plus a fee per child per night by age band
+> (infant ≤ `infant_max_age`, child ≤ `child_max_age`, teen up to 17; set per hotel), plus extras
+> (`per_booking`, `per_night`, `per_guest`, `per_guest_night` × quantity), plus tax (`tax_rate` %, named
+> by `tax_label`) on the lot. Lines round to cents; tax rounds half up. Bookings store the guest ages
+> (`child_ages`) and the breakdown (`nightly_rate`, `room_total`, `child_fees`, `services_total`,
+> `tax_rate`, `tax_total`, `total`). Triggers price every booking on insert, re-total it when an
+> extra is added, changed or removed, and re-price it when the room, dates or party change; a total
+> sent by a client is always overwritten. The three worked examples in
+> `supabase/tests/pricing-examples.json` are checked against both Postgres and the TypeScript copy.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -119,6 +130,7 @@ RLS decides what each caller sees.
 | GET | `/hotels/:idOrSlug/room-types` | optional | Room types of a hotel |
 | GET | `/room-types/:id` | optional | One room type with its hotel and hotel settings; with a stay, `availableRooms` and `fitsParty` |
 | GET | `/room-types/:id/calendar` | optional | `from`, `to` (≤ 120 nights): free rooms per night |
+| GET | `/quote` | optional | `roomTypeId`, a stay, `ages=4,9` (one per child), `services=<id>:<qty>,…` → full price breakdown from Postgres (`quote_stay`) |
 | GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
 | GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
 | PUT / DELETE | `/me/wishlist/:hotelId` | guest | Save or remove a hotel (inactive hotels are a 404) |
@@ -137,7 +149,8 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 145 end-to-end checks against the local stack
+npm run api:test          # 156 end-to-end checks against the local stack
+npm run pricing:test      # the client's pricing rules against the worked examples (no stack needed)
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
 ```
@@ -178,7 +191,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/` | Home: search (place suggestions, dates, rooms/adults/children with ages), featured hotels, destinations |
 | `/hotels` | Search results: price, class and amenity filters, sort, pagination; with dates only hotels that have room for the party |
 | `/hotels/$slug` | Hotel: gallery, rooms with "N available for your stay", quick look, amenities, reviews, rules, extras, map |
-| `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests, price breakdown |
+| `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests with ages, extras, price breakdown (room, child fees by band, extras, tax) checked against the server |
 | `/compare` | Up to 4 room types side by side (kept in this browser) |
 | `/wishlist` | Saved hotels; visitors' list merges into the account on sign-in |
 | `/login` | Guest sign-in (email, Google, demo guest) |
@@ -215,6 +228,7 @@ src/
   lib/search.ts         URL search params ⇄ stay, shared validation messages
   lib/wishlist.ts       visitor + account wishlist with merge on sign-in
   lib/compare.ts        compare list (localStorage, max 4)
+  lib/pricing.ts        pricing rules (client copy of the Postgres functions; no imports)
   components/public/    PublicLayout, SearchBar, SearchFields, HotelCard, RoomType, MapLocation
   components/           UI kit, Calendar, room cards
   routes/               landing, public/*, auth/*, account/*, dashboard/*

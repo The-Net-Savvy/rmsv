@@ -9,9 +9,10 @@ import { ApiRequestError, fetchAPI } from './http'
 import { stayProblem } from './search'
 import { isSupabaseConfigured } from './supabase'
 import type {
-  AmenityRef, HotelPage, HotelQuery, NightAvailability, Paged, PlaceSuggestion, PublicHotel, PublicRoomType, Review, Room,
-  RoomTypePage, Stay,
+  AmenityRef, HotelPage, HotelQuery, NightAvailability, Paged, PlaceSuggestion, PublicHotel, PublicRoomType, Quote, QuoteRequest,
+  Review, Room, RoomTypePage, Stay,
 } from './types'
+import { priceStay, type ServicePricingMode } from './pricing'
 import { addDays, overlaps, parseISO, toISO } from './utils'
 
 export interface PublicApi {
@@ -21,6 +22,8 @@ export interface PublicApi {
   hotelsByIds(ids: string[]): Promise<PublicHotel[]>
   getRoomType(id: string, stay?: Stay | null): Promise<RoomTypePage>
   roomTypeCalendar(id: string, from: string, to: string): Promise<NightAvailability[]>
+  /** The price of a stay, from the same rules the server applies to bookings. */
+  quote(req: QuoteRequest): Promise<Quote>
   locations(q: string): Promise<PlaceSuggestion[]>
   /** Amenities guests can filter hotels by. */
   hotelAmenities(): Promise<AmenityRef[]>
@@ -104,6 +107,12 @@ function demoHotelAmenities(rooms: Room[], cat: ReturnType<typeof demoCatalog>):
   return cat.amenities.filter((a) => codes.has(a.code) && a.scope !== 'room').map(({ id, code, name, icon }) => ({ id, code, name, icon }))
 }
 
+function demoServices(cat: ReturnType<typeof demoCatalog>, hotelId: string) {
+  return cat.services.filter((s) => s.hotelId === hotelId && s.isActive)
+    .map(({ id, name, description, price, pricing }) => ({ id, name, description, price, pricing }))
+    .sort((a, b) => a.price - b.price)
+}
+
 function checkStay(stay: Stay | null | undefined) {
   if (!stay) return
   const problem = stayProblem(stay)
@@ -185,7 +194,33 @@ const localPublic: PublicApi = {
       ...t,
       ...(stay ? { availableRooms: demoRoomFree(room, stay.checkIn, stay.checkOut) ? 1 : 0, fitsParty: fitsShare(t, stay) } : {}),
       hotel: { id: h.id, slug: h.slug, name: h.name, city: h.city, country: h.country, starRating: h.starRating, coverImage: h.coverImage, settings: cat.settings[h.id] ?? null },
+      services: demoServices(cat, h.id),
     })
+  },
+
+  // Demo mode has no server: the same priceStay the UI uses, with the same checks /quote makes.
+  async quote(req) {
+    checkStay({ checkIn: req.checkIn, checkOut: req.checkOut, rooms: req.rooms, adults: req.adults, children: req.childAges.length, childAges: req.childAges })
+    const { cat, amenities } = demoWorld()
+    const room = localDb.load().rooms.find((r) => r.id === req.roomTypeId)
+    const h = room && cat.hotels.find((x) => x.isActive && x.locations.includes(room.location))
+    if (!room || !h) throw demoProblem('Room type not found', 404)
+    const t = demoRoomType(room, h.id, amenities)
+    const rules = cat.settings[h.id]
+    if (!rules) throw demoProblem('This hotel has not published its prices yet', 409)
+    const offered = demoServices(cat, h.id)
+    const seen = new Set<string>()
+    const services = req.services.map(({ serviceId, quantity }) => {
+      const sv = offered.find((x) => x.id === serviceId)
+      if (!sv) throw demoProblem("That extra isn't offered by this hotel")
+      if (seen.has(serviceId)) throw demoProblem('Each extra can be added once (change its quantity instead)')
+      if (!(quantity >= 1 && quantity <= 20)) throw demoProblem('Service quantity must be from 1 to 20')
+      seen.add(serviceId)
+      return { id: sv.id, name: sv.name, price: sv.price, pricing: sv.pricing, quantity }
+    })
+    const nights = Math.round((parseISO(req.checkOut).getTime() - parseISO(req.checkIn).getTime()) / 864e5)
+    const price = priceStay({ nightlyRate: t.basePrice, nights, rooms: req.rooms, adults: req.adults, childAges: req.childAges, rules, services })
+    return latency({ ...price, roomTypeId: t.id, hotelId: h.id, currency: 'USD', childAges: req.childAges, taxLabel: rules.taxLabel })
   },
 
   async roomTypeCalendar(id, from, to) {
@@ -256,6 +291,25 @@ const supabasePublic: PublicApi = {
   async roomTypeCalendar(id, from, to) {
     return (await fetchAPI<{ items: NightAvailability[] }>(`/room-types/${id}/calendar?from=${from}&to=${to}`)).items
   },
+  async quote(req) {
+    const p = new URLSearchParams({
+      roomTypeId: req.roomTypeId, checkIn: req.checkIn, checkOut: req.checkOut,
+      rooms: String(req.rooms), adults: String(req.adults), children: String(req.childAges.length),
+    })
+    if (req.childAges.length) p.set('ages', req.childAges.join(','))
+    if (req.services.length) p.set('services', req.services.map((s) => `${s.serviceId}:${s.quantity}`).join(','))
+    const q = await fetchAPI<Quote>(`/quote?${p}`)
+    // Postgres numerics may arrive as strings; the UI works in numbers.
+    const num = (v: unknown) => Number(v)
+    return {
+      ...q, nightlyRate: num(q.nightlyRate), roomTotal: num(q.roomTotal), childFees: num(q.childFees), servicesTotal: num(q.servicesTotal),
+      subtotal: num(q.subtotal), taxRate: num(q.taxRate), taxTotal: num(q.taxTotal), total: num(q.total),
+      childBands: q.childBands.map((b) => ({ ...b, feePerNight: num(b.feePerNight), total: num(b.total) })),
+      services: (q.services as unknown as ServerQuoteLine[]).map((l) => ({
+        id: l.serviceId, name: l.name, pricing: l.pricing, quantity: l.quantity, price: num(l.unitPrice), total: num(l.total),
+      })),
+    }
+  },
   async locations(q) {
     return (await fetchAPI<{ items: PlaceSuggestion[] }>(withQuery('/locations', new URLSearchParams(q.trim() ? { q: q.trim() } : {})))).items
   },
@@ -263,5 +317,7 @@ const supabasePublic: PublicApi = {
     return (await fetchAPI<{ items: AmenityRef[] }>('/amenities?scope=hotel')).items
   },
 }
+
+interface ServerQuoteLine { serviceId: string; name: string; pricing: ServicePricingMode; quantity: number; unitPrice: number | string; total: number | string }
 
 export const publicApi: PublicApi = isSupabaseConfigured ? supabasePublic : localPublic

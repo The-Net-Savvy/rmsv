@@ -448,6 +448,54 @@ check('GET /me/wishlist → saved hotels with details', r.status === 200 && r.js
 for (const id of [ekoHotel.id, vallettaHotel.id]) await call(`/me/wishlist/${id}`, { method: 'DELETE', token: guestToken })
 r = await call('/me/wishlist', { token: guestToken })
 check('DELETE /me/wishlist/:hotelId removes them', r.status === 200 && r.json.items.length === 0, show(r))
+// --- Stage 7: pricing — the server's quote and the client's priceStay must agree ---------------
+const { priceStay } = await import('../../src/lib/pricing.ts')
+const harbour = (await call('/hotels/harbour-house-valletta')).json
+const before7 = harbour.settings
+r = await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: adminToken,
+  json: { childFee: 25, teenFee: 40.5, infantFee: 0, taxRate: 18, taxLabel: 'VAT' } })
+check('PATCH settings → child fees and tax saved', r.status === 200 && r.json.childFee === 25 && r.json.teenFee === 40.5 && r.json.taxRate === 18 && r.json.taxLabel === 'VAT', show(r))
+r = await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: adminToken, json: { taxRate: 60 } })
+check('tax over 50% → 400', isErr(r, 400, /taxRate/), show(r))
+r = await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: adminToken, json: { childFee: 1.234 } })
+check('fees with more than 2 decimals → 400', isErr(r, 400, /2 decimals/), show(r))
+r = await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: guestToken, json: { taxRate: 0 } })
+check('guests can\'t change pricing rules', r.status === 403, show(r))
+
+const hp = (await call('/hotels/harbour-house-valletta')).json
+const rules = { infantMaxAge: hp.settings.infantMaxAge, childMaxAge: hp.settings.childMaxAge, infantFee: hp.settings.infantFee,
+  childFee: hp.settings.childFee, teenFee: hp.settings.teenFee, taxRate: hp.settings.taxRate }
+const breakfast = hp.services.find((s) => s.pricing === 'per_guest_night')
+const pickup = hp.services.find((s) => s.pricing === 'per_booking')
+const parties = [
+  { label: '2 adults, 2 nights', from: 120, nights: 2, rooms: 1, adults: 2, ages: [], extras: [] },
+  { label: 'family with infant, child and teen, 2 rooms, 3 nights', from: 121, nights: 3, rooms: 2, adults: 2, ages: [1, 7, 14], extras: [] },
+  { label: '1 adult + child, breakfast and 2 pickups, 5 nights', from: 122, nights: 5, rooms: 1, adults: 1, ages: [5], extras: [[breakfast, 1], [pickup, 2]] },
+]
+for (const p of parties) {
+  const type = hp.roomTypes[0]
+  const extras = p.extras.filter(([s]) => s)
+  const q = `roomTypeId=${type.id}&checkIn=${day(p.from)}&checkOut=${day(p.from + p.nights)}&rooms=${p.rooms}&adults=${p.adults}` +
+    (p.ages.length ? `&children=${p.ages.length}&ages=${p.ages.join(',')}` : '') +
+    (extras.length ? `&services=${extras.map(([s, n]) => `${s.id}:${n}`).join(',')}` : '')
+  r = await call(`/quote?${q}`)
+  const mine = priceStay({ nightlyRate: type.basePrice, nights: p.nights, rooms: p.rooms, adults: p.adults, childAges: p.ages, rules,
+    services: extras.map(([s, n]) => ({ id: s.id, name: s.name, price: s.price, pricing: s.pricing, quantity: n })) })
+  const same = r.status === 200 && ['roomTotal', 'childFees', 'servicesTotal', 'subtotal', 'taxTotal', 'total'].every((k) => Number(r.json[k]) === mine[k])
+  check(`quote = client priceStay: ${p.label}`, same, `${show(r)} vs ${JSON.stringify({ room: mine.roomTotal, child: mine.childFees, services: mine.servicesTotal, tax: mine.taxTotal, total: mine.total })}`)
+}
+r = await call(`/quote?roomTypeId=${hp.roomTypes[0].id}&checkIn=${day(120)}&checkOut=${day(122)}&children=1&ages=7`)
+check('quote shows the child band breakdown', r.status === 200 && r.json.childBands.find((b) => b.band === 'child')?.count === 1 && r.json.taxLabel === 'VAT', show(r))
+r = await call(`/quote?roomTypeId=00000000-0000-4000-8000-000000000000&checkIn=${day(120)}&checkOut=${day(122)}`)
+check('quote for an unknown room type → 404', isErr(r, 404, /Room type not found/), show(r))
+const otherService = (await call('/hotels/eko-bay-suites')).json.services[0]
+r = await call(`/quote?roomTypeId=${hp.roomTypes[0].id}&checkIn=${day(120)}&checkOut=${day(122)}&services=${otherService.id}:1`)
+check('quote with another hotel\'s extra → 400 naming it', isErr(r, 400, /isn't offered by this hotel/), show(r))
+r = await call(`/quote?roomTypeId=${hp.roomTypes[0].id}&checkIn=${day(-1)}&checkOut=${day(2)}`)
+check('quote in the past → 400', isErr(r, 400, /past/), show(r))
+// Put the hotel's rules back as they were.
+await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: adminToken, json: {
+  infantFee: before7.infantFee, childFee: before7.childFee, teenFee: before7.teenFee, taxRate: before7.taxRate, taxLabel: before7.taxLabel } })
 console.log(`\n${passed} passed, ${failures.length} failed`)
 if (failures.length) {
   console.log(failures.map((f) => `  ✗ ${f}`).join('\n'))

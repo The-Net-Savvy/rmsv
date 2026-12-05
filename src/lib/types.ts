@@ -1,3 +1,4 @@
+import type { PriceBreakdown } from './pricing'
 export type RoomCategory = 'suite' | 'deluxe' | 'standard' | 'villa'
 export type RoomStatus = 'available' | 'maintenance'
 export type BookingStatus = 'pending' | 'confirmed' | 'checked_in' | 'checked_out' | 'cancelled'
@@ -211,6 +212,13 @@ export interface HotelSettings {
   houseRules: string
   petsAllowed: boolean
   smokingAllowed: boolean
+  /** Per child per night, by age band: infant (≤ infantMaxAge), child (≤ childMaxAge), teen (older). */
+  infantFee: number
+  childFee: number
+  teenFee: number
+  /** Percent added to rooms + child fees + extras. */
+  taxRate: number
+  taxLabel: string
   extra: Record<string, unknown>
   updatedAt?: string
 }
@@ -376,6 +384,26 @@ export interface HotelPage extends PublicHotel {
 
 export interface RoomTypePage extends PublicRoomType {
   hotel: Pick<PublicHotel, 'id' | 'slug' | 'name' | 'city' | 'country' | 'starRating' | 'coverImage'> & { settings: HotelSettings | null }
+  /** Extras the hotel offers (to add to the stay). */
+  services: PublicService[]
+}
+
+/** What the server (or the demo backend) charges for a stay: see src/lib/pricing.ts. */
+export interface QuoteRequest {
+  roomTypeId: string
+  checkIn: string
+  checkOut: string
+  rooms: number
+  adults: number
+  childAges: number[]
+  services: { serviceId: string; quantity: number }[]
+}
+export interface Quote extends PriceBreakdown {
+  roomTypeId: string
+  hotelId: string
+  currency: string
+  childAges: number[]
+  taxLabel: string
 }
 
 export type HotelSort = 'name' | 'price_asc' | 'price_desc' | 'rating'

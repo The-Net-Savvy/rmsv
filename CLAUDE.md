@@ -36,6 +36,10 @@ plain text input). Never block a page because a key is missing.
 - Business rules that must hold under concurrency (no overlapping bookings, holds,
   availability, totals) live in Postgres: constraints, RPCs, triggers. The client
   never computes availability from a stored counter.
+- Prices are computed in one place: Postgres (`app.price_parts`, `app.service_line_total`,
+  `quote_stay`, the `price_booking` triggers). `src/lib/pricing.ts` mirrors them for instant display
+  and demo mode; change both together and keep `npm run pricing:test` and `npm run api:test` green.
+  Never trust a total, unit price or rate sent by a client.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
