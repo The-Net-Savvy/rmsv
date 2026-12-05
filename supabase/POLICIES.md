@@ -29,6 +29,15 @@ Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
+## app_config
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| everyone reads platform settings | SELECT | anon, authenticated |
+| main admin changes platform settings | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: SELECT
+
 ## booking_services
 
 | Policy | Command | Roles |

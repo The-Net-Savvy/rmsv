@@ -1,4 +1,5 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
+import { holdApi } from './hold'
 import { publicApi } from './public-api'
 import type { HotelQuery, QuoteRequest, Stay } from './types'
 
@@ -56,4 +57,19 @@ export const quoteQuery = (req: QuoteRequest) => queryOptions({
   placeholderData: keepPreviousData,
   retry: false,
   staleTime: 15_000,
+})
+
+/** This browser's live hold. No retries: 404/410 say the hold is gone, which the page shows. */
+export const holdQuery = (group: string) => queryOptions({
+  queryKey: ['public', 'hold', group],
+  queryFn: () => holdApi.get(group),
+  retry: false,
+  staleTime: Infinity, // the countdown runs locally from secondsLeft
+  gcTime: 0,
+})
+
+export const holdMinutesQuery = () => queryOptions({
+  queryKey: ['config', 'hold-minutes'],
+  queryFn: () => holdApi.holdMinutes(),
+  staleTime: 60_000,
 })

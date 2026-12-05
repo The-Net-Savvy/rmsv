@@ -40,6 +40,10 @@ plain text input). Never block a page because a key is missing.
   `quote_stay`, the `price_booking` triggers). `src/lib/pricing.ts` mirrors them for instant display
   and demo mode; change both together and keep `npm run pricing:test` and `npm run api:test` green.
   Never trust a total, unit price or rate sent by a client.
+- Holds: Reserve goes through `create_hold` / `get_payment_hold` / `release_hold` (status 1 +
+  `hold_group`, `client_id`, `hold_expires_at`; duration `app_config.hold_minutes`). Never extend or
+  revive a hold from the client, and never count an expired hold as taken: use `app.room_is_free`.
+  The browser id is `browserClientId()` (`lib/hold.ts`); release toasts go through `announceReleased`.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

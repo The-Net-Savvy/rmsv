@@ -491,6 +491,108 @@ const elena = await one(`select child_ages, child_fees from bookings where guest
 check('seeded child ages are stored and charged', JSON.stringify(elena.child_ages) === '[9]' && money(elena.child_fees) > 0, JSON.stringify(elena))
 }
 
+// --- Stage 8: time-limited holds -----------------------------------------------------------
+// Flows run as the database owner with the caller's identity in request.jwt.claim.sub (the hold
+// functions are SECURITY DEFINER and only look at auth.uid()); grants are checked as anon below.
+const B1 = 'browser-aaaaaaaa', B2 = 'browser-bbbbbbbb'
+async function rpc8(sql, params = [], sub = '') {
+  await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [sub])
+  await db.exec('savepoint s8')
+  try {
+    const r = await db.query(sql, params)
+    await db.exec('release savepoint s8')
+    return { ok: true, v: Object.values(r.rows[0] ?? {})[0], rows: r.rows }
+  } catch (e) {
+    await db.exec('rollback to savepoint s8')
+    return { ok: false, code: e.code, message: e.message }
+  }
+}
+const hold8 = (from, to, rooms, adults, ages, client, sub = '') =>
+  rpc8(`select create_hold($1, current_date + $2::int, current_date + $3::int, $4, $5, $6::int[], $7)`,
+    [avType.id, from, to, rooms, adults, `{${ages.join(',')}}`, client], sub)
+const freeOn = async (from, to) => (await one(`select available_rooms from room_type_availability(current_date + ${from}, current_date + ${to}, '${valletta.id}')
+  where room_type_id = '${avType.id}'`)).available_rooms
+
+await db.exec('savepoint holds8')
+let h8 = await attempt('anon', null, `select create_hold('${avType.id}', current_date + 400, current_date + 402, 2, 2, '{4,9}', '${B1}') as h`)
+check('guests (anon) can hold rooms through the RPC', h8.ok && h8.rows[0].h.status === 'held' && h8.rows[0].h.rooms === 2, h8.message ?? JSON.stringify(h8.rows?.[0]?.h).slice(0, 200))
+h8 = await hold8(400, 402, 2, 2, [4, 9], B1)
+const g1 = h8.v
+check('a hold takes one pending booking per room, splitting the party', h8.ok && g1.rooms === 2 && g1.references.length === 2
+  && g1.adults === 2 && g1.children === 2 && Number(g1.total) > 0 && g1.released.length === 0, h8.message ?? JSON.stringify(g1).slice(0, 200))
+check('a hold expires after the hold_minutes setting (15)', h8.ok && g1.hold_minutes === 15 && g1.seconds_left > 14 * 60 && g1.seconds_left <= 15 * 60, String(g1?.seconds_left))
+check('held rooms leave availability', await freeOn(400, 402) === avType.n - 2, String(await freeOn(400, 402)))
+const cal8 = await one(`select held_rooms, available_rooms from room_type_calendar('${avType.id}', current_date + 400, current_date + 401)`)
+check('the calendar shows held rooms', cal8.held_rooms === 2 && cal8.available_rooms === avType.n - 2, JSON.stringify(cal8))
+
+h8 = await hold8(410, 411, 1, 2, [], B1)
+const g2 = h8.v
+check('one hold per browser: a new hold releases the old one and names it',
+  h8.ok && g2.released.length === 2 && g2.released.every((r) => r.hotel_name === 'Harbour House Valletta' && g1.references.includes(r.reference)),
+  h8.message ?? JSON.stringify(g2?.released))
+check('released rooms are open again', await freeOn(400, 402) === avType.n, String(await freeOn(400, 402)))
+
+let p8 = await rpc8(`select get_payment_hold($1, $2)`, [g2.hold_group, B2])
+check('another browser cannot see the hold (P0002)', !p8.ok && p8.code === 'P0002', p8.code)
+p8 = await rpc8(`select get_payment_hold($1, $2)`, [g2.hold_group, B1])
+check('the owner gets the live hold for payment', p8.ok && p8.v.status === 'held' && p8.v.references.length === 1, p8.message)
+
+h8 = await hold8(410, 411, avType.n, avType.n, [], B2)
+const left = avType.n - 1
+check('availability is capped by real rooms: nothing is held and the error says how many are left (RVH02)',
+  !h8.ok && h8.code === 'RVH02' && h8.message.includes(`Only ${left} `) && h8.message.includes('nothing was held'), `${h8.code} ${h8.message}`)
+check('a refused hold leaves no partial set behind',
+  (await one(`select count(*)::int n from bookings where client_id = $1`, [B2])).n === 0)
+
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [g2.hold_group])
+check('an expired hold stops blocking at once', await freeOn(410, 411) === avType.n, String(await freeOn(410, 411)))
+p8 = await rpc8(`select get_payment_hold($1, $2)`, [g2.hold_group, B1])
+check('an expired hold cannot be paid (RVH03 says it expired)', !p8.ok && p8.code === 'RVH03' && /expired/.test(p8.message), `${p8.code} ${p8.message}`)
+h8 = await hold8(410, 411, avType.n, avType.n, [], B2)
+check('after expiry another browser can hold every room (expired holds are marked, not in the way)', h8.ok && h8.v.rooms === avType.n, h8.message)
+check('the expired hold is marked expired (status 7)',
+  (await one(`select bool_and(status_id = 7) ok from bookings where hold_group = $1`, [g2.hold_group])).ok === true)
+const g3 = h8.v
+
+let r8 = await rpc8(`select release_hold($1, $2)`, [g3.hold_group, B1])
+check('someone else cannot release your hold', r8.ok && r8.v.released.length === 0 && await freeOn(410, 411) === 0, JSON.stringify(r8.v))
+r8 = await rpc8(`select release_hold($1, $2)`, [g3.hold_group, B2])
+check('release_hold frees the rooms and lists the references', r8.ok && r8.v.released.length === avType.n && await freeOn(410, 411) === avType.n, r8.message)
+r8 = await rpc8(`select release_hold($1, $2)`, [g3.hold_group, B2])
+check('releasing twice is harmless', r8.ok && r8.v.released.length === 0)
+p8 = await rpc8(`select get_payment_hold($1, $2)`, [g3.hold_group, B2])
+check('a released hold cannot be paid (RVH04)', !p8.ok && p8.code === 'RVH04', p8.code)
+
+h8 = await hold8(420, 422, 1, 2, [], 'alice-browser-1', U.alice)
+check('a signed-in guest\'s hold carries their profile', h8.ok && (await one(`select user_id, guest_name, guest_email from bookings where hold_group = $1`, [h8.v.hold_group])).guest_name === 'Alice Guest', h8.message)
+p8 = await rpc8(`select get_payment_hold($1, $2)`, [h8.v.hold_group, 'alice-other-device'], U.alice)
+check('a guest\'s own hold is found from another device (it never blocks their payment)', p8.ok && p8.v.status === 'held', p8.message)
+p8 = await rpc8(`select get_payment_hold($1, $2)`, [h8.v.hold_group, 'bob-browser-123'], U.bob)
+check('another guest cannot pay against it', !p8.ok && p8.code === 'P0002', p8.code)
+const anonHold = await hold8(430, 431, 1, 1, [], 'anon-browser-9')
+const bad8b = await db.exec('savepoint d8b').then(() => db.query(`update bookings set status_id = 2 where hold_group = $1`, [anonHold.v.hold_group]))
+  .then(() => ({ ok: true }), (e) => ({ ok: false, code: e.code })).finally(() => db.exec('rollback to savepoint d8b'))
+check('confirming a hold with no guest name or email is refused (23514)', !bad8b.ok && bad8b.code === '23514', bad8b.code)
+
+h8 = await hold8(440, 441, 1, 9, [], B1)
+check('a party that does not fit the room type is refused, naming its size (22023)', !h8.ok && h8.code === '22023' && /sleeps/.test(h8.message), h8.message)
+h8 = await hold8(440, 441, 1, 2, [], 'x')
+check('a hold needs a browser id', !h8.ok && h8.code === '22023' && /browser id/.test(h8.message), h8.message)
+h8 = await rpc8(`select create_hold((select id from room_types where hotel_id = '${marrakech.id}' limit 1), current_date + 5, current_date + 6, 1, 1, '{}', '${B1}')`)
+check('no holds at an inactive hotel (P0002 for guests)', !h8.ok && h8.code === 'P0002', h8.code)
+
+let cfg = await attempt('authenticated', U.main, `update app_config set value = '30' where key = 'hold_minutes' returning value`)
+check('the main admin sets the hold duration', cfg.ok && cfg.rows[0]?.value === 30, cfg.message)
+cfg = await attempt('authenticated', U.alice, `update app_config set value = '1' where key = 'hold_minutes'`)
+check('guests cannot change server settings', cfg.ok && cfg.affected === 0, JSON.stringify(cfg))
+cfg = await attempt('authenticated', U.main, `update app_config set value = '90' where key = 'hold_minutes'`)
+check('hold duration must be 1–60 minutes (23514)', !cfg.ok && cfg.code === '23514', cfg.code)
+cfg = await attempt('anon', null, `select value from app_config where key = 'hold_minutes'`)
+check('everyone can read the hold duration', cfg.ok && cfg.rows[0]?.value === 15)
+cfg = await attempt('anon', null, `select app.expire_holds()`)
+check('guests cannot call internal hold helpers directly', !cfg.ok && cfg.code === '42501', cfg.code)
+await db.exec('rollback to savepoint holds8')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
