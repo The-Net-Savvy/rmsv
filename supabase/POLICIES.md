@@ -106,6 +106,22 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
+## payment_attempts
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff read their hotels' payment attempts | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
+## payment_transactions
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff read their hotels' ledger | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## reservation_statuses
 
 | Policy | Command | Roles |

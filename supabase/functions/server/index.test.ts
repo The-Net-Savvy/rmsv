@@ -215,3 +215,79 @@ Deno.test('checkout and booking lookup validate the request before any database 
   assertEquals(res.status, 400)
   assertEquals(await res.json(), { error: 'Enter the email address the booking was made with' })
 })
+
+Deno.test('payment mode: Paystack with a secret key, simulated only when allowed on a local stack, else off', async () => {
+  const { paymentMode } = await import('./index.ts')
+  Deno.env.delete('PAYSTACK_SECRET_KEY')
+  Deno.env.delete('PAYSTACK_ALLOW_UNVERIFIED_DEV')
+  assertEquals(paymentMode(), null)
+  Deno.env.set('PAYSTACK_ALLOW_UNVERIFIED_DEV', 'true')
+  assertEquals(paymentMode(), 'simulated', 'SUPABASE_URL is 127.0.0.1 in these tests')
+  Deno.env.set('PAYSTACK_SECRET_KEY', 'sk_test_unit')
+  assertEquals(paymentMode(), 'paystack')
+  Deno.env.delete('PAYSTACK_SECRET_KEY')
+  Deno.env.delete('PAYSTACK_ALLOW_UNVERIFIED_DEV')
+})
+
+Deno.test('pay now validates the request, and says so when Paystack is not set up', async () => {
+  const id = '00000000-0000-4000-8000-000000000000'
+  const post = (body: unknown) => req(`/holds/${id}/payments`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const good = { clientId: 'browser-12345678', guest: { fullName: 'Ada L', email: 'ada@example.com', phone: '+356 2123 4567' } }
+  for (const [body, error] of [
+    [{ ...good, amount: 1 }, 'Unknown field: amount (allowed: clientId, guest, services, specialRequests)'],
+    [{ ...good, clientId: undefined }, '"clientId" is required (the browser id that owns the hold)'],
+    [{ ...good, services: [{ serviceId: id, quantity: 21 }] }, 'services[0].quantity must be a whole number from 1 to 20'],
+  ] as [unknown, string][]) {
+    const res = await post(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    assertEquals(await res.json(), { error }, JSON.stringify(body))
+  }
+  Deno.env.delete('PAYSTACK_SECRET_KEY')
+  Deno.env.delete('PAYSTACK_ALLOW_UNVERIFIED_DEV')
+  const res = await post(good)
+  assertEquals(res.status, 503)
+  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.' })
+})
+
+Deno.test('payment verify validates the reference and the outcome', async () => {
+  const post = (ref: string, body: unknown) => req(`/payments/${ref}/verify`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  let res = await post('RV-1A2B3C4D', { clientId: 'browser-12345678' })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Payment references look like RVP- followed by 20 letters and digits' })
+  res = await post('RVP-0123456789ABCDEF0123', { clientId: 'browser-12345678', outcome: 'paid' })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: '"outcome" must be success, failed or closed' })
+  res = await post('RVP-0123456789ABCDEF0123', { clientId: 'browser-12345678', amount: 5 })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Unknown field: amount (allowed: clientId, outcome)' })
+})
+
+Deno.test('the Paystack webhook only accepts messages signed with the secret key', async () => {
+  const { paystackSignature } = await import('./index.ts')
+  const hook = (body: string, signature?: string) => req('/webhooks/paystack', {
+    method: 'POST', headers: { 'content-type': 'application/json', ...(signature ? { 'x-paystack-signature': signature } : {}) }, body,
+  })
+  Deno.env.delete('PAYSTACK_SECRET_KEY')
+  let res = await hook('{}', 'x')
+  assertEquals(res.status, 503)
+  assertEquals(await res.json(), { error: 'Webhooks need PAYSTACK_SECRET_KEY to check signatures' })
+
+  Deno.env.set('PAYSTACK_SECRET_KEY', 'sk_test_webhook_unit')
+  const event = JSON.stringify({ event: 'transfer.success', data: { reference: 'RVP-0123456789ABCDEF0123', amount: 100, currency: 'USD' } })
+  res = await hook(event)
+  assertEquals(res.status, 401, 'unsigned')
+  assertEquals(await res.json(), { error: 'Invalid Paystack signature' })
+  res = await hook(event, await paystackSignature('sk_test_some_other_key', event))
+  assertEquals(res.status, 401, 'signed with another key')
+  const tampered = event.replace('100', '1')
+  res = await hook(tampered, await paystackSignature('sk_test_webhook_unit', event))
+  assertEquals(res.status, 401, 'body changed after signing')
+  res = await hook(event, await paystackSignature('sk_test_webhook_unit', event))
+  assertEquals(res.status, 200, 'signed correctly')
+  assertEquals(await res.json(), { received: true, handled: false })
+  const foreign = JSON.stringify({ event: 'charge.success', data: { reference: 'T123456789', amount: 100, currency: 'NGN' } })
+  res = await hook(foreign, (await paystackSignature('sk_test_webhook_unit', foreign)).toUpperCase())
+  assertEquals(res.status, 200, 'a charge from another app on the same account is acknowledged, not handled')
+  assertEquals(await res.json(), { received: true, handled: false })
+  Deno.env.delete('PAYSTACK_SECRET_KEY')
+})

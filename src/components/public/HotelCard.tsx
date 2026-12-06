@@ -55,9 +55,9 @@ export function HotelCard({ hotel: h, stay, nights }: { hotel: PublicHotel; stay
           {h.minPrice != null && (
             <p className="text-right">
               <span className="block text-[11px] text-subtle">from</span>
-              <span className="text-lg font-bold text-strong">{money(Number(h.minPrice))}</span>
+              <span className="text-lg font-bold text-strong">{money(Number(h.minPrice), h.currency)}</span>
               <span className="text-sm text-muted"> / night</span>
-              {nights ? <span className="block text-[11px] text-subtle">{money(Number(h.minPrice) * nights)} for {nights} night{nights === 1 ? '' : 's'}</span> : null}
+              {nights ? <span className="block text-[11px] text-subtle">{money(Number(h.minPrice) * nights, h.currency)} for {nights} night{nights === 1 ? '' : 's'}</span> : null}
             </p>
           )}
         </div>

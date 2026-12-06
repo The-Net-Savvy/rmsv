@@ -78,7 +78,7 @@ function HotelCard({ hotel: h, canToggle }: { hotel: ContentHotel; canToggle: bo
         <dl className="grid grid-cols-3 gap-2 text-sm">
           <Fact icon={BedDouble} label="Rooms" value={h.unitCount} />
           <Fact icon={Clock} label="Check-in" value={h.settings ? fmtTime(h.settings.checkInTime) : '—'} />
-          <Fact label="From" value={h.minPrice != null ? money(Number(h.minPrice)) : '—'} />
+          <Fact label="From" value={h.minPrice != null ? money(Number(h.minPrice), h.currency) : '—'} />
         </dl>
         {canToggle && (
           <div className="mt-auto space-y-3 border-t border-border pt-4">

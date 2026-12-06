@@ -22,5 +22,15 @@
       { "name": "Airport pickup", "price": 40, "pricing": "per_booking", "quantity": 2 }
     ],
     "expect": { "roomTotal": 399.96, "childFees": 60, "servicesTotal": 180, "subtotal": 639.96, "taxTotal": 48, "total": 687.96 }
+  },
+  {
+    "name": "4 · naira: 3 nights at ₦630,000, 2 adults + child (7), breakfast per guest-night, airport pickup, 7.5% VAT",
+    "rules": { "infantMaxAge": 2, "childMaxAge": 12, "infantFee": 0, "childFee": 22500, "teenFee": 37500, "taxRate": 7.5 },
+    "nightlyRate": 630000, "nights": 3, "rooms": 1, "adults": 2, "childAges": [7],
+    "services": [
+      { "name": "Breakfast", "price": 37500, "pricing": "per_guest_night", "quantity": 1 },
+      { "name": "Airport pickup", "price": 90000, "pricing": "per_booking", "quantity": 1 }
+    ],
+    "expect": { "roomTotal": 1890000, "childFees": 67500, "servicesTotal": 427500, "subtotal": 2385000, "taxTotal": 178875, "total": 2563875 }
   }
 ]

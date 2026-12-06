@@ -12,7 +12,8 @@ import type {
   Amenity, AmenityInput, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
   HotelSettingsPatch, LookupItem, LookupItemInput, LookupList, Room, RoomPhoto, ServiceInput,
 } from './types'
-import { uid } from './utils'
+import { demoHoldIsLive, readDemoHolds } from './demo-holds'
+import { PAYSTACK_CURRENCIES, uid } from './utils'
 
 export interface ContentApi {
   listHotels(): Promise<ContentHotel[]>
@@ -67,13 +68,13 @@ const settings = (p: Partial<HotelSettings>): HotelSettings => ({
   checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
   cancellationPolicy: 'Free cancellation up to 7 days before arrival.', houseRules: 'Quiet hours 22:00–07:00. No parties or events.',
   petsAllowed: false, smokingAllowed: false,
-  infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', extra: {}, ...p,
+  infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', acceptPayAtHotel: true, acceptOnlinePayment: true, extra: {}, ...p,
 })
 const PRICING_KEYS = ['infantFee', 'childFee', 'teenFee', 'taxRate', 'taxLabel'] as const
 
 function hotel(p: Partial<DemoHotel> & Pick<DemoHotel, 'id' | 'name' | 'city' | 'country' | 'locations'>): DemoHotel {
   return {
-    slug: slugify(p.name), description: '', address: '', starRating: 5, coverImage: null, isActive: true, isFeatured: false,
+    slug: slugify(p.name), description: '', address: '', starRating: 5, coverImage: null, isActive: true, isFeatured: false, currency: 'USD',
     latitude: null, longitude: null, placeId: null, formattedAddress: null, ...p,
   }
 }
@@ -91,6 +92,9 @@ function freshContent(): ContentDb {
       description: 'Overwater villas on a private lagoon, a seaplane ride from Malé.' }),
     hotel({ id: 'h-sliema', name: 'Sliema Marina Hotel', city: 'Sliema', country: 'Malta', locations: ['Sliema, Malta'], starRating: 4,
       address: 'Tower Road', coverImage: IMG.exterior, description: 'A modern hotel on the Sliema promenade.' }),
+    hotel({ id: 'h-eko', name: 'Eko Bay Suites', city: 'Lagos', country: 'Nigeria', locations: ['Lagos, Nigeria'], starRating: 4,
+      currency: 'NGN', address: 'Ozumba Mbadiwe Avenue, Victoria Island', coverImage: IMG.hotel2, latitude: 6.4281, longitude: 3.4219,
+      description: 'Business-friendly suites on Victoria Island, priced in naira, with lagoon views and an airport shuttle.' }),
     hotel({ id: 'h-medina', name: 'Medina Riad Marrakech', city: 'Marrakech', country: 'Morocco', locations: [], starRating: 4,
       coverImage: IMG.hotel3, isActive: false, description: 'A courtyard riad in the medina. Closed for renovation.' }),
   ]
@@ -105,6 +109,8 @@ function freshContent(): ContentDb {
       'h-lagoon': settings({ checkInTime: '14:00', checkOutTime: '12:00', childMaxAge: 11, cancellationPolicy: 'Free cancellation up to 30 days before arrival.',
         childFee: 75, teenFee: 120, taxRate: 17, taxLabel: 'GST and service charge' }),
       'h-sliema': settings({ petsAllowed: true, childFee: 15, teenFee: 25, taxRate: 18, taxLabel: 'VAT' }),
+      'h-eko': settings({ checkInTime: '14:00', checkOutTime: '12:00', cancellationPolicy: 'Free cancellation up to 24 hours before arrival.',
+        childFee: 22500, teenFee: 37500, taxRate: 7.5, taxLabel: 'VAT' }),
       'h-medina': settings({}),
     },
     services: [
@@ -115,6 +121,8 @@ function freshContent(): ContentDb {
       svc('h-lagoon', 'Seaplane transfer', 650, 'per_guest'),
       svc('h-lagoon', 'Spa credit', 120, 'per_booking'),
       svc('h-sliema', 'Parking', 15, 'per_night'),
+      svc('h-eko', 'Airport pickup', 90000, 'per_booking', 'One-way private transfer from Murtala Muhammed Airport.'),
+      svc('h-eko', 'Breakfast', 37500, 'per_guest_night'),
     ],
     lookups: [
       list('bed_types', 'Bed types', ['1 king bed', '1 queen bed', '2 single beds', '1 king + 1 single', '2 king beds', 'Sofa bed']),
@@ -151,6 +159,18 @@ function loadContent(): ContentDb {
           if (s.taxRate !== undefined) continue
           const base = fresh[id] ?? settings({})
           for (const k of PRICING_KEYS) (s as unknown as Record<string, unknown>)[k] = base[k]
+        }
+        saveContent(db)
+      }
+      // Saved before Stage 10: currencies, payment options and the naira hotel.
+      if (db.hotels.some((h) => !h.currency) || !db.hotels.some((h) => h.id === 'h-eko')) {
+        const fresh = freshContent()
+        for (const h of db.hotels) h.currency ??= 'USD'
+        for (const s of Object.values(db.settings)) { s.acceptPayAtHotel ??= true; s.acceptOnlinePayment ??= true }
+        for (const h of fresh.hotels.filter((x) => !db.hotels.some((y) => y.id === x.id))) {
+          db.hotels.push(h)
+          db.settings[h.id] = fresh.settings[h.id] ?? settings({})
+          db.services.push(...fresh.services.filter((s) => s.hotelId === h.id))
         }
         saveContent(db)
       }
@@ -256,6 +276,21 @@ const localContent: ContentApi = {
       }
     }
     const next = { ...h, ...patch }
+    if (patch.currency !== undefined && patch.currency !== h.currency) {
+      if (!/^[A-Z]{3}$/.test(patch.currency)) throw new Error('Choose a 3-letter currency code like USD or NGN.')
+      // As in the database: prices already quoted stay true, so the currency is locked while stays are live.
+      const rooms = new Set(localDb.load().rooms.filter((r) => h.locations.includes(r.location)).map((r) => r.id))
+      const live = localDb.load().bookings.some((b) => rooms.has(b.roomId) && ['pending', 'confirmed', 'checked_in'].includes(b.status))
+        || readDemoHolds().some((x) => rooms.has(x.roomId) && demoHoldIsLive(x))
+      if (live) throw new Error(`${h.name} has live holds or confirmed bookings priced in ${h.currency}: its currency can change once none are left.`)
+      if (!(db.settings[id]?.acceptPayAtHotel ?? true) && !(PAYSTACK_CURRENCIES as readonly string[]).includes(patch.currency)) {
+        throw new Error(`Online payment isn't available in ${patch.currency}: turn pay at the hotel on first.`)
+      }
+      // Demo rooms carry their price's currency (with Supabase the hotel row is the only source).
+      const all = localDb.load()
+      for (const r of all.rooms) if (rooms.has(r.id)) r.currency = patch.currency
+      localDb.save(all)
+    }
     if (patch.isActive === false) next.isFeatured = false
     if (next.isFeatured && !next.isActive) throw new Error('Activate the hotel before featuring it.')
     Object.assign(h, next)
@@ -268,7 +303,11 @@ const localContent: ContentApi = {
     const next = { ...(db.settings[hotelId] ?? settings({})), ...patch, updatedAt: new Date().toISOString() }
     if (next.infantMaxAge >= next.childMaxAge) throw new Error('The infant age limit must be below the child age limit.')
     for (const k of ['infantFee', 'childFee', 'teenFee'] as const) {
-      if (!(next[k] >= 0 && next[k] <= 10000)) throw new Error('Child fees must be from 0 to 10,000.')
+      if (!(next[k] >= 0 && next[k] <= 10_000_000)) throw new Error('Child fees must be from 0 to 10,000,000.')
+    }
+    if (!next.acceptPayAtHotel && !next.acceptOnlinePayment) throw new Error('Keep at least one way to pay: pay at the hotel or online.')
+    if (!next.acceptPayAtHotel && !(PAYSTACK_CURRENCIES as readonly string[]).includes(h.currency)) {
+      throw new Error(`Online payment isn't available in ${h.currency} (Paystack charges NGN, GHS, ZAR, KES and USD): keep pay at the hotel on.`)
     }
     if (!(next.taxRate >= 0 && next.taxRate <= 50)) throw new Error('Tax must be from 0% to 50%.')
     if (!next.taxLabel.trim()) throw new Error('Give the tax a name guests will recognise, e.g. VAT.')

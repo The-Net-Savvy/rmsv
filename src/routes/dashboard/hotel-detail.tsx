@@ -16,7 +16,7 @@ import {
   SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
   type RoomPhoto, type ServiceInput, type ServicePricing,
 } from '../../lib/types'
-import { cn, money } from '../../lib/utils'
+import { CURRENCIES, PAYSTACK_CURRENCIES, cn, money } from '../../lib/utils'
 
 const routeApi = getRouteApi('/dashboard/hotels/$hotelId')
 
@@ -36,10 +36,10 @@ export function HotelDetailPage() {
 
       <div className="grid gap-6 xl:grid-cols-2">
         <DetailsCard hotel={hotel} canToggle={user?.role === 'main_admin'} />
-        <PoliciesCard hotelId={hotel.id} settings={hotel.settings} />
+        <PoliciesCard hotelId={hotel.id} currency={hotel.currency} settings={hotel.settings} />
       </div>
       <ServicesCard hotel={hotel} />
-      <PhotosCard roomTypes={hotel.roomTypes} />
+      <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
     </div>
   )
 }
@@ -83,9 +83,12 @@ function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggl
     update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Hotel details saved') })
   }
 
-  function flag(patch: HotelPatch, done: string) {
-    update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success(done), onError: (err) => toast.fromError(err) })
+  function flag(patch: HotelPatch, done: string, after?: () => void) {
+    update.mutate({ id: hotel.id, patch }, { onSuccess: () => { toast.success(done); after?.() }, onError: (err) => toast.fromError(err) })
   }
+  const [currency, setCurrency] = useState(hotel.currency)
+  const [confirmCurrency, setConfirmCurrency] = useState(false)
+  const currencyOptions = CURRENCIES.some((c) => c.code === hotel.currency) ? CURRENCIES : [{ code: hotel.currency, name: hotel.currency }, ...CURRENCIES]
 
   return (
     <Card className="p-6">
@@ -136,23 +139,41 @@ function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggl
         <Switch label="Featured" hint={hotel.isActive ? 'Shown on the home page.' : 'Activate the hotel before featuring it.'}
           checked={hotel.isFeatured} disabled={!canToggle || !hotel.isActive || update.isPending}
           onChange={(on) => flag({ isFeatured: on }, on ? `${hotel.name} is featured` : `${hotel.name} is no longer featured`)} />
+        <div className="flex flex-wrap items-end gap-3">
+          <div className="min-w-56 flex-1"><Field label="Currency" hint="Every price at this hotel (rates, child fees, extras) is in it.">
+            <Select value={currency} disabled={!canToggle || update.isPending} onChange={(e) => setCurrency(e.target.value)}>
+              {currencyOptions.map((c) => <option key={c.code} value={c.code}>{c.code} · {c.name}</option>)}
+            </Select>
+          </Field></div>
+          {currency !== hotel.currency && (
+            <Button type="button" variant="ghost" onClick={() => setConfirmCurrency(true)} disabled={!canToggle}>Change to {currency}</Button>
+          )}
+        </div>
+        {!(PAYSTACK_CURRENCIES as readonly string[]).includes(currency) && (
+          <p className="text-xs text-warning">Paystack can't charge {currency}: guests will only be able to pay at the hotel.</p>
+        )}
         {!canToggle && <p className="text-xs text-subtle">Only the main admin can change these.</p>}
       </div>
+      <ConfirmModal open={confirmCurrency} title={`Price ${hotel.name} in ${currency}?`} confirmLabel={`Change to ${currency}`} loading={update.isPending}
+        onClose={() => { setConfirmCurrency(false); setCurrency(hotel.currency) }}
+        onConfirm={() => flag({ currency }, `${hotel.name} now prices in ${currency}`, () => setConfirmCurrency(false))}
+        message={<>Amounts are <strong>not converted</strong>: a rate of {money(1000, hotel.currency)} becomes {money(1000, currency)}. Update room rates, child fees and extras right after. This is refused while the hotel has live holds or confirmed bookings.</>} />
     </Card>
   )
 }
 
 /* ------------------------------------------------------------------ hotel config */
 
-function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelSettings | null }) {
+function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; currency: string; settings: HotelSettings | null }) {
   const update = useUpdateSettings()
   const { data: lookups } = useSuspenseQuery(lookupsQuery())
   const presets = lookups.find((l) => l.code === 'cancellation_policies')?.items.filter((i) => i.isActive) ?? []
   const [s, setS] = useState<HotelSettings>(() => settings ?? {
     checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
     cancellationPolicy: '', houseRules: '', petsAllowed: false, smokingAllowed: false,
-    infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', extra: {},
+    infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', acceptPayAtHotel: true, acceptOnlinePayment: true, extra: {},
   })
+  const paystackCurrency = (PAYSTACK_CURRENCIES as readonly string[]).includes(currency)
   const [problem, setProblem] = useState<string | null>(null)
   const num = (k: 'infantMaxAge' | 'childMaxAge' | 'minCheckInAge' | 'infantFee' | 'childFee' | 'teenFee' | 'taxRate') => (e: ChangeEvent<HTMLInputElement>) =>
     setS((x) => ({ ...x, [k]: e.target.value === '' ? NaN : Number(e.target.value) }))
@@ -163,7 +184,9 @@ function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelS
     if ([s.infantMaxAge, s.childMaxAge, s.minCheckInAge].some((n) => !Number.isInteger(n))) return setProblem('Fill in every age as a whole number.')
     if (s.infantMaxAge >= s.childMaxAge) return setProblem('Infants must be younger than children: lower the infant age limit or raise the child one.')
     const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6
-    if ([s.infantFee, s.childFee, s.teenFee].some((n) => !(n >= 0 && n <= 10000) || !twoDp(n))) return setProblem('Child fees must be amounts from 0 to 10,000 with at most 2 decimals (use 0 for free).')
+    if ([s.infantFee, s.childFee, s.teenFee].some((n) => !(n >= 0 && n <= 10_000_000) || !twoDp(n))) return setProblem(`Child fees must be amounts in ${currency} from 0 to 10,000,000 with at most 2 decimals (use 0 for free).`)
+    if (!s.acceptPayAtHotel && !s.acceptOnlinePayment) return setProblem('Keep at least one way to pay: at the hotel or online.')
+    if (!s.acceptPayAtHotel && !paystackCurrency) return setProblem(`Paystack can't charge ${currency}, so pay at the hotel has to stay on.`)
     if (!(s.taxRate >= 0 && s.taxRate <= 50) || !twoDp(s.taxRate)) return setProblem('Tax must be a percentage from 0 to 50 with at most 2 decimals.')
     if (!s.taxLabel.trim()) return setProblem('Name the tax the way guests will see it, e.g. VAT.')
     const { updatedAt: _u, ...patch } = s
@@ -185,16 +208,24 @@ function PoliciesCard({ hotelId, settings }: { hotelId: string; settings: HotelS
         </div>
         <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">Child fees and tax</legend>
-          <p className="text-xs text-muted">Per child, per night, on top of the room rate. Set 0 for free. Tax is added to rooms, child fees and extras.</p>
+          <p className="text-xs text-muted">In {currency}, per child, per night, on top of the room rate. Set 0 for free. Tax is added to rooms, child fees and extras.</p>
           <div className="grid gap-4 sm:grid-cols-3">
-            <Field label={`Infants (0–${Number.isNaN(s.infantMaxAge) ? '?' : s.infantMaxAge})`}><Input type="number" min={0} max={10000} step="0.01" value={Number.isNaN(s.infantFee) ? '' : s.infantFee} onChange={num('infantFee')} /></Field>
-            <Field label={`Children (to ${Number.isNaN(s.childMaxAge) ? '?' : s.childMaxAge})`}><Input type="number" min={0} max={10000} step="0.01" value={Number.isNaN(s.childFee) ? '' : s.childFee} onChange={num('childFee')} /></Field>
-            <Field label={`Teens (${Number.isNaN(s.childMaxAge) ? '?' : s.childMaxAge + 1}–17)`}><Input type="number" min={0} max={10000} step="0.01" value={Number.isNaN(s.teenFee) ? '' : s.teenFee} onChange={num('teenFee')} /></Field>
+            <Field label={`Infants (0–${Number.isNaN(s.infantMaxAge) ? '?' : s.infantMaxAge})`}><Input type="number" min={0} max={10_000_000} step="0.01" value={Number.isNaN(s.infantFee) ? '' : s.infantFee} onChange={num('infantFee')} /></Field>
+            <Field label={`Children (to ${Number.isNaN(s.childMaxAge) ? '?' : s.childMaxAge})`}><Input type="number" min={0} max={10_000_000} step="0.01" value={Number.isNaN(s.childFee) ? '' : s.childFee} onChange={num('childFee')} /></Field>
+            <Field label={`Teens (${Number.isNaN(s.childMaxAge) ? '?' : s.childMaxAge + 1}–17)`}><Input type="number" min={0} max={10_000_000} step="0.01" value={Number.isNaN(s.teenFee) ? '' : s.teenFee} onChange={num('teenFee')} /></Field>
           </div>
           <div className="grid gap-4 sm:grid-cols-[160px_minmax(0,1fr)]">
             <Field label="Tax %" hint="0–50"><Input type="number" min={0} max={50} step="0.01" value={Number.isNaN(s.taxRate) ? '' : s.taxRate} onChange={num('taxRate')} /></Field>
             <Field label="Tax name shown to guests"><Input maxLength={60} value={s.taxLabel} onChange={(e) => setS({ ...s, taxLabel: e.target.value })} /></Field>
           </div>
+        </fieldset>
+        <fieldset className="space-y-3 rounded-2xl border border-border p-4">
+          <legend className="px-1 text-sm font-semibold text-strong">How guests pay</legend>
+          <Switch label="Pay at the hotel" hint="The booking is confirmed now; the guest pays on arrival."
+            checked={s.acceptPayAtHotel} onChange={(v) => setS({ ...s, acceptPayAtHotel: v })} />
+          <Switch label="Pay online now (Paystack)"
+            hint={paystackCurrency ? 'Card payment when booking; the booking is confirmed once Paystack says it is paid.' : `Paystack can't charge ${currency}, so guests can't pay online here even when this is on.`}
+            checked={s.acceptOnlinePayment} onChange={(v) => setS({ ...s, acceptOnlinePayment: v })} />
         </fieldset>
         <Field label="Cancellation policy">
           {presets.length > 0 && (
@@ -243,7 +274,7 @@ function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
                 <p className={cn('font-medium', s.isActive ? 'text-text' : 'text-subtle line-through')}>{s.name}</p>
                 {s.description && <p className="truncate text-sm text-muted">{s.description}</p>}
               </div>
-              <span className="text-sm font-semibold text-text">{money(Number(s.price))} <span className="font-normal text-subtle">{SERVICE_PRICING_LABEL[s.pricing]}</span></span>
+              <span className="text-sm font-semibold text-text">{money(Number(s.price), hotel.currency)} <span className="font-normal text-subtle">{SERVICE_PRICING_LABEL[s.pricing]}</span></span>
               <Switch label={`Offer ${s.name}`} hideLabel checked={s.isActive} disabled={update.isPending}
                 onChange={(on) => update.mutate({ id: s.id, patch: { isActive: on } }, {
                   onSuccess: () => toast.success(on ? `${s.name} is offered again` : `${s.name} is no longer offered`),
@@ -313,7 +344,7 @@ function ServiceModal({ hotelId, service, onClose }: { hotelId: string; service:
 
 /* ------------------------------------------------------------------ room type photos */
 
-function PhotosCard({ roomTypes }: { roomTypes: ContentRoomType[] }) {
+function PhotosCard({ roomTypes, currency }: { roomTypes: ContentRoomType[]; currency: string }) {
   return (
     <Card className="p-6">
       <SectionTitle icon={ImagePlus} title="Room photos" />
@@ -321,13 +352,13 @@ function PhotosCard({ roomTypes }: { roomTypes: ContentRoomType[] }) {
       {roomTypes.length === 0 ? (
         <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">This hotel has no room types yet.</p>
       ) : (
-        <div className="space-y-6">{roomTypes.map((t) => <RoomTypePhotos key={t.id} type={t} />)}</div>
+        <div className="space-y-6">{roomTypes.map((t) => <RoomTypePhotos key={t.id} type={t} currency={currency} />)}</div>
       )}
     </Card>
   )
 }
 
-function RoomTypePhotos({ type }: { type: ContentRoomType }) {
+function RoomTypePhotos({ type, currency }: { type: ContentRoomType; currency: string }) {
   const upload = useUploadPhoto()
   const move = useMovePhoto()
   const remove = useDeletePhoto()
@@ -359,7 +390,7 @@ function RoomTypePhotos({ type }: { type: ContentRoomType }) {
     <section>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold text-text">
-          {type.name} <span className="font-normal text-subtle">· {type.roomCount} room{type.roomCount === 1 ? '' : 's'} · {money(Number(type.basePrice))}/night</span>
+          {type.name} <span className="font-normal text-subtle">· {type.roomCount} room{type.roomCount === 1 ? '' : 's'} · {money(Number(type.basePrice), currency)}/night</span>
         </h3>
         <input ref={input} type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple hidden onChange={(e) => onFiles(e.target.files)} />
         <Button size="sm" variant="outline" loading={uploading > 0} onClick={() => input.current?.click()}><Upload className="size-4" /> Upload photos</Button>

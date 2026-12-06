@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.9.0'
+export const VERSION = '0.10.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -80,7 +80,7 @@ export const keysToSnake = <T = Json>(value: unknown) => convertKeys(value, toSn
 // ---------------------------------------------------------------------------
 
 export class ApiError extends Error {
-  constructor(public status: 400 | 401 | 403 | 404 | 405 | 409 | 410 | 413 | 415 | 422 | 429 | 500 | 502 | 503, message: string) {
+  constructor(public status: 400 | 401 | 402 | 403 | 404 | 405 | 409 | 410 | 413 | 415 | 422 | 429 | 500 | 502 | 503, message: string) {
     super(message)
   }
 }
@@ -100,6 +100,10 @@ function fromDb(err: PgError, what = 'record'): ApiError {
       ? `${err.message} (it is inactive)` : 'This hotel is not taking bookings right now (it is inactive)')
     // Holds (Stage 8): not enough rooms left (the message says how many), or the hold is over.
     case 'RVH02': return new ApiError(409, err.message ?? 'Not enough rooms are left for those dates')
+    // Payments (Stage 10): the option isn't offered, nothing to pay, or the currency is locked.
+    case 'RVP01':
+    case 'RVP02':
+    case 'RVC01': return new ApiError(409, err.message ?? 'That payment option is not available')
     case 'RVH03':
     case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
     // Our availability functions raise these with a message meant for people.
@@ -393,8 +397,11 @@ app.get('/hotels', async (c) => {
   const q = textParam(c, 'q')
   const city = textParam(c, 'city')
   const country = textParam(c, 'country')
-  const minPrice = c.req.query('minPrice') ? intParam(c, 'minPrice', 0, 0, 1_000_000) : undefined
-  const maxPrice = c.req.query('maxPrice') ? intParam(c, 'maxPrice', 0, 0, 1_000_000) : undefined
+  const minPrice = c.req.query('minPrice') ? intParam(c, 'minPrice', 0, 0, 1_000_000_000) : undefined
+  const maxPrice = c.req.query('maxPrice') ? intParam(c, 'maxPrice', 0, 0, 1_000_000_000) : undefined
+  // Prices are in each hotel's own currency, so a price filter compares within one currency only.
+  const currency = (c.req.query('currency') ?? 'USD').toUpperCase()
+  if (!/^[A-Z]{3}$/.test(currency)) throw new ApiError(400, '"currency" must be a 3-letter code like USD or NGN')
   const featured = enumParam(c, 'featured', ['true', 'false', 'any'] as const, 'any')
   const minStars = c.req.query('minStars') ? intParam(c, 'minStars', 1, 1, 5) : undefined
   const minRating = c.req.query('minRating') ? intParam(c, 'minRating', 1, 1, 5) : undefined
@@ -440,6 +447,7 @@ app.get('/hotels', async (c) => {
     if (country) query = query.ilike('country', safeLike(country))
     if (minPrice !== undefined) query = query.gte('min_price', minPrice)
     if (maxPrice !== undefined) query = query.lte('min_price', maxPrice)
+    if (minPrice !== undefined || maxPrice !== undefined) query = query.eq('currency', currency)
     if (featured !== 'any') query = query.eq('is_featured', featured === 'true')
     if (minStars !== undefined) query = query.gte('star_rating', minStars)
     if (minRating !== undefined) query = query.gte('rating', minRating)
@@ -477,7 +485,7 @@ async function findHotel(db: SupabaseClient, idOrSlug: string) {
 
 const SETTINGS_SELECT = 'check_in_time, check_out_time, infant_max_age, child_max_age, min_check_in_age, ' +
   'cancellation_policy, house_rules, pets_allowed, smoking_allowed, infant_fee, child_fee, teen_fee, tax_rate, tax_label, ' +
-  'extra, updated_at'
+  'accept_pay_at_hotel, accept_online_payment, extra, updated_at'
 
 /** Times come back as "15:00:00"; the API speaks "15:00". */
 function shapeSettings(row: Row | null) {
@@ -591,7 +599,7 @@ app.get('/room-types/:id', async (c) => {
   const db = clientFor(auth?.token)
   const stay = stayParams(c)
   const res = await db.from('room_types')
-    .select(`${ROOM_TYPE_SELECT}, hotel:hotels(id, slug, name, city, country, star_rating, cover_image, is_active, settings:hotel_settings(${SETTINGS_SELECT}))`)
+    .select(`${ROOM_TYPE_SELECT}, hotel:hotels(id, slug, name, city, country, star_rating, cover_image, is_active, currency, settings:hotel_settings(${SETTINGS_SELECT}))`)
     .eq('id', id).eq('is_active', true).maybeSingle()
   const row = must(res, 'room type') as Record<string, unknown> | null
   if (!row) throw new ApiError(404, 'Room type not found')
@@ -732,7 +740,7 @@ const MAX_TEXT = (v: unknown, field: string, max: number): string | null => {
 /**
  * Confirm a live hold: POST { clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }],
  * specialRequests }. Signed-in guests may leave guest fields out (their profile fills them; no address
- * needed). Pay at the hotel until online payment (Stage 10). 201 with the confirmation; a repeated
+ * needed). Pay at the hotel (for Pay now see /holds/:group/payments). 201 with the confirmation; a repeated
  * submit gets 200 and the same booking with alreadyConfirmed: true.
  */
 app.post('/holds/:group/checkout', async (c) => {
@@ -742,6 +750,78 @@ app.post('/holds/:group/checkout', async (c) => {
   onlyFields(body, ['clientId', 'guest', 'services', 'specialRequests'])
   const auth = await verifyUserToken(c)
   const clientId = clientIdFrom(body.clientId, !auth)
+  const res = await clientFor(auth?.token).rpc('complete_checkout', { p_group: group, p_client_id: clientId, ...checkoutArgs(body) })
+  const booking = must(res, 'hold') as Row
+  return c.json(keysToCamel(booking), booking.already_confirmed ? 200 : 201)
+})
+
+// --- online payment (Stage 10a) -----------------------------------------------------------------
+//
+// Pay now = three steps, and the browser never decides the outcome:
+//   1. POST /holds/:group/payments    saves guest details + extras on the hold, creates the payment
+//      (amount = the hold's own total, currency = the hotel's), and opens it with Paystack.
+//   2. the browser shows Paystack's popup (or, in local unverified dev mode, a simulated one).
+//   3. POST /payments/:reference/verify  asks Paystack whether it was paid, then confirms the hold.
+//      Paystack also calls POST /webhooks/paystack (signed); both paths are idempotent.
+
+const PAYSTACK_API = 'https://api.paystack.co'
+const PAYSTACK_SECRET = () => env('PAYSTACK_SECRET_KEY')
+const PAYMENT_REF = /^RVP-[0-9A-F]{20}$/
+
+/** Is the API itself running on a developer machine? Unverified payments are never allowed elsewhere. */
+function isLocalStack(): boolean {
+  try {
+    return ['127.0.0.1', 'localhost', 'kong', 'host.docker.internal'].includes(new URL(SUPABASE_URL).hostname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * How this server takes online payment: real Paystack (secret key set), simulated (no key, local
+ * stack, PAYSTACK_ALLOW_UNVERIFIED_DEV=true), or not at all.
+ */
+export function paymentMode(): 'paystack' | 'simulated' | null {
+  if (PAYSTACK_SECRET()) return 'paystack'
+  if (env('PAYSTACK_ALLOW_UNVERIFIED_DEV') === 'true' && isLocalStack()) return 'simulated'
+  return null
+}
+const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.'
+
+async function paystack<T>(path: string, init: RequestInit = {}): Promise<T> {
+  let res: Response
+  try {
+    res = await fetch(`${PAYSTACK_API}${path}`, {
+      ...init,
+      headers: { Authorization: `Bearer ${PAYSTACK_SECRET()}`, 'Content-Type': 'application/json', ...init.headers },
+      signal: AbortSignal.timeout(15_000),
+    })
+  } catch {
+    throw new ApiError(502, 'Could not reach Paystack. Check your connection and try again; you have not been charged.')
+  }
+  const body = await res.json().catch(() => ({})) as { status?: boolean; message?: string; data?: T }
+  if (res.status === 401) throw new ApiError(502, 'Paystack rejected this server\'s secret key: the site owner needs to check PAYSTACK_SECRET_KEY')
+  if (!res.ok || !body.status) throw new ApiError(502, `Paystack could not handle the payment: ${body.message ?? `HTTP ${res.status}`}`)
+  return body.data as T
+}
+
+/** Hex HMAC-SHA512 of the raw body with the secret key: Paystack's x-paystack-signature. */
+export async function paystackSignature(secret: string, rawBody: string): Promise<string> {
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(secret), { name: 'HMAC', hash: 'SHA-512' }, false, ['sign'])
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(rawBody)))
+  return [...mac].map((b) => b.toString(16).padStart(2, '0')).join('')
+}
+
+/** Constant-time comparison, so the signature check doesn't leak how much of a guess was right. */
+function sameText(a: string, b: string): boolean {
+  if (a.length !== b.length) return false
+  let diff = 0
+  for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
+  return diff === 0
+}
+
+/** Guest details, extras and requests from a checkout or payment body (validated, snake_case for the RPC). */
+function checkoutArgs(body: Record<string, unknown>) {
   const guest = body.guest ?? {}
   if (typeof guest !== 'object' || Array.isArray(guest)) throw new ApiError(400, '"guest" must be an object with fullName, email and phone')
   onlyFields(guest as Record<string, unknown>, ['fullName', 'email', 'phone'])
@@ -758,14 +838,154 @@ app.post('/holds/:group/checkout', async (c) => {
     }
     return { service_id: line.serviceId, quantity: line.quantity }
   })
-  const res = await clientFor(auth?.token).rpc('complete_checkout', {
-    p_group: group, p_client_id: clientId,
+  return {
     p_guest_name: MAX_TEXT(g.fullName, 'guest.fullName', 120), p_guest_email: MAX_TEXT(g.email, 'guest.email', 254),
     p_guest_phone: MAX_TEXT(g.phone, 'guest.phone', 40),
     p_services: lines, p_special_requests: MAX_TEXT(body.specialRequests, 'specialRequests', 1000),
+  }
+}
+
+interface StartedPayment {
+  already_confirmed: boolean
+  booking?: Row
+  reused?: boolean
+  reference: string
+  amount: number
+  amount_subunit: number
+  currency: string
+  email: string
+  access_code: string | null
+  provider: 'paystack' | 'simulated'
+  expires_at: string
+}
+
+/**
+ * Pay now: POST { clientId, guest, services, specialRequests } (same as checkout).
+ * 201 { reference, amount, currency, email, provider, accessCode, expiresAt } — open Paystack's popup with
+ * accessCode (or the simulated one when provider is "simulated"). Asking again with the same total
+ * returns the same payment. A hold that is already booked → 200 { alreadyConfirmed: true, booking }.
+ */
+app.post('/holds/:group/payments', async (c) => {
+  const group = c.req.param('group')
+  if (!UUID.test(group)) throw new ApiError(400, 'Hold id must be a UUID')
+  const body = await jsonBody(c)
+  onlyFields(body, ['clientId', 'guest', 'services', 'specialRequests'])
+  const auth = await verifyUserToken(c)
+  const clientId = clientIdFrom(body.clientId, !auth)
+  const args = checkoutArgs(body)
+  const mode = paymentMode()
+  if (!mode) throw new ApiError(503, NO_PAYSTACK)
+
+  const res = await clientFor(auth?.token).rpc('start_payment', { p_group: group, p_client_id: clientId, ...args, p_provider: mode })
+  const p = must(res, 'hold') as unknown as StartedPayment
+  if (p.already_confirmed) return c.json(keysToCamel({ already_confirmed: true, booking: p.booking }))
+
+  let accessCode = p.access_code
+  if (mode === 'paystack' && !accessCode) {
+    const init = await paystack<{ access_code: string }>('/transaction/initialize', {
+      method: 'POST',
+      body: JSON.stringify({
+        email: p.email, amount: p.amount_subunit, currency: p.currency, reference: p.reference,
+        channels: ['card'], metadata: { hold_group: group },
+      }),
+    })
+    accessCode = init.access_code
+    // Service role: only the server records Paystack's checkout code (guests have no write access).
+    must(await admin.rpc('set_payment_access_code', { p_reference: p.reference, p_access_code: accessCode }), 'payment')
+  }
+  return c.json(keysToCamel({
+    already_confirmed: false, reference: p.reference, amount: p.amount, currency: p.currency, email: p.email,
+    provider: p.provider, access_code: accessCode, expires_at: p.expires_at, reused: p.reused ?? false,
+  }), p.reused ? 200 : 201)
+})
+
+interface ConfirmResult { outcome: 'confirmed' | 'already_confirmed' | 'needs_refund'; booking: Row | null; reason?: string | null }
+
+/** Record a verified payment (service role: only the server, after checking with Paystack, may do this). */
+async function confirmPaid(reference: string, amountSubunit: number | null, currency: string | null, providerRef: string | null) {
+  const res = await admin.rpc('confirm_paid_hold', {
+    p_reference: reference, p_amount_subunit: amountSubunit, p_currency: currency, p_provider_reference: providerRef,
   })
-  const booking = must(res, 'hold') as Row
-  return c.json(keysToCamel(booking), booking.already_confirmed ? 200 : 201)
+  return must(res, 'payment') as unknown as ConfirmResult
+}
+
+function paidAnswer(c: Context, r: ConfirmResult, reference: string) {
+  if (r.outcome === 'needs_refund') {
+    throw new ApiError(409, `Your payment went through, but we could not book the rooms: ${r.reason ?? 'they are no longer free'}. ` +
+      `You are owed a full refund; quote payment ${reference} if you contact us.`)
+  }
+  return c.json(keysToCamel({ status: 'paid', already_confirmed: r.outcome === 'already_confirmed', booking: r.booking }))
+}
+
+/**
+ * After the popup: POST { clientId, outcome? } → 200 { status: "paid", booking } | 202 { status: "pending" }.
+ * Declined → 402, paid-but-rooms-gone → 409, each with its own message. `outcome` (success | failed |
+ * closed) is only read for simulated payments; real ones are checked with Paystack.
+ */
+app.post('/payments/:reference/verify', async (c) => {
+  const reference = c.req.param('reference').toUpperCase()
+  if (!PAYMENT_REF.test(reference)) throw new ApiError(400, 'Payment references look like RVP- followed by 20 letters and digits')
+  const body = await jsonBody(c)
+  onlyFields(body, ['clientId', 'outcome'])
+  const auth = await verifyUserToken(c)
+  const clientId = clientIdFrom(body.clientId, !auth)
+  if (body.outcome !== undefined && !['success', 'failed', 'closed'].includes(body.outcome as string)) {
+    throw new ApiError(400, '"outcome" must be success, failed or closed')
+  }
+  // Only the browser (or account) that owns the hold may ask: get_payment says "not found" otherwise.
+  const mine = must(await clientFor(auth?.token).rpc('get_payment', { p_reference: reference, p_client_id: clientId }), 'payment') as unknown as
+    { status: string; amount: number; currency: string; provider: string; needs_refund: boolean; failure_reason: string | null }
+  if (mine.status === 'success') return paidAnswer(c, await confirmPaid(reference, null, null, null), reference)
+
+  if (mine.provider === 'simulated') {
+    if (paymentMode() !== 'simulated') throw new ApiError(409, 'This was a simulated test payment, and unverified payments are switched off on this server')
+    if (body.outcome === 'success') {
+      return paidAnswer(c, await confirmPaid(reference, Math.round(Number(mine.amount) * 100), mine.currency, `sim_${reference}`), reference)
+    }
+    if (body.outcome === 'failed') {
+      must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: 'Declined (simulated)' }), 'payment')
+      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or pay at the hotel.')
+    }
+    return c.json({ status: 'pending' }, 202)
+  }
+
+  if (!PAYSTACK_SECRET()) throw new ApiError(503, NO_PAYSTACK)
+  const trx = await paystack<{ id: number; status: string; amount: number; currency: string; gateway_response?: string }>(
+    `/transaction/verify/${encodeURIComponent(reference)}`)
+  if (trx.status === 'success') return paidAnswer(c, await confirmPaid(reference, trx.amount, trx.currency, String(trx.id)), reference)
+  if (trx.status === 'failed' || trx.status === 'reversed') {
+    must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: trx.gateway_response ?? trx.status }), 'payment')
+    throw new ApiError(402, `The payment did not go through${trx.gateway_response ? ` (${trx.gateway_response})` : ''}. ` +
+      'Nothing was charged and your rooms are still held: try again or pay at the hotel.')
+  }
+  // abandoned / ongoing / pending: not paid (yet). A later success still arrives through the webhook.
+  return c.json({ status: 'pending' }, 202)
+})
+
+/** Paystack's server-to-server notice. Signed with HMAC-SHA512 of the raw body; anything unsigned is refused. */
+app.post('/webhooks/paystack', async (c) => {
+  const secret = PAYSTACK_SECRET()
+  if (!secret) throw new ApiError(503, 'Webhooks need PAYSTACK_SECRET_KEY to check signatures')
+  const raw = await c.req.text()
+  if (raw.length > 100_000) throw new ApiError(413, 'Webhook body is too large')
+  const signature = c.req.header('x-paystack-signature') ?? ''
+  if (!sameText(signature.toLowerCase(), await paystackSignature(secret, raw))) throw new ApiError(401, 'Invalid Paystack signature')
+  let event: { event?: string; data?: { id?: number; reference?: string; amount?: number; currency?: string } }
+  try {
+    event = JSON.parse(raw)
+  } catch {
+    throw new ApiError(400, 'Webhook body must be JSON')
+  }
+  const ref = event.data?.reference?.toUpperCase() ?? ''
+  if (event.event !== 'charge.success' || !PAYMENT_REF.test(ref)) return c.json({ received: true, handled: false })
+  try {
+    const r = await confirmPaid(ref, event.data?.amount ?? null, event.data?.currency ?? null, event.data?.id ? String(event.data.id) : null)
+    return c.json({ received: true, handled: true, outcome: r.outcome })
+  } catch (e) {
+    // Not one of ours (another app on the same Paystack account): acknowledge so Paystack stops retrying.
+    if (e instanceof ApiError && e.status === 404) return c.json({ received: true, handled: false })
+    throw e
+  }
 })
 
 /** Reopen a confirmation: ?reference=RV-…&email=… (email optional for the signed-in guest who booked). */
@@ -782,11 +1002,11 @@ app.get('/bookings/lookup', async (c) => {
 
 // --- platform settings ------------------------------------------------------------------------
 
-/** Settings guests may see: { holdMinutes }. */
+/** Settings guests may see: { holdMinutes, onlinePayment } (onlinePayment: paystack | simulated | null = not set up). */
 app.get('/config', async (c) => {
   const rows = must(await clientFor().from('app_config').select('key, value').in('key', ['hold_minutes']), 'settings') as { key: string; value: unknown }[]
   const get = (k: string) => rows.find((r) => r.key === k)?.value
-  return c.json({ holdMinutes: Number(get('hold_minutes') ?? 15) })
+  return c.json({ holdMinutes: Number(get('hold_minutes') ?? 15), onlinePayment: paymentMode() })
 })
 
 app.patch('/admin/config', async (c) => {
@@ -976,7 +1196,7 @@ async function requireStaff(c: Context) {
 const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, reopens_on, is_active, created_at, ' +
   `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, ${PHOTO_SELECT}, ` +
   'amenities:room_type_amenities(amenity:amenities(name, sort_order)), ' +
-  'hotel:hotels(id, slug, name, city, country, cover_image, star_rating, is_active, ' +
+  'hotel:hotels(id, slug, name, city, country, cover_image, star_rating, is_active, currency, ' +
   'settings:hotel_settings(check_in_time, check_out_time)))'
 
 interface RawRoom extends Row {
@@ -1282,6 +1502,7 @@ const HOTEL_FIELDS: Record<string, FieldSpec> = {
   formattedAddress: { kind: 'text', max: 300, nullable: true },
   isActive: { kind: 'bool' },
   isFeatured: { kind: 'bool' },
+  currency: { kind: 'text', max: 3, min: 3 },
 }
 
 app.patch('/admin/hotels/:id', async (c) => {
@@ -1292,6 +1513,11 @@ app.patch('/admin/hotels/:id', async (c) => {
   if (('isActive' in body || 'isFeatured' in body) && role !== 'main_admin') {
     throw new ApiError(403, 'Only the main admin can activate, deactivate or feature a hotel')
   }
+  if ('currency' in body) {
+    if (role !== 'main_admin') throw new ApiError(403, "Only the main admin can change a hotel's currency")
+    body.currency = String(body.currency).toUpperCase()
+    if (!/^[A-Z]{3}$/.test(body.currency as string)) throw new ApiError(400, '"currency" must be a 3-letter code like USD or NGN')
+  }
   if (('latitude' in body) !== ('longitude' in body)) throw new ApiError(400, 'Send latitude and longitude together')
   if (body.isActive === false && body.isFeatured === true) throw new ApiError(400, 'An inactive hotel cannot be featured')
   // Deactivating takes the hotel off the featured list too.
@@ -1300,6 +1526,8 @@ app.patch('/admin/hotels/:id', async (c) => {
   if (res.error?.code === '23514' && /featured/.test(res.error.message ?? '')) {
     throw new ApiError(409, 'Activate the hotel before featuring it')
   }
+  // The payment-options trigger explains itself (e.g. online-only in a currency Paystack can't charge).
+  if (res.error?.code === '23514' && /Paystack/.test(res.error.message ?? '')) throw new ApiError(409, res.error.message!)
   if (!must(res, 'hotel')) throw new ApiError(404, 'Hotel not found')
   const full = must(await db.from('hotels_full').select('*').eq('id', id).single(), 'hotel')
   return c.json(keysToCamel(full))
@@ -1319,11 +1547,13 @@ app.patch('/admin/hotels/:id/settings', async (c) => {
     houseRules: { kind: 'text', max: 4000 },
     petsAllowed: { kind: 'bool' },
     smokingAllowed: { kind: 'bool' },
-    infantFee: { kind: 'number', min: 0, max: 10000 },
-    childFee: { kind: 'number', min: 0, max: 10000 },
-    teenFee: { kind: 'number', min: 0, max: 10000 },
+    infantFee: { kind: 'number', min: 0, max: 10_000_000 },
+    childFee: { kind: 'number', min: 0, max: 10_000_000 },
+    teenFee: { kind: 'number', min: 0, max: 10_000_000 },
     taxRate: { kind: 'number', min: 0, max: 50 },
     taxLabel: { kind: 'text', max: 60, min: 1 },
+    acceptPayAtHotel: { kind: 'bool' },
+    acceptOnlinePayment: { kind: 'bool' },
     extra: { kind: 'object' },
   })
   for (const k of ['infantFee', 'childFee', 'teenFee', 'taxRate'] as const) {
@@ -1331,7 +1561,12 @@ app.patch('/admin/hotels/:id/settings', async (c) => {
     if (typeof v === 'number' && Math.abs(Math.round(v * 100) - v * 100) > 1e-6) throw new ApiError(400, `"${k}" can have at most 2 decimals`)
   }
   const res = await db.from('hotel_settings').update(keysToSnake<Row>(body)).eq('hotel_id', id).select(SETTINGS_SELECT).maybeSingle()
-  if (res.error?.code === '23514') throw new ApiError(400, 'The infant age limit must be below the child age limit')
+  if (res.error?.code === '23514') {
+    const m = res.error.message ?? ''
+    if (/payment_option/.test(m)) throw new ApiError(400, 'Keep at least one way to pay: pay at the hotel or online')
+    if (/Paystack/.test(m)) throw new ApiError(409, m)
+    throw new ApiError(400, 'The infant age limit must be below the child age limit')
+  }
   const row = must(res, 'hotel settings') as unknown as Row | null
   if (!row) throw new ApiError(404, 'Hotel not found')
   return c.json(keysToCamel(shapeSettings(row)))
@@ -1343,7 +1578,7 @@ const SERVICE_PRICING = ['per_booking', 'per_night', 'per_guest', 'per_guest_nig
 const SERVICE_FIELDS: Record<string, FieldSpec> = {
   name: { kind: 'text', max: 80, min: 1 },
   description: { kind: 'text', max: 500 },
-  price: { kind: 'number', min: 0, max: 100_000 },
+  price: { kind: 'number', min: 0, max: 10_000_000 },
   pricing: { kind: 'enum', values: SERVICE_PRICING },
   isActive: { kind: 'bool' },
 }

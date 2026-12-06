@@ -48,6 +48,11 @@ plain text input). Never block a page because a key is missing.
   through `find_booking` (reference + email, or the guest's own account). Never require an address to
   book, never put the guest's email in a URL, and map each failure to its own message (see `describe`
   in `routes/public/book.tsx`).
+- Money is in the hotel's own `currency` (format with `money`/`moneyExact`/`moneyTotals` from
+  `lib/utils.ts`; never add amounts in different currencies). Pay now goes `start_payment` → Paystack
+  → `confirm_paid_hold` (service role only, from verify or the webhook); never confirm a payment from
+  the client's word, except simulated attempts while the server itself is in simulated mode.
+  `payment_transactions` is append-only: correct it with a new row (refund), never an update.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

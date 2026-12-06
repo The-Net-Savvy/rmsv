@@ -68,6 +68,13 @@ export const holdQuery = (group: string) => queryOptions({
   gcTime: 0,
 })
 
+/** How online payment works here: Paystack, simulated (demo / local dev) or not set up. */
+export const paymentModeQuery = () => queryOptions({
+  queryKey: ['config', 'payment-mode'],
+  queryFn: () => holdApi.paymentMode(),
+  staleTime: 5 * 60_000,
+})
+
 export const holdMinutesQuery = () => queryOptions({
   queryKey: ['config', 'hold-minutes'],
   queryFn: () => holdApi.holdMinutes(),

@@ -10,6 +10,8 @@ export interface Room {
   location: string
   category: RoomCategory
   price: number
+  /** ISO code of the hotel's currency; missing = USD (demo rooms saved before Stage 10). */
+  currency?: string
   rating: number
   capacity: number
   image: string
@@ -61,6 +63,10 @@ export interface Booking {
   checkOut: string // YYYY-MM-DD (exclusive)
   status: BookingStatus
   total: number
+  /** The hotel's currency at booking time; missing = USD. */
+  currency?: string
+  paymentStatus?: PaymentStatus
+  paymentMethod?: PaymentMethod | null
   notes: string | null
   createdAt: string
   /** Human-friendly reference, e.g. RV-1A2B3C4D (Supabase mode). */
@@ -161,7 +167,7 @@ export interface AdminRoom {
   createdAt: string
   hotel: {
     id: string; slug: string; name: string; city: string; country: string; coverImage: string | null; starRating: number | null
-    rating: number | null; isActive: boolean; settings: { checkInTime: string; checkOutTime: string } | null
+    rating: number | null; isActive: boolean; currency: string; settings: { checkInTime: string; checkOutTime: string } | null
   }
   roomType: {
     id: string; name: string; description: string; basePrice: number; maxAdults: number; maxChildren: number
@@ -186,6 +192,9 @@ export interface AdminBooking {
   checkOut: string
   status: BookingStatus
   total: number
+  currency: string
+  paymentStatus: PaymentStatus
+  paymentMethod: PaymentMethod | null
   notes: string | null
   createdAt: string
   checkedInAt: string | null
@@ -219,6 +228,9 @@ export interface HotelSettings {
   /** Percent added to rooms + child fees + extras. */
   taxRate: number
   taxLabel: string
+  /** How guests may pay (at least one stays on). Online also needs a currency Paystack charges. */
+  acceptPayAtHotel: boolean
+  acceptOnlinePayment: boolean
   extra: Record<string, unknown>
   updatedAt?: string
 }
@@ -236,6 +248,8 @@ export interface ContentHotel {
   coverImage: string | null
   isActive: boolean
   isFeatured: boolean
+  /** ISO 4217: every price at this hotel is in it. Only the main admin changes it. */
+  currency: string
   latitude: number | null
   longitude: number | null
   placeId: string | null
@@ -248,7 +262,7 @@ export interface ContentHotel {
 }
 export type HotelPatch = Partial<Pick<ContentHotel,
   'name' | 'description' | 'address' | 'city' | 'country' | 'starRating' | 'coverImage' |
-  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured'>>
+  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured' | 'currency'>>
 
 export interface RoomPhoto {
   id: string
@@ -340,6 +354,7 @@ export interface PublicHotel {
   starRating: number | null
   coverImage: string | null
   isFeatured: boolean
+  currency: string
   latitude: number | null
   longitude: number | null
   formattedAddress: string | null
@@ -383,7 +398,7 @@ export interface HotelPage extends PublicHotel {
 }
 
 export interface RoomTypePage extends PublicRoomType {
-  hotel: Pick<PublicHotel, 'id' | 'slug' | 'name' | 'city' | 'country' | 'starRating' | 'coverImage'> & { settings: HotelSettings | null }
+  hotel: Pick<PublicHotel, 'id' | 'slug' | 'name' | 'city' | 'country' | 'starRating' | 'coverImage' | 'currency'> & { settings: HotelSettings | null }
   /** Extras the hotel offers (to add to the stay). */
   services: PublicService[]
 }
@@ -415,6 +430,8 @@ export interface HotelQuery {
   pageSize?: number
   minPrice?: number
   maxPrice?: number
+  /** The currency minPrice/maxPrice are in (default USD); hotels in other currencies drop out of a price filter. */
+  currency?: string
   minStars?: number
   minRating?: number
   amenities?: string[]
@@ -447,7 +464,7 @@ export interface Hold {
   secondsLeft: number
   holdMinutes: number
   references: string[]
-  hotel: { id: string; slug: string; name: string; city: string }
+  hotel: { id: string; slug: string; name: string; city: string; currency: string }
   roomType: { id: string; name: string; basePrice: number }
   checkIn: string
   checkOut: string
@@ -460,6 +477,9 @@ export interface Hold {
   servicesTotal: number
   taxTotal: number
   total: number
+  currency: string
+  /** How this hotel takes payment right now (online also needs a currency Paystack charges). */
+  paymentOptions: { payAtHotel: boolean; online: boolean }
 }
 
 export interface HoldRequest {
@@ -489,8 +509,8 @@ export interface BookingConfirmation {
   reference: string
   references: string[]
   status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'failed' | 'expired'
-  paymentStatus: 'unpaid' | 'paid' | 'refunded'
-  paymentMethod: 'pay_at_hotel' | 'online' | null
+  paymentStatus: PaymentStatus
+  paymentMethod: PaymentMethod | null
   confirmedAt: string
   hotel: {
     id: string; slug: string; name: string; address: string; city: string; country: string; coverImage: string | null
@@ -515,3 +535,28 @@ export interface BookingConfirmation {
   /** true when this was a repeated submit of a booking that was already confirmed. */
   alreadyConfirmed?: boolean
 }
+
+/* ---------------------------------------------------------------- payments (Stage 10) */
+
+export type PaymentStatus = 'unpaid' | 'paid' | 'refunded'
+export type PaymentMethod = 'pay_at_hotel' | 'online'
+/** How this backend takes online payment: real Paystack, a simulated popup, or not at all. */
+export type OnlinePaymentMode = 'paystack' | 'simulated' | null
+
+/** A payment opened for a hold: the amount is the hold's own total, set by the server. */
+export interface PaymentStart {
+  reference: string
+  amount: number
+  currency: string
+  email: string
+  provider: 'paystack' | 'simulated'
+  /** Paystack's checkout code (provider "paystack"): the popup resumes it. */
+  accessCode: string | null
+  expiresAt: string
+  reused: boolean
+}
+/** What the guest did in the popup; only simulated payments send it, real ones are checked with Paystack. */
+export type PaymentOutcome = 'success' | 'failed' | 'closed'
+export type PaymentResult =
+  | { status: 'paid'; booking: BookingConfirmation; alreadyConfirmed: boolean }
+  | { status: 'pending' }
