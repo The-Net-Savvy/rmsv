@@ -1,18 +1,19 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { CalendarDays, Clock, Hotel, ReceiptText, RotateCcw, ShieldCheck, Users } from 'lucide-react'
-import { Button, Card, ErrorNote, Field, Input, Textarea } from '../../components/ui'
+import { CalendarDays, Clock, CreditCard, Hotel, ReceiptText, RotateCcw, ShieldCheck, Users } from 'lucide-react'
+import { Button, Card, ErrorNote, Field, Input, Modal, Textarea } from '../../components/ui'
 import { Breadcrumb, LoadingSpinner } from '../../components/shared'
 import { ExtrasPicker, PriceSummary, type ChosenExtras } from '../../components/public/PriceSummary'
 import { useAuth } from '../../lib/auth'
 import { bookedReference, clearDraft, loadDraft, rememberBooking, saveDraft } from '../../lib/checkout'
 import { announceReleased, holdApi, holdOrigin } from '../../lib/hold'
 import { ApiRequestError } from '../../lib/http'
-import { holdQuery, roomTypeQuery } from '../../lib/public-queries'
+import { openPaystack } from '../../lib/paystack'
+import { holdQuery, paymentModeQuery, roomTypeQuery } from '../../lib/public-queries'
 import { nightsLabel, staySearch, type StaySearch } from '../../lib/search'
 import { toast } from '../../lib/toast'
-import type { CheckoutGuest, Hold } from '../../lib/types'
+import type { BookingConfirmation, CheckoutGuest, CheckoutRequest, Hold, PaymentMethod, PaymentOutcome, PaymentStart } from '../../lib/types'
 import { cn, fmtDate, moneyExact, nightsBetween } from '../../lib/utils'
 
 const routeApi = getRouteApi('/_public/book')
@@ -52,15 +53,16 @@ function guestProblem(g: CheckoutGuest): string | null {
 }
 
 /** What went wrong at checkout, in the guest's terms: never just "dates unavailable". */
-type Failure = { kind: 'ended' | 'missing' | 'conflict' | 'input' | 'session' | 'network' | 'other'; message: string }
+type Failure = { kind: 'ended' | 'missing' | 'conflict' | 'input' | 'session' | 'network' | 'declined' | 'closed' | 'other'; message: string }
 function describe(err: unknown): Failure {
   if (!(err instanceof ApiRequestError)) return { kind: 'other', message: err instanceof Error ? err.message : 'Something went wrong' }
   switch (err.status) {
     case 0: return { kind: 'network', message: "We couldn't reach Roomsville, so nothing was booked. Your rooms are still held: check your connection and try again." }
     case 400: return { kind: 'input', message: err.message }
+    case 402: return { kind: 'declined', message: err.message } // the card was declined: nothing charged, rooms still held
     case 401: return { kind: 'session', message: 'Your sign-in session has expired. Sign in again to book with your account, or sign out to book as a guest.' }
     case 404: return { kind: 'missing', message: 'This hold no longer belongs to this browser or account, so it cannot be booked here.' }
-    case 409: return { kind: 'conflict', message: err.message } // hotel inactive, room taken
+    case 409: return { kind: 'conflict', message: err.message } // hotel inactive, room taken, option not offered, paid but rooms gone
     case 410: return { kind: 'ended', message: err.message } // hold expired or released
     default: return { kind: 'other', message: err.message }
   }
@@ -80,7 +82,10 @@ function HeldBooking({ group }: { group: string }) {
   const { data: hold, error, isPending, dataUpdatedAt, refetch } = useQuery(holdQuery(group))
   const secondsLeft = useSecondsLeft(hold, dataUpdatedAt)
   const [ended, setEnded] = useState<string | null>(null)
-  const expired = !!hold && secondsLeft === 0
+  // While the guest is in the payment window the page stays: a payment made as the hold runs out
+  // is still checked (the server re-takes the rooms if they are free, or flags a refund).
+  const [paying, setPaying] = useState(false)
+  const expired = !!hold && secondsLeft === 0 && !paying
   const target = selectionFor(hold, group)
 
   // When the hold runs out its rooms are open again: refresh availability everywhere.
@@ -124,21 +129,26 @@ function HeldBooking({ group }: { group: string }) {
           {low ? '. Finish soon or the rooms open up for other guests.' : `. Nobody else can book ${hold.rooms === 1 ? 'it' : 'them'} in that time.`}
         </p>
       </div>
-      <Checkout hold={hold} group={group} target={target} onEnded={setEnded}
+      <Checkout hold={hold} group={group} target={target} onEnded={setEnded} onPaying={setPaying}
         onBooked={(reference) => void navigate({ to: '/booking/$reference', params: { reference } })} />
     </Shell>
   )
 }
 
-function Checkout({ hold, group, target, onEnded, onBooked }: {
+function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   hold: Hold; group: string; target: { roomTypeId: string; search: StaySearch } | null
-  onEnded: (message: string) => void; onBooked: (reference: string) => void
+  onEnded: (message: string) => void; onPaying: (paying: boolean) => void; onBooked: (reference: string) => void
 }) {
   const qc = useQueryClient()
   const navigate = useNavigate()
   const { user } = useAuth()
   const profile = user?.role === 'user' ? user.profile : null
   const { data: room } = useQuery(roomTypeQuery(hold.roomType.id))
+  const { data: payMode, isPending: modePending } = useQuery(paymentModeQuery())
+  const onlineWorks = hold.paymentOptions.online && !!payMode
+  const [method, setMethod] = useState<PaymentMethod | null>(null)
+  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : hold.paymentOptions.payAtHotel ? 'pay_at_hotel' : null)
+  const [simulated, setSimulated] = useState<PaymentStart | null>(null)
 
   // The form survives a reload (sessionStorage); a signed-in guest starts from their profile.
   const saved = useMemo(() => loadDraft(group), [group])
@@ -157,30 +167,65 @@ function Checkout({ hold, group, target, onEnded, onBooked }: {
   const stay = { checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults, children: hold.children, childAges: hold.childAges }
   const set = (k: keyof CheckoutGuest) => (e: { target: { value: string } }) => { setGuest((g) => ({ ...g, [k]: e.target.value })); setFailure(null) }
 
+  function finish(booking: BookingConfirmation, alreadyConfirmed: boolean) {
+    clearDraft(group)
+    rememberBooking(group, booking.reference, booking.guest.email)
+    if (alreadyConfirmed) toast.info(`${booking.reference} was already confirmed (this was a repeat attempt), so nothing was booked twice`)
+    else toast.success(booking.paymentStatus === 'paid' ? `Paid and booked: ${booking.reference} at ${booking.hotel.name}` : `Booked: ${booking.reference} at ${booking.hotel.name}`)
+    void qc.invalidateQueries({ queryKey: ['public'] })
+    onBooked(booking.reference)
+  }
+
+  function fail(err: unknown) {
+    const f = describe(err)
+    onPaying(false)
+    setSimulated(null)
+    if (f.kind === 'ended') return onEnded(f.message)
+    setFailure(f)
+    setSubmitting(false)
+  }
+
   async function submit(e: FormEvent) {
     e.preventDefault()
     const problem = guestProblem(guest)
     if (problem) return setFailure({ kind: 'input', message: problem })
     if (requests.length > 1000) return setFailure({ kind: 'input', message: 'Special requests can be at most 1000 characters' })
+    if (!chosen) return setFailure({ kind: 'other', message: 'This hotel only takes online payment, and online payment is not set up on this site yet.' })
     setSubmitting(true)
     setFailure(null)
+    const req: CheckoutRequest = {
+      guest: { fullName: guest.fullName.trim(), email: guest.email.trim(), phone: guest.phone.trim() },
+      services: Object.entries(extras).map(([serviceId, quantity]) => ({ serviceId, quantity })),
+      specialRequests: requests.trim() || undefined,
+    }
     try {
-      const booking = await holdApi.checkout(group, {
-        guest: { fullName: guest.fullName.trim(), email: guest.email.trim(), phone: guest.phone.trim() },
-        services: Object.entries(extras).map(([serviceId, quantity]) => ({ serviceId, quantity })),
-        specialRequests: requests.trim() || undefined,
-      })
-      clearDraft(group)
-      rememberBooking(group, booking.reference, booking.guest.email)
-      if (booking.alreadyConfirmed) toast.info(`${booking.reference} was already confirmed (this was a repeat attempt), so nothing was booked twice`)
-      else toast.success(`Booked: ${booking.reference} at ${booking.hotel.name}`)
-      void qc.invalidateQueries({ queryKey: ['public'] })
-      onBooked(booking.reference)
+      if (chosen === 'pay_at_hotel') {
+        const booking = await holdApi.checkout(group, req)
+        return finish(booking, !!booking.alreadyConfirmed)
+      }
+      const started = await holdApi.startPayment(group, req)
+      if ('alreadyConfirmed' in started) return finish(started.booking, true) // hold.ts drops the flag from a fresh start
+      onPaying(true)
+      if (started.provider === 'simulated') return setSimulated(started) // the modal below reports what the guest chose
+      await settle(started.reference, await openPaystack(started.accessCode ?? ''))
     } catch (err) {
-      const f = describe(err)
-      if (f.kind === 'ended') return onEnded(f.message)
-      setFailure(f)
+      fail(err)
+    }
+  }
+
+  /** After the popup: the server decides whether it was paid. */
+  async function settle(reference: string, outcome: PaymentOutcome) {
+    setSimulated(null)
+    try {
+      const result = await holdApi.verifyPayment(reference, outcome)
+      if (result.status === 'paid') return finish(result.booking, result.alreadyConfirmed)
+      onPaying(false)
       setSubmitting(false)
+      setFailure({ kind: 'closed', message: outcome === 'closed'
+        ? 'The payment window was closed before paying. Nothing was charged and your rooms are still held: pay now or choose pay at the hotel.'
+        : 'Paystack has not confirmed this payment yet. If you were charged, the booking confirms itself within a few minutes; otherwise try again.' })
+    } catch (err) {
+      fail(err)
     }
   }
 
@@ -239,18 +284,26 @@ function Checkout({ hold, group, target, onEnded, onBooked }: {
         </Card>
 
         {room?.services && room.services.length > 0 && (
-          <Card className="p-6"><ExtrasPicker services={room.services} value={extras} onChange={setExtras} /></Card>
+          <Card className="p-6"><ExtrasPicker services={room.services} currency={room.hotel.currency} value={extras} onChange={setExtras} /></Card>
         )}
 
         <Card className="space-y-3 p-6">
           <h2 className="text-lg font-semibold text-strong">Payment</h2>
-          <div className="flex items-start gap-3 rounded-2xl border border-primary bg-primary-soft p-4">
-            <ReceiptText className="mt-0.5 size-5 shrink-0 text-primary" />
-            <div className="text-sm">
-              <p className="font-semibold text-strong">Pay at the hotel</p>
-              <p className="text-muted">Nothing is charged now. You pay {hold.hotel.name} during your stay. Online card payment is coming soon.</p>
-            </div>
+          <div role="radiogroup" aria-label="How you pay" className="grid gap-3">
+            {hold.paymentOptions.online && (
+              <PayOption icon={CreditCard} title="Pay now by card" selected={chosen === 'online'} disabled={!onlineWorks || submitting}
+                onSelect={() => { setMethod('online'); setFailure(null) }}
+                text={modePending ? 'Checking online payment…'
+                  : !payMode ? 'Online payment is not set up on this site yet (no Paystack key), so this option is off.'
+                  : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
+            )}
+            {hold.paymentOptions.payAtHotel && (
+              <PayOption icon={ReceiptText} title="Pay at the hotel" selected={chosen === 'pay_at_hotel'} disabled={submitting}
+                onSelect={() => { setMethod('pay_at_hotel'); setFailure(null) }}
+                text={`Nothing is charged now. You pay ${hold.hotel.name} in ${hold.currency} during your stay.`} />
+            )}
           </div>
+          {!hold.paymentOptions.online && <p className="text-xs text-subtle">{hold.hotel.name} doesn't take online payment{(['NGN', 'GHS', 'ZAR', 'KES', 'USD'].includes(hold.currency)) ? '' : ` (Paystack can't charge ${hold.currency})`}.</p>}
           {policy && <p className="text-sm text-muted"><span className="font-medium text-text">Cancellation: </span>{policy}</p>}
         </Card>
 
@@ -261,7 +314,7 @@ function Checkout({ hold, group, target, onEnded, onBooked }: {
           </div>
         )}
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" size="lg" loading={submitting} disabled={releasing}>Confirm booking</Button>
+          <Button type="submit" size="lg" loading={submitting} disabled={releasing || !chosen}>{chosen === 'online' ? 'Pay now' : 'Confirm booking'}</Button>
           <Button type="button" size="lg" variant="outline" loading={releasing} disabled={submitting} onClick={() => void chooseOtherDates()}>Choose other dates</Button>
         </div>
       </div>
@@ -270,30 +323,73 @@ function Checkout({ hold, group, target, onEnded, onBooked }: {
         <Card className="sticky top-24 space-y-3 p-5">
           <h2 className="font-semibold text-strong">Price</h2>
           {room
-            ? <PriceSummary roomTypeId={room.id} nightlyRate={Number(room.basePrice)} settings={room.hotel.settings} services={room.services ?? []} stay={stay} extras={extras} />
+            ? <PriceSummary roomTypeId={room.id} nightlyRate={Number(room.basePrice)} currency={room.hotel.currency} settings={room.hotel.settings} services={room.services ?? []} stay={stay} extras={extras} />
             : (
               <dl className="space-y-2 text-sm">
-                <Line label={`${hold.rooms > 1 ? `${hold.rooms} rooms × ` : ''}${nightsLabel(nights)} at ${moneyExact(hold.roomType.basePrice)}`} value={hold.roomTotal} />
-                {hold.childFees > 0 && <Line label="Child fees" value={hold.childFees} />}
-                <Line label="Taxes" value={hold.taxTotal} />
+                <Line label={`${hold.rooms > 1 ? `${hold.rooms} rooms × ` : ''}${nightsLabel(nights)} at ${moneyExact(hold.roomType.basePrice, hold.currency)}`} value={hold.roomTotal} currency={hold.currency} />
+                {hold.childFees > 0 && <Line label="Child fees" value={hold.childFees} currency={hold.currency} />}
+                <Line label="Taxes" value={hold.taxTotal} currency={hold.currency} />
                 <div className="flex items-baseline justify-between border-t border-border pt-3">
                   <dt className="font-semibold text-strong">Total</dt>
-                  <dd className="text-xl font-bold text-strong">{moneyExact(hold.total)}</dd>
+                  <dd className="text-xl font-bold text-strong">{moneyExact(hold.total, hold.currency)}</dd>
                 </div>
               </dl>
             )}
           <p className="flex items-center gap-1.5 text-xs text-subtle"><ShieldCheck className="size-3.5 text-success" /> The hotel's own rates, fees and taxes. Your booking is priced again on our server.</p>
         </Card>
       </aside>
+      <SimulatedPaystack payment={simulated} onDone={(outcome) => simulated && void settle(simulated.reference, outcome)} />
     </form>
   )
 }
 
-function Line({ label, value }: { label: string; value: number }) {
+function PayOption({ icon: Icon, title, text, selected, disabled, onSelect }: {
+  icon: typeof CreditCard; title: string; text: string; selected: boolean; disabled?: boolean; onSelect: () => void
+}) {
+  return (
+    <button type="button" role="radio" aria-checked={selected} disabled={disabled} onClick={onSelect}
+      className={cn('flex items-start gap-3 rounded-2xl border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-60',
+        selected ? 'border-primary bg-primary-soft' : 'border-border hover:border-border-strong')}>
+      <Icon className={cn('mt-0.5 size-5 shrink-0', selected ? 'text-primary' : 'text-muted')} />
+      <span className="text-sm">
+        <span className="block font-semibold text-strong">{title}</span>
+        <span className="block text-muted">{text}</span>
+      </span>
+    </button>
+  )
+}
+
+/**
+ * Demo mode and local development without a Paystack key: a stand-in for Paystack's window.
+ * The choice goes to the server (or demo backend), which records the outcome like a real one.
+ */
+function SimulatedPaystack({ payment, onDone }: { payment: PaymentStart | null; onDone: (outcome: PaymentOutcome) => void }) {
+  return (
+    <Modal open={!!payment} onClose={() => onDone('closed')} title="Paystack · test payment">
+      {payment && (
+        <div className="space-y-4 text-sm">
+          <p className="rounded-2xl bg-warning-soft px-4 py-3 text-warning">Simulated: no real card is charged. Pick how the payment should end.</p>
+          <dl className="space-y-1.5">
+            <div className="flex justify-between gap-3"><dt className="text-muted">Amount</dt><dd className="text-lg font-bold text-strong">{moneyExact(payment.amount, payment.currency)}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted">Email</dt><dd className="text-text">{payment.email}</dd></div>
+            <div className="flex justify-between gap-3"><dt className="text-muted">Reference</dt><dd className="font-mono text-text">{payment.reference}</dd></div>
+          </dl>
+          <div className="flex flex-wrap justify-end gap-2 pt-2">
+            <Button type="button" variant="ghost" onClick={() => onDone('closed')}>Close window</Button>
+            <Button type="button" variant="outline" onClick={() => onDone('failed')}>Decline card</Button>
+            <Button type="button" variant="success" onClick={() => onDone('success')}>Pay {moneyExact(payment.amount, payment.currency)}</Button>
+          </div>
+        </div>
+      )}
+    </Modal>
+  )
+}
+
+function Line({ label, value, currency }: { label: string; value: number; currency: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
       <dt className="text-muted">{label}</dt>
-      <dd className="font-medium text-text">{moneyExact(value)}</dd>
+      <dd className="font-medium text-text">{moneyExact(value, currency)}</dd>
     </div>
   )
 }

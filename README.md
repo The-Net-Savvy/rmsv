@@ -109,12 +109,28 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > bookings (status 2): guest name, email and phone (a signed-in guest's profile fills blanks; no
 > address needed), extras (`booking_services`, priced by the triggers: per-stay and per-night extras
 > on the first room, per-guest ones on every room, so the total matches the quote) and special
-> requests. Until online payment (Stage 10) every booking is `payment_method = pay_at_hotel`,
-> `payment_status = unpaid`. The group is locked while it runs, so a repeated submit returns the
+> requests. Checkout is the pay-at-hotel path (`payment_method = pay_at_hotel`, `payment_status =
+> unpaid`); it is refused (`RVP01`, 409) when the hotel only takes online payment. The group is locked while it runs, so a repeated submit returns the
 > same booking with `already_confirmed`. Errors name the cause: hold expired (RVH03) or released
 > (RVH04) → 410, hotel inactive (RVH01) → 409, bad guest details → 400. `find_booking` reopens a
 > confirmation by reference + email, or for the signed-in guest who made it. The checkout form is
 > kept in sessionStorage per hold.
+
+> **Currency and payments (since Stage 10a):** every hotel has one `currency` (ISO code, default
+> USD); its rates, fees, extras, quotes and bookings are in it (a trigger copies it onto bookings).
+> Only the main admin changes it, and not while confirmed bookings or live holds exist (`RVC01`,
+> 409); amounts are not converted. `hotel_settings.accept_pay_at_hotel` / `accept_online_payment`
+> choose how guests pay (at least one; online needs a currency Paystack charges: NGN, GHS, ZAR, KES,
+> USD). Pay now: `start_payment` checks the hold like checkout, saves the guest details and opens
+> one `payment_attempts` row (`RVP-…` reference, amount from the server's own total; an open
+> attempt with the same amount is reused). The Edge Function initialises it with Paystack and the
+> browser opens Paystack's popup; `/payments/:ref/verify` and the `charge.success` webhook both
+> call `confirm_paid_hold` (service role only), which checks amount and currency, confirms the hold
+> (`payment_status = paid`), and if the rooms were lost in the meantime marks `needs_refund`
+> instead of booking. Every success writes one row to `payment_transactions`, an append-only
+> ledger (updates and deletes raise 42501). Without `PAYSTACK_SECRET_KEY` online payment is
+> refused (503) unless `PAYSTACK_ALLOW_UNVERIFIED_DEV=true` on a local stack, which shows a
+> simulated popup (pay / decline / close); demo mode always simulates it.
 
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
@@ -135,8 +151,8 @@ RLS decides what each caller sees.
 | GET | `/admin/rooms`, `/admin/rooms/:id` | staff | Physical rooms with room type and hotel (RLS: a hotel admin sees only their hotels) |
 | PATCH | `/admin/rooms/:id` | staff | `{ status, reopensOn? }`; a reopen date needs maintenance and must be after today; making a room available clears it |
 | GET | `/admin/hotels`, `/admin/hotels/:id` | staff | Hotels the caller manages (main admin: all, inactive too) with settings and unit counts; detail adds room types with photos, services, amenities |
-| PATCH | `/admin/hotels/:id` | staff | Details, address, `latitude`+`longitude`, `placeId`, `formattedAddress`; `isActive` / `isFeatured` main admin only (deactivating also unfeatures) |
-| PATCH | `/admin/hotels/:id/settings` | staff | `checkInTime`, `checkOutTime` (HH:MM), `infantMaxAge` < `childMaxAge`, `minCheckInAge`, `cancellationPolicy`, `houseRules`, `petsAllowed`, `smokingAllowed`, `extra` |
+| PATCH | `/admin/hotels/:id` | staff | Details, address, `latitude`+`longitude`, `placeId`, `formattedAddress`; `isActive` / `isFeatured` / `currency` main admin only (deactivating also unfeatures; currency is locked while bookings or holds exist, 409) |
+| PATCH | `/admin/hotels/:id/settings` | staff | `checkInTime`, `checkOutTime` (HH:MM), `infantMaxAge` < `childMaxAge`, `minCheckInAge`, `cancellationPolicy`, `houseRules`, `petsAllowed`, `smokingAllowed`, `acceptPayAtHotel`, `acceptOnlinePayment` (at least one; online needs a Paystack currency), `extra` |
 | POST / PATCH / DELETE | `/admin/hotels/:id/services`, `/admin/services/:id` | staff | Services (extras) of a hotel; a service on bookings can't be deleted (409), switch it off |
 | POST | `/admin/room-types/:id/images` | staff | Multipart `file` (+ `alt`): JPEG/PNG/WebP/AVIF ≤ 5 MB, stored in `room-images` with the caller's token |
 | PATCH / DELETE | `/admin/room-images/:id` | staff | `{ sortOrder }` (0 = cover) or `{ alt }`; delete also removes the stored file |
@@ -147,7 +163,7 @@ RLS decides what each caller sees.
 | PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
 | GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
-| GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice`, `minStars`, `minRating`, `amenities` (codes, all required), `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50). With a stay (below) only hotels with enough free rooms for the party, each with `availableRooms` |
+| GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice` (in `currency`, default USD: a price filter only lists hotels in that currency), `minStars`, `minRating`, `amenities` (codes, all required), `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50). With a stay (below) only hotels with enough free rooms for the party, each with `availableRooms` |
 | GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (room count, `images` and `photos`) + services + `settings` + `reviews`. With a stay, each room type has `availableRooms` and `fitsParty` |
 | GET | `/hotels/:idOrSlug/room-types` | optional | Room types of a hotel |
 | GET | `/room-types/:id` | optional | One room type with its hotel and hotel settings; with a stay, `availableRooms` and `fitsParty` |
@@ -157,8 +173,11 @@ RLS decides what each caller sees.
 | GET | `/holds/:group` | optional | `?clientId=` (or a guest token): the caller's live hold; 404 if not theirs, 410 if expired or released |
 | DELETE | `/holds/:group` | optional | `?clientId=` (or a guest token): release it → `{ released }` (repeat-safe) |
 | POST | `/holds/:group/checkout` | optional | `{ clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }], specialRequests }` → 201 confirmation (pay at the hotel); a repeat → 200 with `alreadyConfirmed`; 410 hold over, 409 hotel inactive, 400 names the bad field |
+| POST | `/holds/:group/payments` | optional | Same body as checkout → 201 `{ reference, amount, currency, email, provider, accessCode, expiresAt }` (200 when an open attempt is reused, or `{ alreadyConfirmed, booking }`); 409 when the hotel doesn't take online payment; 503 when online payment isn't configured |
+| POST | `/payments/:reference/verify` | optional | `{ clientId, outcome? }` (`outcome` only for simulated payments) → 200 `{ status: 'paid', booking }`; 202 still pending; 402 declined; 409 paid but the rooms were taken (refund due, names the reference) |
+| POST | `/webhooks/paystack` | Paystack signature | `x-paystack-signature` = HMAC SHA512 of the raw body; `charge.success` confirms the hold like verify; 401 on a bad signature |
 | GET | `/bookings/lookup` | optional | `?reference=RV-…&email=…` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
-| GET | `/config` | none | `{ holdMinutes }` |
+| GET | `/config` | none | `{ holdMinutes, onlinePayment }` (`paystack`, `simulated` or `null`) |
 | PATCH | `/admin/config` | main admin | `{ holdMinutes }` (1–60) |
 | GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
 | GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
@@ -178,7 +197,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 191 end-to-end checks against the local stack
+npm run api:test          # 221 end-to-end checks against the local stack
 npm run pricing:test      # the client's pricing rules against the worked examples (no stack needed)
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint

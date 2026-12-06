@@ -10,7 +10,7 @@ import { cn, money, moneyExact, nightsBetween } from '../../lib/utils'
 export type ChosenExtras = Record<string, number> // serviceId → quantity
 
 /** Extras the guest can add, each with a quantity (1–20). */
-export function ExtrasPicker({ services, value, onChange }: { services: PublicService[]; value: ChosenExtras; onChange: (v: ChosenExtras) => void }) {
+export function ExtrasPicker({ services, currency, value, onChange }: { services: PublicService[]; currency: string; value: ChosenExtras; onChange: (v: ChosenExtras) => void }) {
   if (services.length === 0) return null
   const set = (id: string, qty: number | null) => {
     const next = { ...value }
@@ -30,7 +30,7 @@ export function ExtrasPicker({ services, value, onChange }: { services: PublicSe
               <input type="checkbox" checked={on} onChange={(e) => set(s.id, e.target.checked ? 1 : null)} className="size-4 accent-[var(--color-primary)]" />
               <span className="min-w-0">
                 <span className="block font-medium text-text">{s.name}</span>
-                <span className="block text-xs text-muted">{money(Number(s.price))} {SERVICE_PRICING_LABEL[s.pricing]}</span>
+                <span className="block text-xs text-muted">{money(Number(s.price), currency)} {SERVICE_PRICING_LABEL[s.pricing]}</span>
               </span>
             </label>
             {on && (
@@ -55,8 +55,8 @@ const BAND_LABEL = { infant: ['infant', 'infants'], child: ['child', 'children']
  * The price of a stay. Shown at once from the shared rules (src/lib/pricing.ts), then confirmed by
  * the server's quote, which wins if the two ever disagree.
  */
-export function PriceSummary({ roomTypeId, nightlyRate, settings, services, stay, extras }: {
-  roomTypeId: string; nightlyRate: number; settings: HotelSettings | null; services: PublicService[]; stay: Stay; extras: ChosenExtras
+export function PriceSummary({ roomTypeId, nightlyRate, currency, settings, services, stay, extras }: {
+  roomTypeId: string; nightlyRate: number; currency: string; settings: HotelSettings | null; services: PublicService[]; stay: Stay; extras: ChosenExtras
 }) {
   const nights = nightsBetween(stay.checkIn, stay.checkOut)
   const childAges = stay.childAges ?? []
@@ -86,19 +86,19 @@ export function PriceSummary({ roomTypeId, nightlyRate, settings, services, stay
   return (
     <div className="space-y-3 border-t border-border pt-4">
       <dl className="space-y-2 text-sm">
-        <Row label={`${moneyExact(p.nightlyRate)} × ${nightsLabel(nights)}${p.rooms > 1 ? ` × ${p.rooms} rooms` : ''}`} value={moneyExact(p.roomTotal)} />
+        <Row label={`${moneyExact(p.nightlyRate, currency)} × ${nightsLabel(nights)}${p.rooms > 1 ? ` × ${p.rooms} rooms` : ''}`} value={moneyExact(p.roomTotal, currency)} />
         {p.childBands.filter((b) => b.count > 0).map((b) => (
           <Row key={b.band}
-            label={`${b.count} ${BAND_LABEL[b.band][b.count === 1 ? 0 : 1]}${b.feePerNight > 0 ? ` × ${moneyExact(b.feePerNight)} × ${nightsLabel(nights)}` : ''}`}
-            value={b.feePerNight > 0 ? moneyExact(b.total) : 'Free'} />
+            label={`${b.count} ${BAND_LABEL[b.band][b.count === 1 ? 0 : 1]}${b.feePerNight > 0 ? ` × ${moneyExact(b.feePerNight, currency)} × ${nightsLabel(nights)}` : ''}`}
+            value={b.feePerNight > 0 ? moneyExact(b.total, currency) : 'Free'} />
         ))}
         {p.services.map((s) => (
-          <Row key={s.id ?? s.name} label={`${s.name}${s.quantity > 1 ? ` × ${s.quantity}` : ''}`} value={moneyExact(s.total)} />
+          <Row key={s.id ?? s.name} label={`${s.name}${s.quantity > 1 ? ` × ${s.quantity}` : ''}`} value={moneyExact(s.total, currency)} />
         ))}
-        {(p.childFees > 0 || p.servicesTotal > 0 || p.taxTotal > 0) && <Row label="Subtotal" value={moneyExact(p.subtotal)} />}
-        {p.taxRate > 0 && <Row label={`${taxLabel} (${p.taxRate}%)`} value={moneyExact(p.taxTotal)} />}
+        {(p.childFees > 0 || p.servicesTotal > 0 || p.taxTotal > 0) && <Row label="Subtotal" value={moneyExact(p.subtotal, currency)} />}
+        {p.taxRate > 0 && <Row label={`${taxLabel} (${p.taxRate}%)`} value={moneyExact(p.taxTotal, currency)} />}
         <div className="flex justify-between gap-3 border-t border-border pt-2 text-base font-semibold text-strong">
-          <dt>Total</dt><dd>{moneyExact(p.total)}</dd>
+          <dt>Total</dt><dd>{moneyExact(p.total, currency)}</dd>
         </div>
       </dl>
       {error ? (

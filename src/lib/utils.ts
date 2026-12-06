@@ -1,11 +1,43 @@
 export const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
 
 /** "$1,421", or "$780.84" when there are cents (never silently rounds a price). */
-export const money = (n: number) =>
-  '$' + n.toLocaleString('en-US', { minimumFractionDigits: Number.isInteger(n) ? 0 : 2, maximumFractionDigits: 2 })
-/** Always to the cent, for price breakdowns: "$4,338.00". */
-export const moneyExact = (n: number) =>
-  '$' + n.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+export const money = (n: number, currency: string) => formatMoney(n, currency, Number.isInteger(n) ? 0 : 2)
+/** Always to the cent, for price breakdowns: "$4,338.00", "₦630,000.00". */
+export const moneyExact = (n: number, currency: string) => formatMoney(n, currency, 2)
+
+const formatters = new Map<string, Intl.NumberFormat>()
+/** Every price is in its hotel's own currency (ISO code); the symbol comes from Intl ("₦", "GH₵", "$"). */
+function formatMoney(n: number, currency: string, decimals: number) {
+  const code = /^[A-Z]{3}$/.test(currency) ? currency : 'USD'
+  const key = `${code}:${decimals}`
+  let f = formatters.get(key)
+  if (!f) {
+    try {
+      f = new Intl.NumberFormat('en-US', { style: 'currency', currency: code, currencyDisplay: 'narrowSymbol', minimumFractionDigits: decimals, maximumFractionDigits: 2 })
+    } catch {
+      f = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', minimumFractionDigits: decimals, maximumFractionDigits: 2 })
+    }
+    formatters.set(key, f)
+  }
+  return f.format(n)
+}
+/** Sums in several currencies can't be added: "$12,400 + ₦1,815,000" (USD first, then by code). */
+export function moneyTotals(items: { amount: number; currency?: string | null }[]) {
+  const sums = new Map<string, number>()
+  for (const { amount, currency } of items) sums.set(currency || 'USD', (sums.get(currency || 'USD') ?? 0) + amount)
+  if (!sums.size) return money(0, 'USD')
+  return [...sums].sort(([a], [b]) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)))
+    .map(([c, n]) => money(Math.round(n * 100) / 100, c)).join(' + ')
+}
+/** Currencies Paystack charges by card; hotels in any other currency take payment at the hotel. */
+export const PAYSTACK_CURRENCIES = ['NGN', 'GHS', 'ZAR', 'KES', 'USD'] as const
+/** Currencies a hotel can price in (ISO 4217). */
+export const CURRENCIES = [
+  { code: 'USD', name: 'US dollar' }, { code: 'EUR', name: 'Euro' }, { code: 'GBP', name: 'British pound' },
+  { code: 'NGN', name: 'Nigerian naira' }, { code: 'GHS', name: 'Ghanaian cedi' }, { code: 'KES', name: 'Kenyan shilling' },
+  { code: 'ZAR', name: 'South African rand' }, { code: 'MAD', name: 'Moroccan dirham' }, { code: 'TZS', name: 'Tanzanian shilling' },
+  { code: 'MVR', name: 'Maldivian rufiyaa' },
+] as const
 
 const pad = (n: number) => String(n).padStart(2, '0')
 export const toISO = (d: Date) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`

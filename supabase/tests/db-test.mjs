@@ -681,6 +681,151 @@ f9 = await attempt('anon', null, `select find_booking('${c9.v.references[0]}', n
 check('released holds are never found as bookings', !f9.ok && f9.code === 'P0002')
 await db.exec('rollback to savepoint checkout9')
 
+// --- Stage 10a: hotel currency, payment options, payments and the ledger ---------------------
+await db.exec('savepoint pay10')
+const ekoNow = await one(`select currency from hotels where id = $1`, [eko.id])
+check('the seed prices Eko Bay Suites in NGN', ekoNow.currency === 'NGN')
+const ekoType10 = await one(`select rt.id, rt.base_price, count(r.id)::int n from room_types rt join rooms r on r.room_type_id = rt.id
+  where rt.hotel_id = $1 and r.status = 'available' and r.is_active and rt.is_active group by rt.id order by rt.base_price limit 1`, [eko.id])
+check('NGN rates are in naira (hundreds of thousands a night)', Number(ekoType10.base_price) >= 100000, ekoType10.base_price)
+check('seeded Eko bookings are in NGN', (await one(`select bool_and(currency = 'NGN') ok from bookings where hotel_id = $1`, [eko.id])).ok === true)
+let r10 = await attempt('anon', null, `select slug, currency from hotels_full where slug in ('eko-bay-suites', 'harbour-house-valletta') order by slug`)
+check('hotels_full carries each hotel\'s currency', r10.ok && r10.rows[0].currency === 'NGN' && r10.rows[1].currency === 'USD', JSON.stringify(r10.rows))
+r10 = await attempt('anon', null, `select quote_stay('${ekoType10.id}', current_date + 600, current_date + 602, 1, 1) q`)
+check('quotes are in the hotel\'s currency', r10.ok && r10.rows[0].q.currency === 'NGN' && Number(r10.rows[0].q.room_total) === Number(ekoType10.base_price) * 2, r10.message)
+const forced = await one(`insert into bookings (hotel_id, room_id, guest_name, guest_email, check_in, check_out, status_id, currency)
+  values ($1, $2, 'C Test', 'c@test.dev', current_date + 700, current_date + 701, 4, 'EUR') returning currency`, [valletta.id, avRooms[0].id])
+check('a booking always takes its hotel\'s currency, whatever is sent', forced.currency === 'USD', forced.currency)
+
+r10 = await attempt('authenticated', U.ekoAdmin, `update hotels set currency = 'USD' where id = '${eko.id}'`)
+check('a hotel admin cannot change their hotel\'s currency (42501)', !r10.ok && r10.code === '42501', r10.code)
+r10 = await attempt('authenticated', U.main, `update hotels set currency = 'USD' where id = '${eko.id}'`)
+check('the currency is locked while confirmed bookings exist (RVC01)', !r10.ok && r10.code === 'RVC01' && /NGN/.test(r10.message), r10.message)
+const osu10 = await one(`select id from hotels where slug = 'osu-garden-hotel'`)
+r10 = await attempt('authenticated', U.main, `update hotels set currency = 'GHS' where id = '${osu10.id}'`)
+check('the main admin changes the currency of a hotel with no live bookings', r10.ok && r10.affected === 1, r10.message)
+r10 = await attempt('authenticated', U.main, `update hotel_settings set accept_pay_at_hotel = false, accept_online_payment = false where hotel_id = '${osu10.id}'`)
+check('a hotel keeps at least one way to pay (23514)', !r10.ok && r10.code === '23514', r10.code)
+await db.exec('savepoint eur10')
+await db.query(`update hotels set currency = 'EUR' where id = $1`, [osu10.id])
+r10 = await attempt('authenticated', U.main, `update hotel_settings set accept_pay_at_hotel = false where hotel_id = '${osu10.id}'`)
+check('online-only is refused in a currency Paystack can\'t charge (23514)', !r10.ok && r10.code === '23514' && /EUR/.test(r10.message), r10.message)
+await db.exec('rollback to savepoint eur10')
+
+const pay10 = (group, client, guest, services = [], sub = '', provider = 'paystack') =>
+  rpc8(`select start_payment($1, $2, $3, $4, $5, $6::jsonb, null, $7)`,
+    [group, client, guest.name ?? null, guest.email ?? null, guest.phone ?? null, JSON.stringify(services), provider], sub)
+const confirm10 = (ref, subunit, currency = 'USD') => rpc8(`select confirm_paid_hold($1, $2, $3, 'trx_test')`, [ref, subunit, currency])
+const ledger10 = async (ref) => (await db.query(`select t.kind, t.amount, t.currency from payment_transactions t
+  join payment_attempts a on a.id = t.attempt_id where a.reference = $1`, [ref])).rows
+const guest10 = { name: 'Ada Lovelace', email: 'ada@example.com', phone: '+44 20 7946 0000' }
+
+let h10 = (await hold8(800, 802, 2, 2, [], 'pay-browser-1')).v
+check('a hold says how its hotel takes payment', h10.payment_options?.online === true && h10.payment_options?.pay_at_hotel === true && h10.currency === 'USD', JSON.stringify(h10.payment_options))
+r10 = await attempt('anon', null, `select start_payment('${h10.hold_group}', 'someone-else-1', 'X Y', 'x@y.zz', '1234567')`)
+check('anon may start a payment, but only for its own hold (P0002)', !r10.ok && r10.code === 'P0002', r10.code)
+let p10 = await pay10(h10.hold_group, 'pay-browser-1', guest10, extras9.slice(0, 1))
+const first10 = p10.v
+const held10 = await one(`select sum(total) t from bookings where hold_group = $1`, [h10.hold_group])
+check('a payment is created for the hold\'s own total (with extras), in subunits', p10.ok && /^RVP-[0-9A-F]{20}$/.test(first10.reference)
+  && Number(first10.amount) === Number(held10.t) && first10.amount_subunit === Math.round(Number(held10.t) * 100) && first10.currency === 'USD'
+  && first10.reused === false, p10.message ?? JSON.stringify(first10))
+check('starting a payment leaves the hold pending (not booked, not extended)', (await one(`select bool_and(status_id = 1) ok, min(guest_email) e from bookings where hold_group = $1`, [h10.hold_group])).ok === true)
+p10 = await pay10(h10.hold_group, 'pay-browser-1', guest10, extras9.slice(0, 1))
+check('asking again returns the same open payment (no double charge)', p10.ok && p10.v.reference === first10.reference && p10.v.reused === true)
+p10 = await pay10(h10.hold_group, 'pay-browser-1', guest10, [])
+check('a changed total replaces the open payment', p10.ok && p10.v.reference !== first10.reference && Number(p10.v.amount) < Number(first10.amount))
+const open10 = (await db.query(`select reference, status from payment_attempts where hold_group = $1 order by created_at`, [h10.hold_group])).rows
+check('only one payment per hold is open at a time', open10.filter((x) => x.status === 'initialized').length === 1 && open10[0].status === 'abandoned', JSON.stringify(open10))
+const ref10 = p10.v.reference, sub10 = p10.v.amount_subunit
+
+r10 = await attempt('anon', null, `select confirm_paid_hold('${ref10}', ${sub10}, 'USD')`)
+check('clients cannot confirm a payment themselves (42501)', !r10.ok && r10.code === '42501', r10.code)
+r10 = await attempt('authenticated', U.alice, `select fail_payment('${ref10}', 'failed')`)
+check('clients cannot fail a payment either (42501)', !r10.ok && r10.code === '42501', r10.code)
+r10 = await attempt('anon', null, `select * from payment_attempts`)
+check('anon cannot read payment attempts (no grant)', !r10.ok && r10.code === '42501', r10.code)
+r10 = await attempt('authenticated', U.alice, `insert into payment_transactions (hotel_id, attempt_id, booking_reference, kind, amount, currency, provider)
+  select hotel_id, id, booking_reference, 'payment', 1, 'USD', 'paystack' from payment_attempts limit 1`)
+check('guests cannot write to the ledger (42501)', !r10.ok && r10.code === '42501', r10.code)
+r10 = await rpc8(`select get_payment($1, $2)`, [ref10.toLowerCase(), 'pay-browser-1'])
+check('the hold\'s browser can read its payment', r10.ok && r10.v.status === 'initialized' && r10.v.hold_group === h10.hold_group, r10.message)
+r10 = await rpc8(`select get_payment($1, $2)`, [ref10, 'pay-browser-2'])
+check('another browser cannot (P0002)', !r10.ok && r10.code === 'P0002', r10.code)
+
+let c10 = await confirm10(ref10, sub10)
+check('a verified payment confirms every room: paid, online', c10.ok && c10.v.outcome === 'confirmed' && c10.v.booking.payment_method === 'online'
+  && c10.v.booking.payment_status === 'paid' && c10.v.booking.rooms === 2 && c10.v.booking.status === 'confirmed', c10.message ?? JSON.stringify(c10.v).slice(0, 200))
+let l10 = await ledger10(ref10)
+check('the ledger records the payment once, in the hotel\'s currency', l10.length === 1 && l10[0].kind === 'payment' && Number(l10[0].amount) === sub10 / 100 && l10[0].currency === 'USD', JSON.stringify(l10))
+c10 = await confirm10(ref10, sub10)
+check('a second confirmation (verify + webhook) returns the same booking', c10.ok && c10.v.outcome === 'already_confirmed' && (await ledger10(ref10)).length === 1)
+r10 = await rpc8(`select complete_checkout($1, $2, $3, $4, $5)`, [h10.hold_group, 'pay-browser-1', guest10.name, guest10.email, guest10.phone])
+check('pay-at-hotel after paying online returns the paid booking', r10.ok && r10.v.already_confirmed === true && r10.v.payment_method === 'online', r10.message)
+r10 = await rpc8(`update payment_transactions set amount = 1`)
+check('the ledger cannot be edited', !r10.ok && /append-only/.test(r10.message), r10.message)
+r10 = await rpc8(`delete from payment_transactions`)
+check('the ledger cannot be deleted from', !r10.ok && /append-only/.test(r10.message), r10.message)
+r10 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from payment_attempts where hold_group = '${h10.hold_group}'`)
+check('a hotel admin cannot see another hotel\'s payments', r10.ok && r10.rows[0].n === 0)
+r10 = await attempt('authenticated', U.main, `select count(*)::int n from payment_transactions t join payment_attempts a on a.id = t.attempt_id where a.hold_group = '${h10.hold_group}'`)
+check('the main admin sees the ledger', r10.ok && r10.rows[0].n === 1)
+
+// paid while the hold ran out
+h10 = (await hold8(810, 811, 1, 1, [], 'pay-browser-1')).v
+p10 = (await pay10(h10.hold_group, 'pay-browser-1', guest10)).v
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [h10.hold_group])
+c10 = await confirm10(p10.reference, p10.amount_subunit)
+check('a hold that expired during payment is re-taken when its room is still free', c10.ok && c10.v.outcome === 'confirmed' && c10.v.booking.payment_status === 'paid', c10.message ?? JSON.stringify(c10.v))
+
+h10 = (await hold8(820, 821, 1, 1, [], 'pay-browser-1')).v
+p10 = (await pay10(h10.hold_group, 'pay-browser-1', guest10)).v
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [h10.hold_group])
+r10 = await hold8(820, 821, avType.n, avType.n, [], 'pay-browser-2')
+check('(setup) another guest takes every room once the hold has expired', r10.ok, r10.message)
+c10 = await confirm10(p10.reference, p10.amount_subunit)
+check('paid but the rooms are gone: the payment is kept and flagged for a refund', c10.ok && c10.v.outcome === 'needs_refund' && /booked by someone else/.test(c10.v.reason), JSON.stringify(c10.v ?? c10.message))
+check('… the money is in the ledger and the guest has no booking', (await ledger10(p10.reference)).length === 1
+  && (await one(`select bool_and(status_id = 7) ok from bookings where hold_group = $1`, [h10.hold_group])).ok === true
+  && (await one(`select needs_refund from payment_attempts where reference = $1`, [p10.reference])).needs_refund === true)
+await rpc8(`select release_hold(null, 'pay-browser-2')`)
+
+h10 = (await hold8(830, 831, 1, 1, [], 'pay-browser-1')).v
+p10 = (await pay10(h10.hold_group, 'pay-browser-1', guest10)).v
+c10 = await confirm10(p10.reference, p10.amount_subunit - 100)
+check('a wrong amount is never booked: flagged for a refund, with the reason', c10.ok && c10.v.outcome === 'needs_refund' && /expected/.test(c10.v.reason)
+  && (await one(`select bool_and(status_id = 1) ok from bookings where hold_group = $1`, [h10.hold_group])).ok === true, JSON.stringify(c10.v ?? c10.message))
+
+h10 = (await hold8(840, 841, 1, 1, [], 'pay-browser-1')).v
+p10 = (await pay10(h10.hold_group, 'pay-browser-1', guest10)).v
+r10 = await rpc8(`select fail_payment($1, 'failed', 'Declined by the bank')`, [p10.reference])
+check('a declined payment is recorded and the hold stays', r10.ok && r10.v.status === 'failed'
+  && (await one(`select bool_and(status_id = 1) ok from bookings where hold_group = $1`, [h10.hold_group])).ok === true, r10.message)
+r10 = await pay10(h10.hold_group, 'pay-browser-1', guest10)
+check('the guest can try again with a new payment', r10.ok && r10.v.reference !== p10.reference && r10.v.reused === false)
+r10 = await rpc8(`select fail_payment($1, 'failed')`, [ref10])
+check('a successful payment is never marked failed', r10.ok && r10.v.status === 'success')
+
+await db.query(`update hotel_settings set accept_online_payment = false where hotel_id = $1`, [valletta.id])
+r10 = await pay10(h10.hold_group, 'pay-browser-1', guest10)
+check('a hotel without online payment refuses Pay now (RVP01)', !r10.ok && r10.code === 'RVP01' && /Pay at the hotel/.test(r10.message), r10.message)
+await db.query(`update hotel_settings set accept_online_payment = true, accept_pay_at_hotel = false where hotel_id = $1`, [valletta.id])
+r10 = await rpc8(`select complete_checkout($1, $2, $3, $4, $5)`, [h10.hold_group, 'pay-browser-1', guest10.name, guest10.email, guest10.phone])
+check('a hotel that takes online payment only refuses pay at the hotel (RVP01)', !r10.ok && r10.code === 'RVP01' && /Pay now/.test(r10.message), r10.message)
+await db.query(`update hotel_settings set accept_pay_at_hotel = true where hotel_id = $1`, [valletta.id])
+
+const ekoHold = await rpc8(`select create_hold($1, current_date + 850, current_date + 852, 1, 1, '{}', 'pay-browser-ngn')`, [ekoType10.id])
+p10 = await pay10(ekoHold.v?.hold_group, 'pay-browser-ngn', guest10)
+check('an NGN hotel is paid in kobo', ekoHold.ok && p10.ok && p10.v.currency === 'NGN' && p10.v.amount_subunit === Math.round(Number(p10.v.amount) * 100)
+  && Number(p10.v.amount) >= Number(ekoType10.base_price) * 2, p10.message ?? ekoHold.message)
+await db.query(`update hotels set currency = 'EUR' where id = $1`, [osu10.id])
+const osuType = await one(`select rt.id from room_types rt join rooms r on r.room_type_id = rt.id where rt.hotel_id = $1 and r.status = 'available' limit 1`, [osu10.id])
+const osuHold = await rpc8(`select create_hold($1, current_date + 860, current_date + 861, 1, 1, '{}', 'pay-browser-eur')`, [osuType.id])
+r10 = await pay10(osuHold.v?.hold_group, 'pay-browser-eur', guest10)
+check('a currency Paystack can\'t charge offers pay at the hotel only (RVP01)', osuHold.ok && osuHold.v.payment_options.online === false
+  && !r10.ok && r10.code === 'RVP01' && /EUR/.test(r10.message), r10.message ?? osuHold.message)
+await db.exec('rollback to savepoint pay10')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

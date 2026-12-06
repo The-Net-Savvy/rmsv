@@ -23,6 +23,8 @@ export interface HotelsSearch extends StaySearch {
   page?: number
   minPrice?: number
   maxPrice?: number
+  /** The currency of the price filter (each hotel prices in its own). Default USD. */
+  currency?: string
   minStars?: number
   amenities?: string
 }
@@ -55,8 +57,9 @@ export function parseHotelsSearch(s: Record<string, unknown>): HotelsSearch {
     q: str(s.q),
     sort: SORTS.includes(s.sort as HotelSort) ? (s.sort as HotelSort) : undefined,
     page: int(s.page, 1, 10_000),
-    minPrice: int(s.minPrice, 0, 1_000_000),
-    maxPrice: int(s.maxPrice, 0, 1_000_000),
+    minPrice: int(s.minPrice, 0, 1_000_000_000),
+    maxPrice: int(s.maxPrice, 0, 1_000_000_000),
+    currency: typeof s.currency === 'string' && /^[A-Z]{3}$/.test(s.currency) ? s.currency : undefined,
     minStars: int(s.minStars, 1, 5),
     amenities: typeof s.amenities === 'string' && /^[a-z0-9-]+(,[a-z0-9-]+)*$/.test(s.amenities) ? s.amenities : undefined,
   }
@@ -108,7 +111,7 @@ export function stayProblem(stay: Partial<Stay>): string | null {
 /** URL search → API query. */
 export function hotelQueryFrom(s: HotelsSearch, pageSize = 9): HotelQuery {
   return {
-    q: s.q, sort: s.sort, page: s.page ?? 1, pageSize, minPrice: s.minPrice, maxPrice: s.maxPrice, minStars: s.minStars,
+    q: s.q, sort: s.sort, page: s.page ?? 1, pageSize, minPrice: s.minPrice, maxPrice: s.maxPrice, currency: s.currency, minStars: s.minStars,
     amenities: s.amenities?.split(','), stay: stayFromSearch(s),
   }
 }

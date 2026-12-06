@@ -99,7 +99,7 @@ export function RoomDetailPage() {
       chip={maintenance ? `Under maintenance · ${room.reopensOn ? `reopens ${fmtDate(room.reopensOn)}` : 'bookings paused'}` : `${upcoming.length} upcoming stays · ${CATEGORY_LABEL[room.category]}`}
       eyebrow={room.location}
       title={room.name}
-      accent={`${money(room.price)} / night`}
+      accent={`${money(room.price, room.currency ?? 'USD')} / night`}
       subtitle={room.description || undefined}
       action={
         <div className="flex shrink-0 items-center gap-2">
@@ -209,7 +209,7 @@ export function RoomDetailPage() {
               <p className="truncate font-medium text-text">{room.name}</p>
               <p className="truncate text-xs text-subtle">{room.location}</p>
             </div>
-            <p className="shrink-0 text-lg font-bold text-primary">{money(room.price)} <span className="text-xs font-normal text-subtle">/night</span></p>
+            <p className="shrink-0 text-lg font-bold text-primary">{money(room.price, room.currency ?? 'USD')} <span className="text-xs font-normal text-subtle">/night</span></p>
           </div>
           <Calendar
             className="mt-4"
@@ -261,8 +261,8 @@ export function RoomDetailPage() {
 
           {nights > 0 ? (
             <div className="mt-4 space-y-2 rounded-2xl bg-surface-2 px-4 py-3 text-sm">
-              <div className="flex justify-between text-muted"><span>{money(room.price)} × {nights} night{nights === 1 ? '' : 's'}</span><span>{money(room.price * nights)}</span></div>
-              <div className="flex justify-between font-semibold text-strong"><span>Total</span><span>{money(room.price * nights)}</span></div>
+              <div className="flex justify-between text-muted"><span>{money(room.price, room.currency ?? 'USD')} × {nights} night{nights === 1 ? '' : 's'}</span><span>{money(room.price * nights, room.currency ?? 'USD')}</span></div>
+              <div className="flex justify-between font-semibold text-strong"><span>Total</span><span>{money(room.price * nights, room.currency ?? 'USD')}</span></div>
             </div>
           ) : (
             <p className="mt-4 rounded-2xl bg-danger-soft px-4 py-3 text-sm leading-relaxed text-danger">

@@ -116,7 +116,7 @@ export function RoomPage() {
 
         <aside>
           <Card className="sticky top-24 space-y-4 p-5">
-            <p><span className="text-2xl font-bold text-strong">{money(rate)}</span><span className="text-muted"> / night</span></p>
+            <p><span className="text-2xl font-bold text-strong">{money(rate, room.hotel.currency)}</span><span className="text-muted"> / night</span></p>
             <DateRangeField checkIn={dates.checkIn} checkOut={dates.checkOut} isDisabled={(iso) => short.has(iso)}
               onChange={(d) => { setDates(d); if (d.checkIn && d.checkOut) apply(d) }} />
             <GuestPicker party={party} onChange={(p) => { setParty(p); setProblem(null) }} />
@@ -131,8 +131,8 @@ export function RoomPage() {
             {stay && (
               <>
                 <AvailabilityBadge type={room} stay={stay} />
-                <ExtrasPicker services={room.services ?? []} value={extras} onChange={setExtras} />
-                <PriceSummary roomTypeId={room.id} nightlyRate={rate} settings={room.hotel.settings} services={room.services ?? []}
+                <ExtrasPicker services={room.services ?? []} currency={room.hotel.currency} value={extras} onChange={setExtras} />
+                <PriceSummary roomTypeId={room.id} nightlyRate={rate} currency={room.hotel.currency} settings={room.hotel.settings} services={room.services ?? []}
                   stay={stay} extras={extras} />
               </>
             )}

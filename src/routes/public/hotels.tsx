@@ -8,7 +8,7 @@ import { SearchBar } from '../../components/public/SearchBar'
 import { hotelAmenitiesQuery, hotelSearchQuery } from '../../lib/public-queries'
 import { guestsLabel, hotelQueryFrom, nightsLabel, stayFromSearch, staySearch, type HotelsSearch } from '../../lib/search'
 import type { HotelSort } from '../../lib/types'
-import { cn, fmtRange, nightsBetween } from '../../lib/utils'
+import { cn, fmtRange, money, nightsBetween } from '../../lib/utils'
 
 const routeApi = getRouteApi('/_public/hotels')
 const PAGE_SIZE = 9
@@ -16,7 +16,16 @@ const PAGE_SIZE = 9
 const SORT_LABEL: Record<HotelSort, string> = {
   name: 'Name (A–Z)', price_asc: 'Price: low to high', price_desc: 'Price: high to low', rating: 'Guest rating',
 }
-const PRICE_CAPS = [150, 250, 400, 700, 1000]
+/** Price caps per filter currency: hotels price in their own currency, so a filter compares within one. */
+const PRICE_CAPS: Record<string, number[]> = {
+  USD: [150, 250, 400, 700, 1000],
+  EUR: [150, 250, 400, 700, 1000],
+  NGN: [150_000, 300_000, 500_000, 750_000, 1_000_000],
+  GHS: [2_000, 4_000, 6_000, 10_000, 15_000],
+  KES: [20_000, 35_000, 50_000, 90_000, 130_000],
+  ZAR: [2_500, 4_500, 7_000, 12_000, 18_000],
+}
+const FILTER_CURRENCIES = Object.keys(PRICE_CAPS)
 
 export function HotelsPage() {
   const search = routeApi.useSearch()
@@ -32,7 +41,7 @@ export function HotelsPage() {
 
   const active = [
     search.q && { label: `“${search.q}”`, clear: { q: undefined } },
-    search.maxPrice && { label: `Up to $${search.maxPrice}`, clear: { maxPrice: undefined } },
+    search.maxPrice && { label: `Up to ${money(search.maxPrice, search.currency ?? 'USD')}`, clear: { maxPrice: undefined } },
     search.minStars && { label: `${search.minStars}+ stars`, clear: { minStars: undefined } },
     ...(search.amenities?.split(',') ?? []).map((code) => ({
       label: code.charAt(0).toUpperCase() + code.slice(1).replace(/-/g, ' '),
@@ -77,7 +86,7 @@ export function HotelsPage() {
                 </button>
               ))}
               <button type="button" className="px-2 text-sm font-semibold text-primary"
-                onClick={() => update({ q: undefined, maxPrice: undefined, minStars: undefined, amenities: undefined })}>Clear all</button>
+                onClick={() => update({ q: undefined, maxPrice: undefined, currency: undefined, minStars: undefined, amenities: undefined })}>Clear all</button>
             </div>
           )}
 
@@ -109,6 +118,7 @@ export function HotelsPage() {
 }
 
 function Filters({ search, update }: { search: HotelsSearch; update: (p: Partial<HotelsSearch>) => void }) {
+  const currency = search.currency ?? 'USD'
   const { data: amenities = [] } = useQuery(hotelAmenitiesQuery())
   const chosen = search.amenities?.split(',') ?? []
   const toggleAmenity = (code: string) => {
@@ -120,16 +130,23 @@ function Filters({ search, update }: { search: HotelsSearch; update: (p: Partial
     <aside className="space-y-4" aria-label="Filters">
       <p className="flex items-center gap-2 text-sm font-semibold text-strong"><SlidersHorizontal className="size-4" /> Filters</p>
       <div className={box}>
-        <p className="mb-3 text-sm font-semibold text-strong">Price per night</p>
+        <div className="mb-3 flex items-center justify-between gap-2">
+          <p className="text-sm font-semibold text-strong">Price per night</p>
+          <Select aria-label="Currency of the price filter" value={currency} wrapperClassName="w-24 shrink-0" className="h-8 py-0 text-xs"
+            onChange={(e) => update({ currency: e.target.value === 'USD' ? undefined : e.target.value, maxPrice: undefined })}>
+            {FILTER_CURRENCIES.map((c) => <option key={c} value={c}>{c}</option>)}
+          </Select>
+        </div>
         <div className="flex flex-wrap gap-2">
-          {PRICE_CAPS.map((cap) => (
+          {(PRICE_CAPS[currency] ?? PRICE_CAPS.USD!).map((cap) => (
             <button key={cap} type="button" aria-pressed={search.maxPrice === cap}
               onClick={() => update({ maxPrice: search.maxPrice === cap ? undefined : cap })}
               className={cn('rounded-full border px-3 py-1.5 text-sm transition', search.maxPrice === cap ? 'border-primary bg-primary text-white' : 'border-border text-text hover:border-border-strong')}>
-              ≤ ${cap}
+              ≤ {money(cap, currency)}
             </button>
           ))}
         </div>
+        {search.maxPrice !== undefined && <p className="mt-2 text-xs text-subtle">Only hotels that price in {currency} are shown while this is on.</p>}
       </div>
       <div className={box}>
         <p className="mb-3 text-sm font-semibold text-strong">Hotel class</p>

@@ -7,7 +7,7 @@ import { bookingsQuery, guestsQuery, useCreateGuest } from '../../lib/queries'
 import { api } from '../../lib/api'
 import { IMG } from '../../lib/seed'
 import type { Guest, GuestTier } from '../../lib/types'
-import { fmtDate, money } from '../../lib/utils'
+import { fmtDate, moneyTotals } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 import { ListPagination, usePagination } from '../../components/shared'
 
@@ -21,13 +21,13 @@ export function GuestsPage() {
     const mine = bookings.filter((b) => b.guestId === id && b.status !== 'cancelled')
     return {
       stays: mine.length,
-      spent: mine.reduce((s, b) => s + Number(b.total), 0),
+      spent: moneyTotals(mine.map((b) => ({ amount: Number(b.total), currency: b.currency }))),
       last: mine.map((b) => b.checkIn).sort().at(-1),
     }
   }
 
   const inHouse = bookings.filter((b) => b.status === 'checked_in').length
-  const lifetime = bookings.filter((b) => b.status !== 'cancelled').reduce((s, b) => s + Number(b.total), 0)
+  const lifetime = moneyTotals(bookings.filter((b) => b.status !== 'cancelled').map((b) => ({ amount: Number(b.total), currency: b.currency })))
 
   const filtered = guests.filter((g) => (g.fullName + ' ' + g.email).toLowerCase().includes(q.trim().toLowerCase()))
   const pager = usePagination(filtered, 6, q)
@@ -45,7 +45,7 @@ export function GuestsPage() {
         aside={<BannerStats items={[
           { label: 'Guests', value: guests.length },
           { label: 'Superstars', value: guests.filter((g) => g.tier === 'superstar').length },
-          { label: 'Lifetime', value: money(lifetime) },
+          { label: 'Lifetime', value: lifetime },
         ]} />}
         overlap
       />
@@ -72,7 +72,7 @@ export function GuestsPage() {
               </div>
               <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-surface-2 p-3 text-center">
                 <div><p className="font-bold text-strong">{s.stays}</p><p className="text-[11px] text-subtle">Stays</p></div>
-                <div><p className="font-bold text-primary">{money(s.spent)}</p><p className="text-[11px] text-subtle">Spent</p></div>
+                <div><p className="font-bold text-primary">{s.spent}</p><p className="text-[11px] text-subtle">Spent</p></div>
                 <div><p className="font-bold text-strong">{s.last ? fmtDate(s.last) : '—'}</p><p className="text-[11px] text-subtle">Latest</p></div>
               </div>
               <div className="mt-4 flex gap-2 text-xs">

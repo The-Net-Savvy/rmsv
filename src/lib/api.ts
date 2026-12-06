@@ -55,7 +55,13 @@ const freshDb = (): LocalDb => ({
 function load(): LocalDb {
   try {
     const raw = localStorage.getItem(DB_KEY)
-    if (raw) return JSON.parse(raw) as LocalDb
+    if (raw) {
+      const db = JSON.parse(raw) as LocalDb
+      // Demo data saved before Stage 10 has no naira rooms: add the seed rooms it is missing.
+      const missing = seedRooms.filter((s) => !db.rooms.some((r) => r.id === s.id))
+      if (missing.length) { db.rooms.push(...structuredClone(missing)); save(db) }
+      return db
+    }
   } catch { /* storage unavailable — fall through */ }
   const db = freshDb()
   save(db)
@@ -121,7 +127,8 @@ const localApi: Api = {
     if (!room) throw new Error('Room not found')
     const booking: Booking = {
       id: uid(), ...input, notes: input.notes ?? null, status: 'confirmed',
-      total: room.price * nightsBetween(input.checkIn, input.checkOut),
+      total: room.price * nightsBetween(input.checkIn, input.checkOut), currency: room.currency ?? 'USD',
+      paymentStatus: 'unpaid', paymentMethod: 'pay_at_hotel',
       createdAt: new Date().toISOString(),
     }
     db.bookings.push(booking); save(db)
@@ -170,6 +177,7 @@ function toRoom(r: AdminRoom): Room {
     location: `${r.hotel.name}, ${r.hotel.city}`,
     category: categoryOf(t.name),
     price: Number(t.basePrice),
+    currency: r.hotel.currency,
     rating: Number(r.hotel.rating ?? r.hotel.starRating ?? 0),
     capacity: t.maxAdults + t.maxChildren,
     image: t.images[0] ?? r.hotel.coverImage ?? '',
@@ -194,7 +202,8 @@ const toGuest = (g: AdminGuest): Guest => ({
 function toBooking(b: AdminBooking): BookingWithRelations {
   return {
     id: b.id, reference: b.reference, roomId: b.roomId, guestId: b.guestId, checkIn: b.checkIn, checkOut: b.checkOut,
-    status: b.status, total: Number(b.total), notes: b.notes, createdAt: b.createdAt,
+    status: b.status, total: Number(b.total), currency: b.currency, paymentStatus: b.paymentStatus, paymentMethod: b.paymentMethod,
+    notes: b.notes, createdAt: b.createdAt,
     room: toRoom(b.room), guest: toGuest(b.guest),
   }
 }

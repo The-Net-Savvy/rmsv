@@ -35,8 +35,8 @@ export function CompareToggle({ type, className }: { type: Pick<PublicRoomType, 
   )
 }
 
-export function RoomTypeCard({ type, stay, search, onQuickLook }: {
-  type: PublicRoomType; stay: Stay | null; search: StaySearch; onQuickLook: () => void
+export function RoomTypeCard({ type, currency, stay, search, onQuickLook }: {
+  type: PublicRoomType; currency: string; stay: Stay | null; search: StaySearch; onQuickLook: () => void
 }) {
   const nights = stay ? nightsBetween(stay.checkIn, stay.checkOut) : 0
   return (
@@ -60,8 +60,8 @@ export function RoomTypeCard({ type, stay, search, onQuickLook }: {
         )}
         <div className="mt-auto flex flex-wrap items-end justify-between gap-3">
           <p>
-            <span className="text-xl font-bold text-strong">{money(Number(type.basePrice))}</span><span className="text-sm text-muted"> / night</span>
-            {stay && <span className="block text-xs text-subtle">{money(Number(type.basePrice) * nights * stay.rooms)} for {nights} night{nights === 1 ? '' : 's'}{stay.rooms > 1 ? ` × ${stay.rooms} rooms` : ''}, before taxes</span>}
+            <span className="text-xl font-bold text-strong">{money(Number(type.basePrice), currency)}</span><span className="text-sm text-muted"> / night</span>
+            {stay && <span className="block text-xs text-subtle">{money(Number(type.basePrice) * nights * stay.rooms, currency)} for {nights} night{nights === 1 ? '' : 's'}{stay.rooms > 1 ? ` × ${stay.rooms} rooms` : ''}, before taxes</span>}
           </p>
           <div className="flex flex-wrap gap-2">
             <CompareToggle type={type} />
@@ -75,7 +75,7 @@ export function RoomTypeCard({ type, stay, search, onQuickLook }: {
 }
 
 /** Quick look without leaving the hotel page. */
-export function RoomDetailModal({ type, stay, search, onClose }: { type: PublicRoomType | null; stay: Stay | null; search: StaySearch; onClose: () => void }) {
+export function RoomDetailModal({ type, currency, stay, search, onClose }: { type: PublicRoomType | null; currency: string; stay: Stay | null; search: StaySearch; onClose: () => void }) {
   return (
     <Modal open={!!type} onClose={onClose} title={type?.name ?? 'Room'}>
       {type && (
@@ -90,7 +90,7 @@ export function RoomDetailModal({ type, stay, search, onClose }: { type: PublicR
             {type.amenities.map((a) => <li key={a.code} className="flex items-center gap-2"><Check className="size-4 text-success" /> {a.name}</li>)}
           </ul>
           <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
-            <p><span className="text-xl font-bold text-strong">{money(Number(type.basePrice))}</span><span className="text-sm text-muted"> / night</span></p>
+            <p><span className="text-xl font-bold text-strong">{money(Number(type.basePrice), currency)}</span><span className="text-sm text-muted"> / night</span></p>
             <div className="flex gap-2">
               <CompareToggle type={type} />
               <Link to="/rooms/$roomTypeId" params={{ roomTypeId: type.id }} search={search}

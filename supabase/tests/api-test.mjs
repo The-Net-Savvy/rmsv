@@ -114,7 +114,7 @@ check('q=lagos finds Eko Bay Suites', r.status === 200 && r.json.items.length ==
 r = await call(`/hotels?q=${encodeURIComponent('a),name.eq.x')}`)
 check('PostgREST syntax in q is neutralised (no 500)', r.status === 200, show(r))
 r = await call('/hotels?maxPrice=200')
-check('maxPrice=200 keeps hotels whose cheapest room is ≤ 200', r.status === 200 && r.json.items.every((h) => Number(h.minPrice) <= 200) && r.json.total === 3, show(r))
+check('maxPrice=200 keeps USD hotels whose cheapest room is ≤ 200 (Eko prices in NGN, so it is left out)', r.status === 200 && r.json.items.every((h) => Number(h.minPrice) <= 200 && h.currency === 'USD') && r.json.total === 2, show(r))
 r = await call('/hotels?sort=cheapest')
 check('invalid sort → 400 listing allowed values', isErr(r, 400, /sort.*name, price_asc, price_desc, rating/), show(r))
 r = await call('/hotels?pageSize=500')
@@ -623,6 +623,105 @@ if (SERVICE_KEY) {
   check('checkout after expiry → 410 saying it expired', isErr(r, 410, /expired/), show(r))
 }
 
+// --- Stage 10a: currency and online payment --------------------------------------------------
+// Run with PAYSTACK_ALLOW_UNVERIFIED_DEV=true in supabase/functions/.env (simulated payments) or
+// with neither key nor flag (Pay now refused). Real Paystack is not called by these tests.
+r = await call('/config')
+const payMode = r.json.onlinePayment
+check('GET /config says how online payment works here', r.status === 200 && [null, 'simulated', 'paystack'].includes(payMode), show(r))
+r = await call('/hotels/eko-bay-suites')
+const ekoType10 = r.json.roomTypes?.[0]?.id
+check('a hotel carries its own currency (Eko Bay Suites → NGN)', r.status === 200 && r.json.currency === 'NGN' && Number(r.json.roomTypes[0].basePrice) >= 100000, show(r))
+r = await call(`/room-types/${ekoType10}`)
+check('a room type carries its hotel\'s currency', r.status === 200 && r.json.hotel.currency === 'NGN', show(r))
+r = await call('/hotels?minPrice=100&pageSize=50')
+check('a price filter compares within one currency (USD by default)', r.status === 200 && r.json.items.length > 0 && r.json.items.every((h) => h.currency === 'USD'), show(r))
+r = await call('/hotels?minPrice=100&currency=ngn&pageSize=50')
+check('… or the currency asked for', r.status === 200 && r.json.items.length >= 1 && r.json.items.every((h) => h.currency === 'NGN'), show(r))
+r = await call('/hotels?minPrice=100&currency=naira')
+check('a bad currency → 400', isErr(r, 400, /3-letter/), show(r))
+r = await call('/quote?roomTypeId=' + ekoType10 + `&checkIn=${day(300)}&checkOut=${day(302)}&rooms=1&adults=1`)
+check('quotes are in the hotel\'s currency', r.status === 200 && r.json.currency === 'NGN', show(r))
+
+const PAY = 'apitest-pay-1'
+r = await call('/holds', { method: 'POST', json: holdBody(310, 312, 1, PAY) })
+const ph = r.json
+check('a hold says how the hotel takes payment', r.status === 201 && ph.currency === 'USD' && ph.paymentOptions?.payAtHotel === true && ph.paymentOptions?.online === true, show(r))
+const payBody = { clientId: PAY, guest: guestBody }
+if (payMode === 'simulated') {
+  r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: { ...payBody, clientId: 'apitest-someone-else' } })
+  check('another browser cannot start a payment for the hold → 404', isErr(r, 404, /Hold not found/), show(r))
+  r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: payBody })
+  const p1 = r.json
+  check('POST /holds/:group/payments → 201 with a reference, the hold\'s total and currency', r.status === 201 && /^RVP-[0-9A-F]{20}$/.test(p1.reference)
+    && Number(p1.amount) === Number(ph.total) && p1.currency === 'USD' && p1.provider === 'simulated' && p1.email === 'api.tester@example.com', show(r))
+  r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: payBody })
+  check('asking again → 200 with the same payment (never charged twice)', r.status === 200 && r.json.reference === p1.reference && r.json.reused === true, show(r))
+  r = await call(`/payments/${p1.reference}/verify`, { method: 'POST', json: { clientId: 'apitest-someone-else', outcome: 'success' } })
+  check('another browser cannot verify it → 404', isErr(r, 404, /Payment not found/), show(r))
+  r = await call(`/payments/${p1.reference}/verify`, { method: 'POST', json: { clientId: PAY, outcome: 'closed' } })
+  check('closing the popup → 202 pending', r.status === 202 && r.json.status === 'pending', show(r))
+  r = await call(`/payments/${p1.reference}/verify`, { method: 'POST', json: { clientId: PAY, outcome: 'failed' } })
+  check('a declined card → 402 saying nothing was charged', isErr(r, 402, /declined.*Nothing was charged/), show(r))
+  r = await call(`/holds/${ph.holdGroup}?clientId=${PAY}`)
+  check('… and the rooms are still held', r.status === 200 && r.json.status === 'held', show(r))
+  r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: payBody })
+  const p2 = r.json
+  check('trying again starts a new payment', r.status === 201 && p2.reference !== p1.reference, show(r))
+  r = await call(`/payments/${p2.reference.toLowerCase()}/verify`, { method: 'POST', json: { clientId: PAY, outcome: 'success' } })
+  const paid = r.json
+  check('a successful payment → 200 paid, booking confirmed, paid online', r.status === 200 && paid.status === 'paid' && paid.booking.status === 'confirmed'
+    && paid.booking.paymentMethod === 'online' && paid.booking.paymentStatus === 'paid' && paid.alreadyConfirmed === false, show(r))
+  r = await call(`/payments/${p2.reference}/verify`, { method: 'POST', json: { clientId: PAY, outcome: 'success' } })
+  check('verifying again → the same booking, flagged', r.status === 200 && r.json.alreadyConfirmed === true && r.json.booking.reference === paid.booking.reference, show(r))
+  r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: payBody })
+  check('Pay now on a booked hold → 200 with the booking, nothing new to pay', r.status === 200 && r.json.alreadyConfirmed === true && r.json.booking.paymentStatus === 'paid', show(r))
+  r = await call(`/bookings/lookup?reference=${paid.booking.reference}&email=api.tester@example.com`)
+  check('the confirmation shows it was paid online', r.status === 200 && r.json.paymentMethod === 'online' && r.json.paymentStatus === 'paid', show(r))
+  r = await call('/admin/bookings', { token: adminToken })
+  check('the desk sees the booking as paid', r.json.items?.some((b) => b.reference === paid.booking.reference && b.paymentStatus === 'paid'), show(r))
+
+  r = await call('/holds', { method: 'POST', json: { roomTypeId: ekoType10, checkIn: day(320), checkOut: day(322), rooms: 1, adults: 1, clientId: 'apitest-pay-ngn' } })
+  const ngnHold = r.json
+  r = await call(`/holds/${ngnHold.holdGroup}/payments`, { method: 'POST', json: { clientId: 'apitest-pay-ngn', guest: guestBody } })
+  check('an NGN hotel is paid in NGN', r.status === 201 && r.json.currency === 'NGN' && Number(r.json.amount) === Number(ngnHold.total), show(r))
+} else {
+  r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: payBody })
+  check('without Paystack set up, Pay now → 503 naming the missing key', payMode === 'paystack' || isErr(r, 503, /PAYSTACK_SECRET_KEY/), show(r))
+}
+
+r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { acceptOnlinePayment: false } })
+check('staff can switch online payment off for a hotel', r.status === 200 && r.json.acceptOnlinePayment === false, show(r))
+r = await call('/holds', { method: 'POST', json: holdBody(330, 331, 1, 'apitest-pay-2') })
+const ph2 = r.json
+check('… then its holds offer pay at the hotel only', ph2.paymentOptions?.online === false && ph2.paymentOptions?.payAtHotel === true, show(r))
+if (payMode) {
+  r = await call(`/holds/${ph2.holdGroup}/payments`, { method: 'POST', json: { clientId: 'apitest-pay-2', guest: guestBody } })
+  check('… and Pay now → 409 saying to pay at the hotel', isErr(r, 409, /Pay at the hotel/), show(r))
+}
+r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { acceptOnlinePayment: false, acceptPayAtHotel: false } })
+check('a hotel must keep one way to pay → 400', isErr(r, 400, /at least one way to pay/), show(r))
+r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { acceptOnlinePayment: true } })
+check('online payment back on', r.status === 200 && r.json.acceptOnlinePayment === true, show(r))
+r = await call(`/admin/hotels/${ph.hotel.id}`, { method: 'PATCH', token: adminToken, json: { currency: 'EUR' } })
+check('the currency of a hotel with confirmed bookings is locked → 409', isErr(r, 409, /currency can change once none are left/), show(r))
+r = await call(`/admin/hotels/${ph.hotel.id}`, { method: 'PATCH', token: adminToken, json: { currency: 'EURO' } })
+check('a bad currency code → 400', isErr(r, 400, /currency/), show(r))
+r = await call('/webhooks/paystack', { method: 'POST', body: '{}', headers: { 'x-paystack-signature': 'x', 'content-type': 'application/json' } })
+check('the webhook refuses unsigned or unverifiable messages', payMode === 'paystack' ? isErr(r, 401) : isErr(r, 503, /PAYSTACK_SECRET_KEY/), show(r))
+
+// Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
+// test payments are removed through the local database container with triggers skipped.
+try {
+  const db = execSync('docker ps --format "{{.Names}}"', { encoding: 'utf8' }).split(/\r?\n/).find((n) => n.startsWith('supabase_db'))
+  if (db) {
+    execSync(`docker exec -i ${db} psql -U postgres -d postgres -q -v ON_ERROR_STOP=1`, { input: `begin; set local session_replication_role = replica;
+      delete from public.payment_transactions where attempt_id in (select id from public.payment_attempts where client_id like 'apitest-%');
+      delete from public.payment_attempts where client_id like 'apitest-%'; commit;`, stdio: ['pipe', 'ignore', 'inherit'] })
+  }
+} catch (e) {
+  console.log(`! could not remove test payments: ${e.message}`)
+}
 // Leave no test bookings behind.
 if (SERVICE_KEY) {
   await rest('bookings?client_id=like.apitest-*', { method: 'DELETE' })

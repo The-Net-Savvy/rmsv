@@ -20,7 +20,7 @@ export function RoomCard({ room, linked = true, className }: { room: Room; linke
           <h3 className="truncate text-[17px] font-medium text-text">{room.name}</h3>
           <p className="mt-0.5 truncate text-xs text-subtle">{room.location}</p>
           <p className="mt-2.5 text-lg font-bold text-primary">
-            {money(room.price)} <span className="text-sm font-normal text-subtle">/night</span>
+            {money(room.price, room.currency ?? 'USD')} <span className="text-sm font-normal text-subtle">/night</span>
           </p>
         </div>
         <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-accent-soft text-accent">
@@ -53,7 +53,7 @@ export function RoomRow({ room, action = 'Save', onAction }: { room: Room; actio
           <MapPin className="size-3.5 text-accent" /> {room.location}
         </p>
         <div className="flex items-center justify-between">
-          <p className="text-lg font-bold text-primary">{money(room.price)}<span className="text-sm font-normal text-subtle">/night</span></p>
+          <p className="text-lg font-bold text-primary">{money(room.price, room.currency ?? 'USD')}<span className="text-sm font-normal text-subtle">/night</span></p>
           <Pill onClick={onAction}>{action}</Pill>
         </div>
       </div>
@@ -62,12 +62,12 @@ export function RoomRow({ room, action = 'Save', onAction }: { room: Room; actio
 }
 
 /** Floating info card overlapping the hero image — “Details” screen. */
-export function RoomInfoCard({ room, className }: { room: Pick<Room, 'name' | 'location' | 'price' | 'rating'>; className?: string }) {
+export function RoomInfoCard({ room, className }: { room: Pick<Room, 'name' | 'location' | 'price' | 'currency' | 'rating'>; className?: string }) {
   return (
     <div className={cn('rounded-2xl bg-white/95 px-5 py-3.5 shadow-soft backdrop-blur', className)}>
       <div className="flex items-baseline justify-between gap-3">
         <h3 className="truncate text-[15px] font-medium text-text sm:text-base">{room.name}</h3>
-        <p className="shrink-0 text-base font-bold text-primary sm:text-lg">{money(room.price)} <span className="text-xs font-normal text-subtle">/night</span></p>
+        <p className="shrink-0 text-base font-bold text-primary sm:text-lg">{money(room.price, room.currency ?? 'USD')} <span className="text-xs font-normal text-subtle">/night</span></p>
       </div>
       <div className="mt-1.5 flex items-center justify-between gap-3">
         <p className="flex items-center gap-1.5 truncate text-xs text-subtle"><MapPin className="size-3.5 shrink-0 text-accent" /> {room.location}</p>

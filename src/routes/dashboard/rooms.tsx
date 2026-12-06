@@ -8,7 +8,7 @@ import { roomsQuery, useCreateRoom, useUpdateRoom } from '../../lib/queries'
 import { api } from '../../lib/api'
 import { IMG } from '../../lib/seed'
 import { BED_PRESETS, CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT, type Room, type RoomCategory } from '../../lib/types'
-import { cn, money } from '../../lib/utils'
+import { cn, moneyTotals } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 
 export function RoomsPage() {
@@ -17,7 +17,12 @@ export function RoomsPage() {
   const [q, setQ] = useState('')
   const [adding, setAdding] = useState(false)
   const available = rooms.filter((r) => r.status === 'available').length
-  const avgRate = rooms.length ? rooms.reduce((s, r) => s + r.price, 0) / rooms.length : 0
+  // Averages are per currency (rates in different currencies can't be mixed).
+  const avgRate = (() => {
+    const by = new Map<string, number[]>()
+    for (const r of rooms) by.set(r.currency ?? 'USD', [...(by.get(r.currency ?? 'USD') ?? []), r.price])
+    return moneyTotals([...by].map(([currency, p]) => ({ currency, amount: Math.round(p.reduce((s, x) => s + x, 0) / p.length) })))
+  })()
 
   const filtered = rooms.filter(
     (r) =>
@@ -37,7 +42,7 @@ export function RoomsPage() {
         action={api.supports.editRooms && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add room</BannerButton>}
         aside={<BannerStats items={[
           { label: 'Rooms', value: rooms.length },
-          { label: 'Avg / night', value: money(avgRate) },
+          { label: 'Avg / night', value: avgRate },
           { label: 'Offline', value: rooms.length - available },
         ]} />}
         overlap

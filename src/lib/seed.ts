@@ -73,6 +73,19 @@ const baseRooms: SeedRoom[] = [
     description: 'Quiet room off the inner courtyard. Currently being refreshed with new furnishings.',
     facilities: ['wifi', 'tv', 'parking'], status: 'maintenance', createdAt: created,
   },
+  // Lagos prices in naira (Stage 10): the demo's non-dollar hotel.
+  {
+    id: 'r9', name: 'Lagoon Executive Suite', location: 'Lagos, Nigeria', category: 'suite', price: 630000, currency: 'NGN', rating: 4.7, capacity: 3,
+    image: IMG.room4, gallery: [IMG.room4, IMG.room1, IMG.exterior],
+    description: 'A separate lounge and work desk above the Lagos lagoon, with fast Wi-Fi and a quiet king bedroom.',
+    facilities: ['wifi', 'ac', 'tv', 'gym', 'breakfast'], status: 'available', createdAt: created,
+  },
+  {
+    id: 'r10', name: 'Business Room', location: 'Lagos, Nigeria', category: 'standard', price: 277500, currency: 'NGN', rating: 4.5, capacity: 2,
+    image: IMG.room3, gallery: [IMG.room3, IMG.room2],
+    description: 'Compact and quiet, with blackout blinds, a rain shower and a desk by the window.',
+    facilities: ['wifi', 'ac', 'tv'], status: 'available', createdAt: created,
+  },
 ]
 
 /** Per-room bed layout and arrival/departure times (villas check in earlier, suites leave later). */
@@ -85,6 +98,8 @@ const ROOM_EXTRAS: Record<string, Pick<Room, 'beds' | 'checkInTime' | 'checkOutT
   r6: { beds: '1 king bed', checkInTime: '15:00', checkOutTime: '11:00' },
   r7: { beds: '1 king + 1 single', checkInTime: '15:00', checkOutTime: '12:00' },
   r8: { beds: '1 queen bed', checkInTime: '15:00', checkOutTime: '11:00' },
+  r9: { beds: '1 king bed', checkInTime: '14:00', checkOutTime: '12:00' },
+  r10: { beds: '1 queen bed', checkInTime: '14:00', checkOutTime: '12:00' },
 }
 
 export const seedRooms: Room[] = baseRooms.map((r) => ({
@@ -129,7 +144,7 @@ export function makeSeedBookings(today = new Date()): Booking[] {
     const room = seedRooms.find((r) => r.id === roomId)!
     return {
       id: `b${i + 1}`, roomId, guestId, checkIn, checkOut, status,
-      total: room.price * nightsBetween(checkIn, checkOut), notes: null,
+      total: room.price * nightsBetween(checkIn, checkOut), currency: room.currency ?? 'USD', notes: null,
       createdAt: addDays(today, Math.min(s, 0) - 7).toISOString(),
     }
   })

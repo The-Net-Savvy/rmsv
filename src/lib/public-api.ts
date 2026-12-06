@@ -142,6 +142,8 @@ const localPublic: PublicApi = {
       && (q.featured === undefined || h.isFeatured === q.featured)
       && (q.minStars === undefined || (h.starRating ?? 0) >= q.minStars)
       && (q.minRating === undefined || (h.rating ?? 0) >= q.minRating)
+      // A price filter compares within one currency (USD unless asked), as the server does.
+      && ((q.minPrice === undefined && q.maxPrice === undefined) || h.currency === (q.currency ?? 'USD'))
       && (q.minPrice === undefined || (h.minPrice ?? 0) >= q.minPrice)
       && (q.maxPrice === undefined || (h.minPrice != null && h.minPrice <= q.maxPrice))
       && (!q.amenities?.length || q.amenities.every((a) => codes.includes(a)))
@@ -195,7 +197,7 @@ const localPublic: PublicApi = {
     return latency({
       ...t,
       ...(stay ? { availableRooms: demoRoomFree(room, stay.checkIn, stay.checkOut) ? 1 : 0, fitsParty: fitsShare(t, stay) } : {}),
-      hotel: { id: h.id, slug: h.slug, name: h.name, city: h.city, country: h.country, starRating: h.starRating, coverImage: h.coverImage, settings: cat.settings[h.id] ?? null },
+      hotel: { id: h.id, slug: h.slug, name: h.name, city: h.city, country: h.country, starRating: h.starRating, coverImage: h.coverImage, currency: h.currency, settings: cat.settings[h.id] ?? null },
       services: demoServices(cat, h.id),
     })
   },
@@ -222,7 +224,7 @@ const localPublic: PublicApi = {
     })
     const nights = Math.round((parseISO(req.checkOut).getTime() - parseISO(req.checkIn).getTime()) / 864e5)
     const price = priceStay({ nightlyRate: t.basePrice, nights, rooms: req.rooms, adults: req.adults, childAges: req.childAges, rules, services })
-    return latency({ ...price, roomTypeId: t.id, hotelId: h.id, currency: 'USD', childAges: req.childAges, taxLabel: rules.taxLabel })
+    return latency({ ...price, roomTypeId: t.id, hotelId: h.id, currency: h.currency, childAges: req.childAges, taxLabel: rules.taxLabel })
   },
 
   async roomTypeCalendar(id, from, to) {
@@ -277,7 +279,7 @@ const supabasePublic: PublicApi = {
     const p = stayQuery(q.stay)
     const set = (k: string, v: string | number | boolean | undefined) => { if (v !== undefined && v !== '') p.set(k, String(v)) }
     set('q', q.q); set('sort', q.sort); set('page', q.page); set('pageSize', q.pageSize)
-    set('minPrice', q.minPrice); set('maxPrice', q.maxPrice); set('minStars', q.minStars); set('minRating', q.minRating)
+    set('minPrice', q.minPrice); set('maxPrice', q.maxPrice); if (q.minPrice !== undefined || q.maxPrice !== undefined) set('currency', q.currency); set('minStars', q.minStars); set('minRating', q.minRating)
     set('featured', q.featured); set('amenities', q.amenities?.join(','))
     return fetchAPI(withQuery('/hotels', p))
   },

@@ -7,7 +7,7 @@ import { BannerBar, BannerButtonInner, BannerStats, PageBanner, bannerButtonClas
 import { IMG } from '../../lib/seed'
 import { bookingsQuery, useUpdateBookingStatus } from '../../lib/queries'
 import { STATUS_LABEL, type BookingStatus, type BookingWithRelations } from '../../lib/types'
-import { cn, fmtRange, money, nightsBetween, todayISO } from '../../lib/utils'
+import { cn, fmtRange, money, moneyTotals, nightsBetween, todayISO } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 import { ListPagination, usePagination } from '../../components/shared'
 
@@ -37,9 +37,9 @@ export function BookingsPage() {
   const [filter, setFilter] = useState<Filter>('upcoming')
   const today = todayISO()
   const count = (f: Filter) => bookings.filter((b) => matches(b, f, today)).length
-  const bookedValue = bookings
+  const bookedValue = moneyTotals(bookings
     .filter((b) => matches(b, 'upcoming', today) || b.status === 'checked_in')
-    .reduce((s, b) => s + Number(b.total), 0)
+    .map((b) => ({ amount: Number(b.total), currency: b.currency })))
   const rows = bookings
     .filter((b) => matches(b, filter, today))
     .sort((a, b) => (filter === 'upcoming' ? a.checkIn.localeCompare(b.checkIn) : b.checkIn.localeCompare(a.checkIn)))
@@ -62,7 +62,7 @@ export function BookingsPage() {
         aside={<BannerStats items={[
           { label: 'Bookings', value: bookings.length },
           { label: 'Upcoming', value: count('upcoming') },
-          { label: 'Booked value', value: money(bookedValue) },
+          { label: 'Booked value', value: bookedValue },
         ]} />}
         overlap
       />
@@ -116,7 +116,7 @@ export function BookingsPage() {
                       {fmtRange(b.checkIn, b.checkOut)}
                       <span className="block text-xs text-subtle">{nightsBetween(b.checkIn, b.checkOut)} nights</span>
                     </td>
-                    <td className="px-4 py-3.5 text-right font-semibold text-text">{money(Number(b.total))}</td>
+                    <td className="px-4 py-3.5 text-right font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</td>
                     <td className="px-4 py-3.5"><StatusBadge status={b.status} /></td>
                     <td className="px-6 py-3.5"><StatusSelect id={b.id} status={b.status} /></td>
                   </tr>
@@ -133,7 +133,7 @@ export function BookingsPage() {
                       <p className="truncate font-medium text-text">{b.guest.fullName}</p>
                       <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
                     </div>
-                    <p className="font-semibold text-text">{money(Number(b.total))}</p>
+                    <p className="font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</p>
                   </div>
                   <div className="flex items-center justify-between gap-3">
                     <StatusBadge status={b.status} />

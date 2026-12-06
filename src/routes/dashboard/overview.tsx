@@ -8,7 +8,7 @@ import { IMG } from '../../lib/seed'
 import { useStaffAuth } from '../../lib/auth'
 import { bookingsQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/queries'
 import type { BookingWithRelations } from '../../lib/types'
-import { addDays, cn, fmtRange, money, parseISO, toISO, todayISO } from '../../lib/utils'
+import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 
 const isActive = (b: BookingWithRelations) => b.status !== 'cancelled' && b.status !== 'checked_out'
@@ -30,9 +30,9 @@ export function OverviewPage() {
   const inHouse = bookings.filter((b) => b.status === 'checked_in')
 
   const monthKey = today.slice(0, 7)
-  const revenue = bookings
+  const revenue = moneyTotals(bookings
     .filter((b) => b.status !== 'cancelled' && b.checkIn.startsWith(monthKey))
-    .reduce((s, b) => s + Number(b.total), 0)
+    .map((b) => ({ amount: Number(b.total), currency: b.currency })))
 
   const forecast = Array.from({ length: 14 }, (_, i) => {
     const iso = toISO(addDays(new Date(), i))
@@ -63,7 +63,7 @@ export function OverviewPage() {
         <Stat icon={BedDouble} label="Occupancy today" value={`${occupancy}%`} hint={`${occupiedToday} of ${bookable.length} rooms`} tone="brand" />
         <Stat icon={LogIn} label="Arrivals today" value={arrivals.length} hint="awaiting check-in" tone="mint" />
         <Stat icon={DoorOpen} label="In house" value={inHouse.length} hint={`${departures.length} departing today`} tone="accent" />
-        <Stat icon={TrendingUp} label="Revenue this month" value={money(revenue)} hint="by check-in date" tone="violet" />
+        <Stat icon={TrendingUp} label="Revenue this month" value={revenue} hint="by check-in date" tone="violet" />
       </div>
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
@@ -114,7 +114,7 @@ export function OverviewPage() {
                   <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
                   <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
                 </div>
-                <span className="hidden text-sm font-semibold text-text sm:block">{money(Number(b.total))}</span>
+                <span className="hidden text-sm font-semibold text-text sm:block">{money(Number(b.total), b.currency ?? 'USD')}</span>
                 <StatusBadge status={b.status} />
               </li>
             ))}

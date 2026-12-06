@@ -85,7 +85,7 @@ export function ComparePage() {
             <tbody>
               {row('Price per night', (r) => (
                 <span className="font-semibold text-strong">
-                  {money(Number(r.basePrice))}
+                  {money(Number(r.basePrice), r.hotel.currency)}
                   {cheapest === Number(r.basePrice) && <span className="ml-2 rounded-md bg-success-soft px-1.5 py-0.5 text-xs text-success">Lowest</span>}
                 </span>
               ))}

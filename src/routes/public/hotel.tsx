@@ -54,7 +54,7 @@ export function HotelPage() {
             <StayPicker key={JSON.stringify(s)} search={search} />
             {hotel.roomTypes.length === 0
               ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">This hotel has no rooms listed yet.</p>
-              : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
+              : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
           </section>
 
           {hotel.description && (
@@ -104,7 +104,7 @@ export function HotelPage() {
                 <li className="flex gap-3"><Receipt className="size-4 shrink-0 text-primary" />
                   <span>
                     Per child per night: {[['infants', settings.infantFee], ['children', settings.childFee], ['teens', settings.teenFee]]
-                      .map(([who, fee]) => `${who} ${Number(fee) > 0 ? money(Number(fee)) : 'free'}`).join(', ')}.
+                      .map(([who, fee]) => `${who} ${Number(fee) > 0 ? money(Number(fee), hotel.currency) : 'free'}`).join(', ')}.
                     {Number(settings.taxRate) > 0 ? ` ${settings.taxLabel} of ${Number(settings.taxRate)}% is added to the total.` : ' No tax is added.'}
                   </span>
                 </li>
@@ -123,7 +123,7 @@ export function HotelPage() {
                 {hotel.services.map((sv) => (
                   <li key={sv.id} className="flex items-start justify-between gap-3">
                     <span className="text-text">{sv.name}</span>
-                    <span className="shrink-0 text-muted">{money(Number(sv.price))} {SERVICE_PRICING_LABEL[sv.pricing]}</span>
+                    <span className="shrink-0 text-muted">{money(Number(sv.price), hotel.currency)} {SERVICE_PRICING_LABEL[sv.pricing]}</span>
                   </li>
                 ))}
               </ul>
@@ -138,7 +138,7 @@ export function HotelPage() {
         </aside>
       </div>
 
-      <RoomDetailModal type={quick} stay={stay} search={s} onClose={() => setQuick(null)} />
+      <RoomDetailModal type={quick} currency={hotel.currency} stay={stay} search={s} onClose={() => setQuick(null)} />
     </div>
   )
 }

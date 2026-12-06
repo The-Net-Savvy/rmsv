@@ -206,6 +206,16 @@ begin
   select ha.hotel_id, 'Spa pass', 'Unlimited spa and sauna access for your stay.', 40, 'per_guest'
   from public.hotel_amenities ha join public.amenities a on a.id = ha.amenity_id and a.code = 'spa';
 
+  -- One hotel prices in naira (₦): rates, fees and extras at about 1,500 NGN to the dollar.
+  -- Its bookings below pick up NGN from the hotel.
+  update public.hotels set currency = 'NGN' where slug = 'eko-bay-suites';
+  update public.room_types set base_price = base_price * 1500
+  where hotel_id = (select id from public.hotels where slug = 'eko-bay-suites');
+  update public.services set price = price * 1500
+  where hotel_id = (select id from public.hotels where slug = 'eko-bay-suites');
+  update public.hotel_settings set infant_fee = infant_fee * 1500, child_fee = child_fee * 1500, teen_fee = teen_fee * 1500
+  where hotel_id = (select id from public.hotels where slug = 'eko-bay-suites');
+
   -- Sample guest bookings (guest checkout, no accounts) ----------------------
   -- Each picks the first room of a room type; dates don't overlap per room.
   insert into public.bookings (hotel_id, room_id, guest_name, guest_email, guest_phone, check_in, check_out,

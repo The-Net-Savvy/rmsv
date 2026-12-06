@@ -11,7 +11,7 @@ import { ApiRequestError } from '../../lib/http'
 import { bookingQuery } from '../../lib/public-queries'
 import { nightsLabel } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type BookingConfirmation, type ServicePricing } from '../../lib/types'
-import { fmtDate, fmtTime, moneyExact, nightsBetween } from '../../lib/utils'
+import { cn, fmtDate, fmtTime, moneyExact, nightsBetween } from '../../lib/utils'
 
 const confirmationRoute = getRouteApi('/_public/booking/$reference')
 const findRoute = getRouteApi('/_public/booking')
@@ -159,22 +159,26 @@ function Confirmation({ booking: b }: { booking: BookingConfirmation }) {
           <Card className="space-y-3 p-5">
             <h2 className="font-semibold text-strong">Price</h2>
             <dl className="space-y-2 text-sm">
-              <Line label={`Room${b.rooms > 1 ? 's' : ''}, ${nightsLabel(nights)}`} value={b.roomTotal} />
-              {b.childFees > 0 && <Line label="Child fees" value={b.childFees} />}
+              <Line label={`Room${b.rooms > 1 ? 's' : ''}, ${nightsLabel(nights)}`} value={b.roomTotal} currency={b.currency} />
+              {b.childFees > 0 && <Line label="Child fees" value={b.childFees} currency={b.currency} />}
               {b.services.map((s) => (
-                <Line key={s.serviceId} label={`${s.name}${s.quantity > 1 ? ` × ${s.quantity}` : ''} (${SERVICE_PRICING_LABEL[s.pricing as ServicePricing] ?? s.pricing})`} value={s.total} />
+                <Line key={s.serviceId} label={`${s.name}${s.quantity > 1 ? ` × ${s.quantity}` : ''} (${SERVICE_PRICING_LABEL[s.pricing as ServicePricing] ?? s.pricing})`} value={s.total} currency={b.currency} />
               ))}
-              <Line label="Taxes" value={b.taxTotal} />
+              <Line label="Taxes" value={b.taxTotal} currency={b.currency} />
               <div className="flex items-baseline justify-between border-t border-border pt-3">
                 <dt className="font-semibold text-strong">Total</dt>
-                <dd className="text-xl font-bold text-strong">{moneyExact(b.total)}</dd>
+                <dd className="text-xl font-bold text-strong">{moneyExact(b.total, b.currency)}</dd>
               </div>
             </dl>
-            <div className="flex items-start gap-2 rounded-2xl bg-surface-2 p-3 text-sm">
-              <ReceiptText className="mt-0.5 size-4 shrink-0 text-primary" />
+            <div className={cn('flex items-start gap-2 rounded-2xl p-3 text-sm', b.paymentStatus === 'paid' ? 'bg-success-soft' : 'bg-surface-2')}>
+              <ReceiptText className={cn('mt-0.5 size-4 shrink-0', b.paymentStatus === 'paid' ? 'text-success' : 'text-primary')} />
               <p className="text-muted">
-                {b.paymentStatus === 'paid' ? 'Paid in full.' : b.paymentStatus === 'refunded' ? 'Refunded.'
-                  : b.paymentMethod === 'pay_at_hotel' ? 'Pay at the hotel. Nothing has been charged.' : 'Not paid yet.'}
+                {b.paymentStatus === 'paid'
+                  ? <><span className="font-semibold text-success">Paid online</span>: {moneyExact(b.total, b.currency)} charged by card. Nothing more to pay for the room.</>
+                  : b.paymentStatus === 'refunded' ? 'Refunded.'
+                  : b.paymentMethod === 'pay_at_hotel'
+                    ? <><span className="font-semibold text-text">Pay at the hotel</span>: nothing has been charged. You pay {b.hotel.name} in {b.currency} during your stay.</>
+                    : 'Not paid yet.'}
               </p>
             </div>
           </Card>
@@ -193,11 +197,11 @@ function Item({ icon, label, children }: { icon: React.ReactNode; label: string;
   )
 }
 
-function Line({ label, value }: { label: string; value: number }) {
+function Line({ label, value, currency }: { label: string; value: number; currency: string }) {
   return (
     <div className="flex items-baseline justify-between gap-3">
       <dt className="text-muted">{label}</dt>
-      <dd className="font-medium text-text">{moneyExact(value)}</dd>
+      <dd className="font-medium text-text">{moneyExact(value, currency)}</dd>
     </div>
   )
 }

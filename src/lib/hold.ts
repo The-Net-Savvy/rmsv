@@ -12,8 +12,12 @@ import { publicApi } from './public-api'
 import type { StaySearch } from './search'
 import { isSupabaseConfigured } from './supabase'
 import { toast } from './toast'
-import type { BookingConfirmation, CheckoutRequest, Guest, Hold, HoldRequest, ReleasedHold } from './types'
-import { uid } from './utils'
+import { demoCatalog } from './content-api'
+import type {
+  BookingConfirmation, CheckoutRequest, Guest, Hold, HoldRequest, OnlinePaymentMode, PaymentMethod, PaymentOutcome, PaymentResult,
+  PaymentStart, ReleasedHold,
+} from './types'
+import { PAYSTACK_CURRENCIES, uid } from './utils'
 
 const CLIENT_KEY = 'roomsville:client-id'
 const LAST_HOLD_KEY = 'roomsville:hold'
@@ -57,10 +61,23 @@ export interface HoldApi {
   /** Release a hold. Safe to repeat: an already released hold releases nothing. */
   release(group: string): Promise<ReleasedHold[]>
   /**
-   * Confirm a live hold with the guest's details and extras (pay at the hotel until Stage 10).
+   * Pay at the hotel: confirm a live hold with the guest's details and extras.
    * A repeated submit returns the same booking with alreadyConfirmed: true.
    */
   checkout(group: string, req: CheckoutRequest): Promise<BookingConfirmation>
+  /** How online payment works on this backend (demo: a simulated Paystack popup). */
+  paymentMode(): Promise<OnlinePaymentMode>
+  /**
+   * Pay now, step 1: save the guest's details and extras and open a payment for the hold's own total.
+   * Asking again with the same total returns the same payment. A hold that is already booked comes
+   * back as { alreadyConfirmed, booking }.
+   */
+  startPayment(group: string, req: CheckoutRequest): Promise<PaymentStart | { alreadyConfirmed: true; booking: BookingConfirmation }>
+  /**
+   * Pay now, step 2, after the popup: has it been paid? 402 when declined, 409 when paid but the rooms
+   * were taken in the meantime (refund due). `outcome` only matters for simulated payments.
+   */
+  verifyPayment(reference: string, outcome?: PaymentOutcome): Promise<PaymentResult>
   /** Reopen a confirmation by reference + email, or (signed in) by reference alone. */
   findBooking(reference: string, email?: string | null): Promise<BookingConfirmation>
   holdMinutes(): Promise<number>
@@ -102,6 +119,19 @@ function demoHoldJson(rows: DemoHold[]): Hold {
     childAges: rows.flatMap((r) => r.childAges),
     roomTotal: sum(rows, 'roomTotal'), childFees: sum(rows, 'childFees'), servicesTotal: sum(rows, 'servicesTotal'),
     taxTotal: sum(rows, 'taxTotal'), total: sum(rows, 'total'),
+    currency: first.hotel.currency ?? 'USD',
+    paymentOptions: demoPaymentOptions(first.hotel.id),
+  }
+}
+
+/** The demo hotel's payment settings, read live (as hold_json does). */
+function demoPaymentOptions(hotelId: string) {
+  const cat = demoCatalog()
+  const s = cat.settings[hotelId]
+  const currency = cat.hotels.find((h) => h.id === hotelId)?.currency ?? 'USD'
+  return {
+    payAtHotel: s?.acceptPayAtHotel ?? true,
+    online: (s?.acceptOnlinePayment ?? true) && (PAYSTACK_CURRENCIES as readonly string[]).includes(currency),
   }
 }
 
@@ -122,6 +152,98 @@ function readDemoConfirmations(): DemoConfirmation[] {
 }
 function writeDemoConfirmations(list: DemoConfirmation[]) {
   try { localStorage.setItem(CONFIRMATIONS_KEY, JSON.stringify(list.slice(-50))) } catch { /* storage full or blocked */ }
+}
+
+const demoDone = (group: string) => readDemoConfirmations().find((c) => c.group === group)
+
+/** Pending demo payments (the simulated Paystack popup), kept with the holds in localStorage. */
+interface DemoPayment {
+  reference: string; group: string; clientId: string; userId: string | null; amount: number; currency: string; email: string
+  req: CheckoutRequest; status: 'initialized' | 'success' | 'failed' | 'abandoned'
+}
+const PAYMENTS_KEY = 'roomsville:demo-payments'
+function readDemoPayments(): DemoPayment[] {
+  try { return JSON.parse(localStorage.getItem(PAYMENTS_KEY) ?? '[]') as DemoPayment[] } catch { return [] }
+}
+function writeDemoPayments(list: DemoPayment[]) {
+  try { localStorage.setItem(PAYMENTS_KEY, JSON.stringify(list.slice(-30))) } catch { /* storage full or blocked */ }
+}
+const demoPaymentStart = (p: DemoPayment, expiresAt: string): PaymentStart => ({
+  reference: p.reference, amount: p.amount, currency: p.currency, email: p.email, provider: 'simulated', accessCode: null, expiresAt, reused: false,
+})
+
+/** Every check checkout makes, without booking anything yet. `allowEnded`: the hold may have run out (paid meanwhile). */
+async function demoPrepare(group: string, req: CheckoutRequest, allowEnded = false) {
+  const rows = readDemoHolds().filter((h) => h.group === group)
+  if (!rows.length || !rows.some(demoMine)) throw new ApiRequestError(404, 'Hold not found')
+  const hold = demoHoldJson(rows)
+  if (!allowEnded && hold.status === 'expired') throw new ApiRequestError(410, 'This hold expired before checkout finished: choose your room and dates again')
+  if (!allowEnded && hold.status !== 'held') throw new ApiRequestError(410, 'This hold was released: choose your room and dates again')
+
+  // The hotel may have been switched off while the guest was filling in the form.
+  const room = await publicApi.getRoomType(hold.roomType.id).catch((err: unknown) => {
+    if (err instanceof ApiRequestError && err.status === 404) throw new ApiRequestError(409, `${hold.hotel.name} is not taking bookings right now (it is inactive)`)
+    throw err
+  })
+
+  const user = customerAuth.user
+  const profile = user?.role === 'user' ? user.profile : null
+  const name = req.guest.fullName?.trim() || profile?.fullName?.trim() || ''
+  const email = (req.guest.email?.trim() || (profile ? user?.email : '') || '').toLowerCase()
+  const phone = req.guest.phone?.trim() || profile?.phone?.trim() || ''
+  if (!name || name.length > 120) throw new ApiRequestError(400, "Enter the guest's full name (up to 120 characters)")
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ApiRequestError(400, 'Enter a valid email address for the confirmation')
+  if (phone.replace(/\D/g, '').length < 7) throw new ApiRequestError(400, 'Enter a phone number with at least 7 digits so the hotel can reach you')
+  const requests = req.specialRequests?.trim() || null
+  if (requests && requests.length > 1000) throw new ApiRequestError(400, 'Special requests can be at most 1000 characters')
+
+  // Same checks and maths as the quote (extras must be this hotel's, 1–20 each, once).
+  const price = await publicApi.quote({
+    roomTypeId: hold.roomType.id, checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults,
+    childAges: hold.childAges, services: req.services,
+  })
+  return { rows, hold, room, user, name, email, phone, requests, price }
+}
+
+/** The hold becomes desk bookings and a confirmation (pay at the hotel, or paid online). */
+function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare>>, method: PaymentMethod): BookingConfirmation {
+  const { rows, hold, room, user, name, email, phone, requests, price } = prep
+  const settings = room.hotel.settings
+  const paid = method === 'online'
+  const data: BookingConfirmation = {
+    reference: hold.references[0]!, references: hold.references, status: 'confirmed', paymentStatus: paid ? 'paid' : 'unpaid', paymentMethod: method,
+    confirmedAt: new Date().toISOString(),
+    hotel: {
+      id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, address: '', city: room.hotel.city, country: room.hotel.country,
+      coverImage: room.hotel.coverImage, checkInTime: settings?.checkInTime ?? null, checkOutTime: settings?.checkOutTime ?? null,
+      cancellationPolicy: settings?.cancellationPolicy ?? '',
+    },
+    roomType: { id: room.id, name: room.name },
+    checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults, children: hold.children, childAges: hold.childAges,
+    guest: { name, email, phone }, specialRequests: requests,
+    services: price.services.map((l) => ({ serviceId: l.id ?? '', name: l.name, pricing: l.pricing, quantity: l.quantity, unitPrice: l.price, total: l.total })),
+    roomTotal: price.roomTotal, childFees: price.childFees, servicesTotal: price.servicesTotal, taxTotal: price.taxTotal, total: price.total,
+    currency: price.currency, alreadyConfirmed: false,
+  }
+
+  // The hold becomes a desk booking: it keeps the room from now on, and the dashboard lists it.
+  const db = localDb.load()
+  let guest = db.guests.find((g) => g.email.toLowerCase() === email)
+  if (!guest) {
+    guest = { id: uid(), fullName: name, email, phone, tier: 'member', createdAt: new Date().toISOString(), registered: false } satisfies Guest
+    db.guests.push(guest)
+  }
+  for (const r of rows) {
+    db.bookings.push({
+      id: uid(), reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: 'confirmed',
+      total: price.total / rows.length, currency: price.currency, paymentStatus: data.paymentStatus, paymentMethod: method,
+      notes: [paid ? 'Paid online' : 'Booked online, pay at the hotel', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
+    })
+  }
+  localDb.save(db)
+  writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
+  writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
+  return data
 }
 
 const localHolds: HoldApi = {
@@ -146,7 +268,7 @@ const localHolds: HoldApi = {
       const row: DemoHold = {
         group, clientId: browserClientId(), userId: customerAuth.user?.id ?? null, roomId: room.id,
         reference: `RV-${uid().replace(/[^a-f0-9]/gi, '').slice(0, 8).toUpperCase()}`,
-        hotel: { id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, city: room.hotel.city },
+        hotel: { id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, city: room.hotel.city, currency: room.hotel.currency },
         roomType: { id: room.id, name: room.name, basePrice: Number(room.basePrice) },
         checkIn: req.checkIn, checkOut: req.checkOut, adults: req.adults, childAges: req.childAges,
         expiresAt: new Date(Date.now() + demoHoldMinutes() * 60_000).toISOString(), released: false,
@@ -179,71 +301,71 @@ const localHolds: HoldApi = {
   },
 
   async checkout(group, req) {
-    const all = readDemoHolds()
-    const rows = all.filter((h) => h.group === group)
-    if (!rows.length || !rows.some(demoMine)) throw new ApiRequestError(404, 'Hold not found')
-    const done = readDemoConfirmations().find((c) => c.group === group)
+    const done = demoDone(group)
     if (done) return { ...done.data, alreadyConfirmed: true }
-    const hold = demoHoldJson(rows)
-    if (hold.status === 'expired') throw new ApiRequestError(410, 'This hold expired before checkout finished: choose your room and dates again')
-    if (hold.status !== 'held') throw new ApiRequestError(410, 'This hold was released: choose your room and dates again')
+    const prep = await demoPrepare(group, req)
+    if (!demoPaymentOptions(prep.hold.hotel.id).payAtHotel) {
+      throw new ApiRequestError(409, `${prep.hold.hotel.name} takes online payment only: choose Pay now`)
+    }
+    return demoFinalize(group, prep, 'pay_at_hotel')
+  },
 
-    // The hotel may have been switched off while the guest was filling in the form.
-    const room = await publicApi.getRoomType(hold.roomType.id).catch((err: unknown) => {
-      if (err instanceof ApiRequestError && err.status === 404) throw new ApiRequestError(409, `${hold.hotel.name} is not taking bookings right now (it is inactive)`)
-      throw err
-    })
+  async paymentMode() { return 'simulated' },
 
+  async startPayment(group, req) {
+    const done = demoDone(group)
+    if (done) return { alreadyConfirmed: true, booking: done.data }
+    const prep = await demoPrepare(group, req)
+    const { hotel } = prep.hold
+    if (!demoPaymentOptions(hotel.id).online) {
+      const currency = hotel.currency ?? 'USD'
+      throw new ApiRequestError(409, (PAYSTACK_CURRENCIES as readonly string[]).includes(currency)
+        ? `${hotel.name} isn't taking online payment right now: choose Pay at the hotel`
+        : `${hotel.name} can't be paid online in ${currency}: choose Pay at the hotel`)
+    }
+    const payments = readDemoPayments()
+    const open = payments.find((p) => p.group === group && p.status === 'initialized')
+    const amount = prep.price.total
+    const currency = prep.hold.currency
+    if (open && open.amount === amount && open.email === prep.email) {
+      return { ...demoPaymentStart(open, prep.hold.expiresAt), reused: true }
+    }
+    if (open) open.status = 'abandoned'
+    const p: DemoPayment = {
+      reference: `RVP-${Array.from({ length: 20 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('')}`,
+      group, clientId: browserClientId(), userId: customerAuth.user?.id ?? null, amount, currency, email: prep.email, req, status: 'initialized',
+    }
+    writeDemoPayments([...payments, p])
+    return demoPaymentStart(p, prep.hold.expiresAt)
+  },
+
+  async verifyPayment(reference, outcome) {
+    const payments = readDemoPayments()
+    const p = payments.find((x) => x.reference === reference.toUpperCase())
     const user = customerAuth.user
-    const profile = user?.role === 'user' ? user.profile : null
-    const name = req.guest.fullName?.trim() || profile?.fullName?.trim() || ''
-    const email = (req.guest.email?.trim() || (profile ? user?.email : '') || '').toLowerCase()
-    const phone = req.guest.phone?.trim() || profile?.phone?.trim() || ''
-    if (!name || name.length > 120) throw new ApiRequestError(400, "Enter the guest's full name (up to 120 characters)")
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) throw new ApiRequestError(400, 'Enter a valid email address for the confirmation')
-    if (phone.replace(/\D/g, '').length < 7) throw new ApiRequestError(400, 'Enter a phone number with at least 7 digits so the hotel can reach you')
-    const requests = req.specialRequests?.trim() || null
-    if (requests && requests.length > 1000) throw new ApiRequestError(400, 'Special requests can be at most 1000 characters')
-
-    // Same checks and maths as the quote (extras must be this hotel's, 1–20 each, once).
-    const price = await publicApi.quote({
-      roomTypeId: hold.roomType.id, checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults,
-      childAges: hold.childAges, services: req.services,
-    })
-    const settings = room.hotel.settings
-    const data: BookingConfirmation = {
-      reference: hold.references[0]!, references: hold.references, status: 'confirmed', paymentStatus: 'unpaid', paymentMethod: 'pay_at_hotel',
-      confirmedAt: new Date().toISOString(),
-      hotel: {
-        id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, address: '', city: room.hotel.city, country: room.hotel.country,
-        coverImage: room.hotel.coverImage, checkInTime: settings?.checkInTime ?? null, checkOutTime: settings?.checkOutTime ?? null,
-        cancellationPolicy: settings?.cancellationPolicy ?? '',
-      },
-      roomType: { id: room.id, name: room.name },
-      checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults, children: hold.children, childAges: hold.childAges,
-      guest: { name, email, phone }, specialRequests: requests,
-      services: price.services.map((l) => ({ serviceId: l.id ?? '', name: l.name, pricing: l.pricing, quantity: l.quantity, unitPrice: l.price, total: l.total })),
-      roomTotal: price.roomTotal, childFees: price.childFees, servicesTotal: price.servicesTotal, taxTotal: price.taxTotal, total: price.total,
-      currency: 'USD', alreadyConfirmed: false,
+    if (!p || !(p.clientId === browserClientId() || (!!user && p.userId === user.id))) throw new ApiRequestError(404, 'Payment not found')
+    const done = demoDone(p.group)
+    if (p.status === 'success' && done) return { status: 'paid', booking: done.data, alreadyConfirmed: true }
+    if (outcome === 'failed') {
+      if (p.status === 'initialized') { p.status = 'failed'; writeDemoPayments(payments) }
+      throw new ApiRequestError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or pay at the hotel.')
     }
-
-    // The hold becomes a desk booking: it keeps the room from now on, and the dashboard lists it.
-    const db = localDb.load()
-    let guest = db.guests.find((g) => g.email.toLowerCase() === email)
-    if (!guest) {
-      guest = { id: uid(), fullName: name, email, phone, tier: 'member', createdAt: new Date().toISOString(), registered: false } satisfies Guest
-      db.guests.push(guest)
+    if (outcome !== 'success') return { status: 'pending' }
+    p.status = 'success'
+    writeDemoPayments(payments)
+    // The money is in. If the hold ran out meanwhile, the rooms are re-taken when they are still free.
+    const prep = await demoPrepare(p.group, p.req, true)
+    if (prep.hold.status !== 'held') {
+      const room = await publicApi.getRoomType(prep.hold.roomType.id, {
+        checkIn: prep.hold.checkIn, checkOut: prep.hold.checkOut, rooms: prep.hold.rooms, adults: prep.hold.adults,
+        children: prep.hold.children, childAges: prep.hold.childAges,
+      }).catch(() => null)
+      if (!room || (room.availableRooms ?? 0) < prep.hold.rooms) {
+        throw new ApiRequestError(409, 'Your payment went through, but we could not book the rooms: the hold ended during payment and its rooms ' +
+          `were booked by someone else. You are owed a full refund; quote payment ${p.reference} if you contact us.`)
+      }
     }
-    for (const r of rows) {
-      db.bookings.push({
-        id: uid(), reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: 'confirmed',
-        total: price.total / rows.length, notes: ['Booked online, pay at the hotel', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
-      })
-    }
-    localDb.save(db)
-    writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
-    writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
-    return data
+    return { status: 'paid', booking: demoFinalize(p.group, prep, 'online'), alreadyConfirmed: false }
   },
 
   async findBooking(reference, email) {
@@ -305,6 +427,23 @@ const supabaseHolds: HoldApi = {
     return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/holds/${group}/checkout`, {
       method: 'POST', body: { ...req, clientId: browserClientId() }, token: await customerAuth.token(),
     }))
+  },
+  async paymentMode() {
+    return (await fetchAPI<{ onlinePayment?: OnlinePaymentMode }>('/config')).onlinePayment ?? null
+  },
+  async startPayment(group, req) {
+    const res = await fetchAPI<PaymentStart | { alreadyConfirmed: true; booking: BookingConfirmation }>(`/holds/${group}/payments`, {
+      method: 'POST', body: { ...req, clientId: browserClientId() }, token: await customerAuth.token(),
+    })
+    if ('alreadyConfirmed' in res && res.alreadyConfirmed) return { alreadyConfirmed: true, booking: confirmationFromServer(res.booking) }
+    const { alreadyConfirmed: _, ...p } = res as PaymentStart & { alreadyConfirmed?: boolean }
+    return { ...p, amount: Number(p.amount) }
+  },
+  async verifyPayment(reference, outcome) {
+    const res = await fetchAPI<PaymentResult>(`/payments/${encodeURIComponent(reference)}/verify`, {
+      method: 'POST', body: { clientId: browserClientId(), ...(outcome ? { outcome } : {}) }, token: await customerAuth.token(),
+    })
+    return res.status === 'paid' ? { ...res, booking: confirmationFromServer(res.booking) } : res
   },
   async findBooking(reference, email) {
     const p = new URLSearchParams({ reference: reference.trim() })
