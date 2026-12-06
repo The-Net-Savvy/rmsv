@@ -20,13 +20,14 @@ export function Logo({ className, light }: { className?: string; light?: boolean
   )
 }
 
-type Variant = 'primary' | 'success' | 'ghost' | 'outline' | 'soft'
+type Variant = 'primary' | 'success' | 'ghost' | 'outline' | 'soft' | 'danger'
 const VARIANTS: Record<Variant, string> = {
   primary: 'bg-primary text-white hover:bg-primary-hover shadow-[0_10px_24px_-12px_var(--color-primary)]',
   success: 'bg-success text-white hover:bg-success-hover shadow-[0_10px_24px_-12px_var(--color-success)]',
   ghost: 'text-muted hover:bg-surface-3',
   outline: 'border border-border bg-surface text-text hover:border-border-strong hover:bg-surface-2',
   soft: 'bg-accent-soft text-accent hover:bg-accent-soft',
+  danger: 'border border-danger/40 bg-danger-soft text-danger hover:border-danger',
 }
 
 export function Button({
@@ -263,7 +264,7 @@ export function ConfirmModal({ open, title, message, confirmLabel = 'Delete', lo
       <div className="text-sm leading-relaxed text-muted">{message}</div>
       <div className="mt-6 flex justify-end gap-2">
         <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button type="button" loading={loading} onClick={onConfirm} className="bg-danger hover:bg-danger shadow-none">{confirmLabel}</Button>
+        <Button type="button" variant="danger" loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
       </div>
     </Modal>
   )

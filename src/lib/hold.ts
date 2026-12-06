@@ -14,7 +14,7 @@ import { isSupabaseConfigured } from './supabase'
 import { toast } from './toast'
 import { demoCatalog } from './content-api'
 import type {
-  BookingConfirmation, CheckoutRequest, Guest, Hold, HoldRequest, OnlinePaymentMode, PaymentMethod, PaymentOutcome, PaymentResult,
+  BookingConfirmation, CancellationTerms, RefundLine, CheckoutRequest, Guest, Hold, HoldRequest, OnlinePaymentMode, PaymentMethod, PaymentOutcome, PaymentResult,
   PaymentStart, ReleasedHold,
 } from './types'
 import { PAYSTACK_CURRENCIES, uid } from './utils'
@@ -80,6 +80,11 @@ export interface HoldApi {
   verifyPayment(reference: string, outcome?: PaymentOutcome): Promise<PaymentResult>
   /** Reopen a confirmation by reference + email, or (signed in) by reference alone. */
   findBooking(reference: string, email?: string | null): Promise<BookingConfirmation>
+  /**
+   * The guest cancels every room booked together. Paid online: refunded by the hotel's policy. Repeat-safe
+   * (alreadyCancelled). 409 once checked in or after check-in time.
+   */
+  cancelBooking(reference: string, email?: string | null): Promise<BookingConfirmation>
   holdMinutes(): Promise<number>
   /** Main admin only. */
   setHoldMinutes(minutes: number): Promise<number>
@@ -155,6 +160,47 @@ function writeDemoConfirmations(list: DemoConfirmation[]) {
 }
 
 const demoDone = (group: string) => readDemoConfirmations().find((c) => c.group === group)
+
+/** Demo mode sends no email: each one is logged (console + localStorage), as the server does without RESEND_API_KEY. */
+const EMAILS_KEY = 'roomsville:demo-emails'
+export interface DemoEmail { to: string; subject: string; text: string; at: string }
+export function readDemoEmails(): DemoEmail[] {
+  try { return JSON.parse(localStorage.getItem(EMAILS_KEY) ?? '[]') as DemoEmail[] } catch { return [] }
+}
+function logDemoEmail(to: string, subject: string, lines: string[]) {
+  const mail: DemoEmail = { to, subject, text: [...lines, '', `Open your booking: ${location.origin}/booking/${subject.match(/RV-[0-9A-F]{8}/)?.[0] ?? ''}`].join('\n'), at: new Date().toISOString() }
+  console.info(`[email:logged] to=${to} subject="${subject}"\n${mail.text}`)
+  try { localStorage.setItem(EMAILS_KEY, JSON.stringify([...readDemoEmails(), mail].slice(-30))) } catch { /* storage full or blocked */ }
+}
+
+/** The hotel's cancellation terms for a stay, as Postgres computes them (UTC). */
+function demoTerms(data: BookingConfirmation): CancellationTerms {
+  const s = demoCatalog().settings[data.hotel.id]
+  const checkInAt = new Date(`${data.checkIn}T${s?.checkInTime ?? data.hotel.checkInTime ?? '15:00'}:00Z`)
+  const hours = s?.freeCancellationHours ?? 24
+  const late = s?.lateCancellationRefundPercent ?? 0
+  const freeUntil = new Date(checkInAt.getTime() - hours * 3_600_000)
+  const now = Date.now()
+  const pct = now < freeUntil.getTime() ? 100 : now < checkInAt.getTime() ? late : null
+  const paid = data.paymentMethod === 'online' && data.paymentStatus === 'paid'
+  return {
+    checkInAt: checkInAt.toISOString(), freeUntil: freeUntil.toISOString(), freeCancellationHours: hours, lateRefundPercent: late,
+    canCancel: data.status === 'confirmed' && pct !== null, refundPercentNow: pct,
+    refundAmountNow: paid && data.status === 'confirmed' ? Math.round(data.total * (pct ?? 0)) / 100 : 0,
+  }
+}
+
+/** A stored confirmation as the guest sees it now: desk changes (cancelled at the desk) and fresh terms. */
+function demoView(c: DemoConfirmation): BookingConfirmation {
+  const desk = localDb.load().bookings.filter((b) => !!b.reference && c.data.references.includes(b.reference))
+  let data = c.data
+  if (data.status === 'confirmed' && desk.length && desk.every((b) => b.status === 'cancelled')) {
+    data = { ...data, status: 'cancelled', cancelledBy: 'staff', cancelledAt: data.cancelledAt ?? new Date().toISOString(), paymentStatus: desk[0]!.paymentStatus ?? data.paymentStatus }
+  } else if (data.status === 'confirmed' && desk.some((b) => b.status === 'checked_out')) {
+    data = { ...data, status: 'completed' }
+  }
+  return { ...data, refunds: data.refunds ?? [], cancellation: demoTerms(data) }
+}
 
 /** Pending demo payments (the simulated Paystack popup), kept with the holds in localStorage. */
 interface DemoPayment {
@@ -243,7 +289,11 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
   localDb.save(db)
   writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
   writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
-  return data
+  logDemoEmail(email, `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
+    `Hi ${name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
+    paid ? `Paid online: ${data.total} ${data.currency}.` : `Total ${data.total} ${data.currency}, paid at the hotel.`,
+  ])
+  return { ...data, refunds: [], cancellation: demoTerms(data) }
 }
 
 const localHolds: HoldApi = {
@@ -376,7 +426,56 @@ const localHolds: HoldApi = {
     const found = readDemoConfirmations().find((c) => c.data.references.includes(ref)
       && ((email && c.data.guest.email === email.trim().toLowerCase()) || (!!user && c.userId === user.id)))
     if (!found) throw new ApiRequestError(404, 'No booking matches that reference and email')
-    return latency(found.data)
+    return latency(demoView(found))
+  },
+
+  async cancelBooking(reference, email) {
+    const ref = reference.trim().toUpperCase()
+    if (!/^RV-[0-9A-F]{8}$/.test(ref)) throw new ApiRequestError(400, 'Booking references look like RV-1A2B3C4D')
+    const user = customerAuth.user
+    if (!email?.trim() && !user) throw new ApiRequestError(400, 'Enter the email address the booking was made with')
+    const all = readDemoConfirmations()
+    const found = all.find((c) => c.data.references.includes(ref)
+      && ((email && c.data.guest.email === email.trim().toLowerCase()) || (!!user && c.userId === user.id)))
+    if (!found) throw new ApiRequestError(404, 'No booking matches that reference and email')
+    const now = demoView(found)
+    if (now.status === 'cancelled') return latency({ ...now, alreadyCancelled: true })
+    const db = localDb.load()
+    const desk = db.bookings.filter((b) => !!b.reference && now.references.includes(b.reference))
+    if (now.status === 'completed' || desk.some((b) => b.status === 'checked_in' || b.status === 'checked_out')) {
+      throw new ApiRequestError(409, `Booking ${ref} has already started (checked in), so it can't be cancelled online: contact the hotel`)
+    }
+    const terms = now.cancellation!
+    if (terms.refundPercentNow === null) throw new ApiRequestError(409, `Check-in time for ${ref} has passed, so it can't be cancelled online: contact the hotel`)
+    const pct = terms.refundPercentNow
+    const paid = now.paymentMethod === 'online' && now.paymentStatus === 'paid'
+    // One refund per room, as in the database; simulated payments are refunded at once.
+    const refunds: RefundLine[] = []
+    if (paid && pct > 0) {
+      const share = Math.round(now.total * pct) / 100
+      let left = share
+      now.references.forEach((r, i) => {
+        const amount = i === now.references.length - 1 ? Math.round(left * 100) / 100 : Math.round((share / now.references.length) * 100) / 100
+        left -= amount
+        refunds.push({ reference: `RVR-${Array.from({ length: 20 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('')}`,
+          bookingReference: r, amount, currency: now.currency, status: 'processed', processedAt: new Date().toISOString() })
+      })
+    }
+    const paymentStatus = paid && pct > 0 ? (pct === 100 ? 'refunded' : 'partially_refunded') : now.paymentStatus
+    for (const b of desk) { b.status = 'cancelled'; b.paymentStatus = paymentStatus }
+    localDb.save(db)
+    const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus, cancelledAt: new Date().toISOString(), cancelledBy: 'guest', refunds }
+    writeDemoConfirmations(all.map((c) => (c === found ? { ...c, data } : c)))
+    logDemoEmail(now.guest.email, `Booking cancelled: ${ref} at ${now.hotel.name}`, [
+      `Hi ${now.guest.name},`, `Booking ${now.references.join(', ')} at ${now.hotel.name} was cancelled as you asked.`,
+      paid ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.',
+    ])
+    const back = refunds.reduce((s, r) => s + r.amount, 0)
+    if (back > 0) {
+      logDemoEmail(now.guest.email, `Refund of ${back} ${now.currency} for ${ref}`, [
+        `Hi ${now.guest.name},`, `We have refunded ${back} ${now.currency} for booking ${now.references.join(', ')} at ${now.hotel.name} (simulated).`])
+    }
+    return latency({ ...demoView({ ...found, data }), alreadyCancelled: false })
   },
 
   async holdMinutes() { return demoHoldMinutes() },
@@ -404,6 +503,8 @@ function confirmationFromServer(b: BookingConfirmation): BookingConfirmation {
   return {
     ...b, roomTotal: n(b.roomTotal), childFees: n(b.childFees), servicesTotal: n(b.servicesTotal), taxTotal: n(b.taxTotal), total: n(b.total),
     services: b.services.map((l) => ({ ...l, unitPrice: n(l.unitPrice), total: n(l.total) })),
+    refunds: (b.refunds ?? []).map((r) => ({ ...r, amount: n(r.amount) })),
+    cancellation: b.cancellation && { ...b.cancellation, refundAmountNow: n(b.cancellation.refundAmountNow) },
   }
 }
 
@@ -449,6 +550,12 @@ const supabaseHolds: HoldApi = {
     const p = new URLSearchParams({ reference: reference.trim() })
     if (email?.trim()) p.set('email', email.trim())
     return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/bookings/lookup?${p}`, { token: await customerAuth.token() }))
+  },
+  async cancelBooking(reference, email) {
+    // The email goes in the body, never in a URL.
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/bookings/${encodeURIComponent(reference.trim().toUpperCase())}/cancel`, {
+      method: 'POST', body: email?.trim() ? { email: email.trim() } : {}, token: await customerAuth.token(),
+    }))
   },
   async holdMinutes() {
     return (await fetchAPI<{ holdMinutes: number }>('/config')).holdMinutes

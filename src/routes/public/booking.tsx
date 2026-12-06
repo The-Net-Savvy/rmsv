@@ -1,8 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { CalendarDays, CheckCircle2, Clock, MapPin, Printer, ReceiptText, Search, Users } from 'lucide-react'
-import { Button, Card, ErrorNote, Field, Input } from '../../components/ui'
+import { CalendarDays, CheckCircle2, Clock, MapPin, Printer, ReceiptText, RotateCcw, Search, Users, XCircle } from 'lucide-react'
+import { Button, Card, ErrorNote, Field, Input, Modal } from '../../components/ui'
 import { Breadcrumb, LoadingSpinner } from '../../components/shared'
 import { useAuth } from '../../lib/auth'
 import { bookingEmail, rememberBookingEmail } from '../../lib/checkout'
@@ -11,6 +11,7 @@ import { ApiRequestError } from '../../lib/http'
 import { bookingQuery } from '../../lib/public-queries'
 import { nightsLabel } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type BookingConfirmation, type ServicePricing } from '../../lib/types'
+import { toast } from '../../lib/toast'
 import { cn, fmtDate, fmtTime, moneyExact, nightsBetween } from '../../lib/utils'
 
 const confirmationRoute = getRouteApi('/_public/booking/$reference')
@@ -100,10 +101,10 @@ export function BookingConfirmationPage() {
       </Page>
     )
   }
-  return <Confirmation booking={data!} />
+  return <Confirmation booking={data!} email={email} />
 }
 
-function Confirmation({ booking: b }: { booking: BookingConfirmation }) {
+function Confirmation({ booking: b, email }: { booking: BookingConfirmation; email: string | null }) {
   const nights = nightsBetween(b.checkIn, b.checkOut)
   const cancelled = b.status === 'cancelled'
   return (
@@ -149,6 +150,8 @@ function Confirmation({ booking: b }: { booking: BookingConfirmation }) {
             {b.hotel.cancellationPolicy && <p className="text-sm text-muted"><span className="font-medium text-text">Cancellation: </span>{b.hotel.cancellationPolicy}</p>}
           </Card>
 
+          <CancelCard booking={b} email={email} />
+
           <div className="flex flex-wrap gap-3 print:hidden">
             <Button variant="outline" onClick={() => window.print()}><Printer className="size-4" /> Print</Button>
             <Link to="/booking" search={{}} className="inline-flex h-11 items-center rounded-2xl px-5 text-sm font-semibold text-muted hover:bg-surface-3">Find another booking</Link>
@@ -175,16 +178,107 @@ function Confirmation({ booking: b }: { booking: BookingConfirmation }) {
               <p className="text-muted">
                 {b.paymentStatus === 'paid'
                   ? <><span className="font-semibold text-success">Paid online</span>: {moneyExact(b.total, b.currency)} charged by card. Nothing more to pay for the room.</>
-                  : b.paymentStatus === 'refunded' ? 'Refunded.'
+                  : b.paymentStatus === 'refunded' ? <><span className="font-semibold text-text">Refunded</span>: the payment was returned to your card.</>
+                  : b.paymentStatus === 'partially_refunded' ? <><span className="font-semibold text-text">Partly refunded</span>: see the refund below.</>
+                  : cancelled ? 'Nothing was charged.'
                   : b.paymentMethod === 'pay_at_hotel'
                     ? <><span className="font-semibold text-text">Pay at the hotel</span>: nothing has been charged. You pay {b.hotel.name} in {b.currency} during your stay.</>
                     : 'Not paid yet.'}
               </p>
             </div>
+            {(b.refunds ?? []).length > 0 && <Refunds booking={b} />}
           </Card>
         </aside>
       </div>
     </Page>
+  )
+}
+
+const fmtMoment = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
+
+/** What cancelling would mean now, and the button. Gone once cancelled, checked in or past check-in time. */
+function CancelCard({ booking: b, email }: { booking: BookingConfirmation; email: string | null }) {
+  const qc = useQueryClient()
+  const [open, setOpen] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [problem, setProblem] = useState<string | null>(null)
+  const t = b.cancellation
+  if (!t || b.status !== 'confirmed') return null
+  const paid = b.paymentMethod === 'online' && b.paymentStatus === 'paid'
+  const free = t.refundPercentNow === 100
+  const outcome = !paid
+    ? 'Nothing has been charged, so cancelling costs nothing.'
+    : t.refundPercentNow === null ? ''
+    : t.refundPercentNow === 0 ? `You paid ${moneyExact(b.total, b.currency)}; cancelling now refunds nothing.`
+    : `You get ${moneyExact(t.refundAmountNow, b.currency)} back${free ? ' (everything you paid)' : ` (${t.refundPercentNow}% of ${moneyExact(b.total, b.currency)})`}, to the card you paid with.`
+  const windowText = t.freeCancellationHours === 0 ? 'Free cancellation until check-in time.'
+    : free ? `Free cancellation until ${fmtMoment(t.freeUntil)}.`
+    : `The free cancellation window closed ${fmtMoment(t.freeUntil)}. Until check-in, cancelling refunds ${t.lateRefundPercent}% of a payment.`
+
+  async function cancel() {
+    setBusy(true)
+    setProblem(null)
+    try {
+      const after = await holdApi.cancelBooking(b.reference, email)
+      qc.setQueryData(bookingQuery(b.reference, email).queryKey, after)
+      setOpen(false)
+      const back = (after.refunds ?? []).reduce((s, r) => s + r.amount, 0)
+      if (after.alreadyCancelled) toast.info(`${b.reference} was already cancelled`)
+      else toast.success(back > 0 ? `Cancelled ${b.reference}: ${moneyExact(back, b.currency)} is being refunded` : `Cancelled ${b.reference}`)
+    } catch (err) {
+      setProblem(err instanceof ApiRequestError && err.status === 0
+        ? "We couldn't reach Roomsville, so nothing was cancelled. Check your connection and try again."
+        : err instanceof Error ? err.message : 'Something went wrong')
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  if (!t.canCancel) {
+    return (
+      <Card className="space-y-1 p-6 print:hidden">
+        <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>
+        <p className="text-sm text-muted">Check-in time has passed, so this booking can't be cancelled online. Contact {b.hotel.name}.</p>
+      </Card>
+    )
+  }
+  return (
+    <Card className="space-y-3 p-6 print:hidden">
+      <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>
+      <p className="text-sm text-muted">{windowText} {outcome}</p>
+      {problem && !open && <div role="alert"><ErrorNote>{problem}</ErrorNote></div>}
+      <Button variant="outline" onClick={() => { setProblem(null); setOpen(true) }}><XCircle className="size-4" /> Cancel booking</Button>
+      <Modal open={open} onClose={() => !busy && setOpen(false)} title={`Cancel ${b.references.length > 1 ? `all ${b.references.length} rooms of ` : ''}${b.reference}?`}>
+        <div className="space-y-2 text-sm leading-relaxed text-muted">
+          <p>Your stay at <span className="font-medium text-text">{b.hotel.name}</span>, {fmtDate(b.checkIn, { day: 'numeric', month: 'short' })} – {fmtDate(b.checkOut, { day: 'numeric', month: 'short', year: 'numeric' })}, will be cancelled and the rooms released. This can't be undone.</p>
+          {outcome && <p className="font-medium text-text">{outcome}</p>}
+          {problem && <div role="alert"><ErrorNote>{problem}</ErrorNote></div>}
+        </div>
+        <div className="mt-6 flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={() => setOpen(false)} disabled={busy}>Keep my booking</Button>
+          <Button type="button" variant="danger" loading={busy} onClick={cancel}>Cancel booking</Button>
+        </div>
+      </Modal>
+    </Card>
+  )
+}
+
+const REFUND_STATUS = { pending: 'queued', processing: 'on its way', processed: 'refunded', failed: 'delayed: the hotel will retry' } as const
+
+function Refunds({ booking: b }: { booking: BookingConfirmation }) {
+  return (
+    <div className="space-y-2 rounded-2xl bg-surface-2 p-3 text-sm">
+      <p className="flex items-center gap-1.5 font-semibold text-strong"><RotateCcw className="size-4 text-primary" /> Refunds</p>
+      <ul className="space-y-1">
+        {b.refunds!.map((r) => (
+          <li key={r.reference} className="flex items-baseline justify-between gap-3">
+            <span className="text-muted">{r.bookingReference} · <span className={r.status === 'failed' ? 'text-danger' : r.status === 'processed' ? 'text-success' : 'text-text'}>{REFUND_STATUS[r.status]}</span></span>
+            <span className="font-medium text-text">{moneyExact(r.amount, r.currency)}</span>
+          </li>
+        ))}
+      </ul>
+      <p className="text-xs text-subtle">Card refunds can take a few working days to show on your statement.</p>
+    </div>
   )
 }
 

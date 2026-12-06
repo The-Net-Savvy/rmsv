@@ -132,6 +132,26 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > refused (503) unless `PAYSTACK_ALLOW_UNVERIFIED_DEV=true` on a local stack, which shows a
 > simulated popup (pay / decline / close); demo mode always simulates it.
 
+> **Cancellations, refunds and emails (since Stage 10b):** each hotel sets
+> `free_cancellation_hours` (full refund until that long before check-in; default 24) and
+> `late_cancellation_refund_percent` (refund after that, until check-in; default 0). Times are the
+> check-in date plus the hotel's check-in time **in UTC** (hotels have no time zone yet). Guests
+> cancel from the confirmation (`cancel_booking`: reference + email, or their own account; every
+> room booked together; repeat-safe). Checked in → `RVB01`, past check-in time → `RVB02` (409,
+> "contact the hotel"). The desk cancels through the status change and always refunds in full. One
+> bookings trigger handles both: it stamps `cancelled_at` / `cancelled_by` / `refund_percent` and,
+> for a booking paid online, queues a row in `refunds` (one per room, never more than was paid).
+> A payment whose rooms were lost (`needs_refund`) gets a full refund automatically. Only the Edge
+> Function moves refunds on (`claim_refunds` / `update_refund`, service role): Paystack's Refund API
+> (simulated payments get simulated refunds; without `PAYSTACK_SECRET_KEY` a Paystack refund is
+> marked failed for staff to retry), then `refund.processed` / `refund.failed` webhooks. A processed
+> refund writes a negative ledger row and sets `payment_status` to `refunded` / `partially_refunded`;
+> a refunded booking can't be reopened (`RVB03`). Triggers queue emails in `email_outbox` (booking
+> confirmed, booking cancelled, refund processed; one per event); the Edge Function sends them with
+> Resend when `RESEND_API_KEY` is set, otherwise logs them (`[email:logged]` in the function log).
+> Links in emails never carry the guest's email. Demo mode simulates all of it and keeps logged
+> emails in localStorage (`roomsville:demo-emails`).
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -152,7 +172,7 @@ RLS decides what each caller sees.
 | PATCH | `/admin/rooms/:id` | staff | `{ status, reopensOn? }`; a reopen date needs maintenance and must be after today; making a room available clears it |
 | GET | `/admin/hotels`, `/admin/hotels/:id` | staff | Hotels the caller manages (main admin: all, inactive too) with settings and unit counts; detail adds room types with photos, services, amenities |
 | PATCH | `/admin/hotels/:id` | staff | Details, address, `latitude`+`longitude`, `placeId`, `formattedAddress`; `isActive` / `isFeatured` / `currency` main admin only (deactivating also unfeatures; currency is locked while bookings or holds exist, 409) |
-| PATCH | `/admin/hotels/:id/settings` | staff | `checkInTime`, `checkOutTime` (HH:MM), `infantMaxAge` < `childMaxAge`, `minCheckInAge`, `cancellationPolicy`, `houseRules`, `petsAllowed`, `smokingAllowed`, `acceptPayAtHotel`, `acceptOnlinePayment` (at least one; online needs a Paystack currency), `extra` |
+| PATCH | `/admin/hotels/:id/settings` | staff | `checkInTime`, `checkOutTime` (HH:MM), `infantMaxAge` < `childMaxAge`, `minCheckInAge`, `cancellationPolicy`, `houseRules`, `petsAllowed`, `smokingAllowed`, `acceptPayAtHotel`, `acceptOnlinePayment` (at least one; online needs a Paystack currency), `freeCancellationHours` (0–720), `lateCancellationRefundPercent` (0–100), `extra` |
 | POST / PATCH / DELETE | `/admin/hotels/:id/services`, `/admin/services/:id` | staff | Services (extras) of a hotel; a service on bookings can't be deleted (409), switch it off |
 | POST | `/admin/room-types/:id/images` | staff | Multipart `file` (+ `alt`): JPEG/PNG/WebP/AVIF ≤ 5 MB, stored in `room-images` with the caller's token |
 | PATCH / DELETE | `/admin/room-images/:id` | staff | `{ sortOrder }` (0 = cover) or `{ alt }`; delete also removes the stored file |
@@ -175,9 +195,12 @@ RLS decides what each caller sees.
 | POST | `/holds/:group/checkout` | optional | `{ clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }], specialRequests }` → 201 confirmation (pay at the hotel); a repeat → 200 with `alreadyConfirmed`; 410 hold over, 409 hotel inactive, 400 names the bad field |
 | POST | `/holds/:group/payments` | optional | Same body as checkout → 201 `{ reference, amount, currency, email, provider, accessCode, expiresAt }` (200 when an open attempt is reused, or `{ alreadyConfirmed, booking }`); 409 when the hotel doesn't take online payment; 503 when online payment isn't configured |
 | POST | `/payments/:reference/verify` | optional | `{ clientId, outcome? }` (`outcome` only for simulated payments) → 200 `{ status: 'paid', booking }`; 202 still pending; 402 declined; 409 paid but the rooms were taken (refund due, names the reference) |
-| POST | `/webhooks/paystack` | Paystack signature | `x-paystack-signature` = HMAC SHA512 of the raw body; `charge.success` confirms the hold like verify; 401 on a bad signature |
+| POST | `/webhooks/paystack` | Paystack signature | `x-paystack-signature` = HMAC SHA512 of the raw body; `charge.success` confirms the hold like verify; `refund.processed` / `refund.failed` settle a refund; 401 on a bad signature |
+| POST | `/bookings/:reference/cancel` | optional | `{ email }` (optional for the guest who booked) → 200 the confirmation, cancelled, with `refunds`; a repeat → `alreadyCancelled`; 404 wrong email; 409 checked in or past check-in time |
+| POST | `/admin/refunds/:reference/retry` | staff | Put a failed or stuck refund back in the queue and send it now; 409 if already processed |
+| POST | `/admin/outbox/run` | main admin | Send queued refunds and emails now → counts and `emailMode` |
 | GET | `/bookings/lookup` | optional | `?reference=RV-…&email=…` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
-| GET | `/config` | none | `{ holdMinutes, onlinePayment }` (`paystack`, `simulated` or `null`) |
+| GET | `/config` | none | `{ holdMinutes, onlinePayment, email }` (`onlinePayment`: `paystack`, `simulated` or `null`; `email`: `resend` or `log`) |
 | PATCH | `/admin/config` | main admin | `{ holdMinutes }` (1–60) |
 | GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
 | GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
@@ -197,7 +220,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 221 end-to-end checks against the local stack
+npm run api:test          # 237 end-to-end checks against the local stack
 npm run pricing:test      # the client's pricing rules against the worked examples (no stack needed)
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint

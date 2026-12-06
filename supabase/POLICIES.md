@@ -59,6 +59,14 @@ Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **authenticated**: INSERT, SELECT, UPDATE
 
+## email_outbox
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff read their hotels' emails | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## hotel_amenities
 
 | Policy | Command | Roles |
@@ -119,6 +127,14 @@ Grants: **authenticated**: SELECT
 | Policy | Command | Roles |
 | --- | --- | --- |
 | staff read their hotels' ledger | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
+## refunds
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff read their hotels' refunds | SELECT | authenticated |
 
 Grants: **authenticated**: SELECT
 
