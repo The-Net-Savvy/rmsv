@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, Outlet, useNavigate } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
-  Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, Palette, MapPin, RotateCcw, Users,
+  Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
 } from 'lucide-react'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
@@ -17,6 +17,7 @@ const NAV = [
   { to: '/dashboard/bookings', label: 'Bookings', icon: CalendarDays, exact: false },
   { to: '/dashboard/guests', label: 'Guests', icon: Users, exact: false },
   { to: '/dashboard/hotels', label: 'Hotels', icon: Building2, exact: false },
+  { to: '/dashboard/reviews', label: 'Reviews', icon: MessageSquareQuote, exact: false },
   { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
 ] as const
 

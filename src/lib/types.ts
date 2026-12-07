@@ -424,6 +424,8 @@ export interface PublicHotel {
   formattedAddress: string | null
   rating: number | null
   reviewCount: number
+  /** Approved reviews per star (hotels_full.rating_counts). */
+  ratingCounts?: RatingCounts
   minPrice: number | null
   maxPrice: number | null
   /** With a stay: free rooms that fit the party, across room types. */
@@ -450,6 +452,47 @@ export interface PublicRoomType {
 }
 
 export interface Review { id: string; rating: number; title: string; body: string; createdAt: string; author: string }
+
+/* ---------------------------------------------------------------- reviews (Stage 12) */
+
+/** New and edited reviews wait (pending) until staff of the hotel approve or hide them. */
+export type ReviewStatus = 'pending' | 'approved' | 'hidden'
+/** How many approved reviews gave each number of stars. */
+export type RatingCounts = Record<'1' | '2' | '3' | '4' | '5', number>
+export const NO_RATINGS: RatingCounts = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 }
+
+export interface ReviewDraft { rating: number; title: string; body: string }
+
+/** The guest's own review, any status, with the stay it belongs to (stayReference = the My bookings reference). */
+export interface MyReview extends ReviewDraft {
+  id: string
+  status: ReviewStatus
+  /** Staff's note to the guest when they approved or hid it. */
+  moderationNote: string | null
+  moderatedAt: string | null
+  bookingReference: string
+  stayReference: string
+  hotel: { id: string; slug: string; name: string }
+  checkIn: string
+  checkOut: string
+  createdAt: string
+  updatedAt: string
+}
+
+/** A review as staff see it in the moderation queue. */
+export interface StaffReview extends ReviewDraft {
+  id: string
+  status: ReviewStatus
+  moderationNote: string | null
+  moderatedAt: string | null
+  createdAt: string
+  updatedAt: string
+  hotel: { id: string; slug: string; name: string }
+  booking: { reference: string; guestName: string; checkIn: string; checkOut: string } | null
+  moderator: { fullName: string } | null
+}
+export interface StaffReviews { items: StaffReview[]; counts: Record<ReviewStatus, number> }
+export type ReviewStatusFilter = ReviewStatus | 'all'
 
 export interface PublicService { id: string; name: string; description: string; price: number; pricing: ServicePricing }
 

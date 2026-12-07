@@ -853,6 +853,76 @@ if (payMode === 'simulated' && t11) {
   await fetch(`${API_URL}/auth/v1/admin/users/${id11}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
 }
 
+// --- Stage 12: reviews and moderation ------------------------------------------------------------
+r = await call('/me/reviews', { method: 'POST', json: { bookingReference: 'RV-00000000', rating: 5 } })
+check('POST /me/reviews needs a session → 401', isErr(r, 401), show(r))
+r = await call('/me/reviews', { method: 'POST', token: adminToken, json: { bookingReference: 'RV-00000000', rating: 5 } })
+check('… and a guest account → 403 for staff', isErr(r, 403), show(r))
+r = await call('/me/reviews', { method: 'POST', token: guestToken, json: { bookingReference: 'RV-00000000', rating: 0 } })
+check('… a rating outside 1–5 → 400', isErr(r, 400, /1 to 5/), show(r))
+r = await call('/me/reviews', { method: 'POST', token: guestToken, json: { bookingReference: 'RV-00000000', rating: 5 } })
+check('… a booking not on this account → 404', isErr(r, 404, /not found on this account/), show(r))
+r = await call('/admin/reviews', { token: guestToken })
+check('GET /admin/reviews is staff only → 403', isErr(r, 403), show(r))
+r = await call('/admin/reviews?status=gone', { token: adminToken })
+check('… an unknown status → 400', isErr(r, 400, /"status"/), show(r))
+
+if (SERVICE_KEY) {
+  const me12 = (await call('/me', { token: guestToken })).json.profile
+  const room12 = (await (await rest(`rooms?hotel_id=eq.${harbour.id}&select=id&limit=1`)).json())[0]
+  const book12 = async (from, to, status, client) => (await (await rest('bookings', {
+    method: 'POST', headers: { Prefer: 'return=representation', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hotel_id: harbour.id, room_id: room12.id, user_id: me12.id, guest_name: me12.fullName, guest_email: GUEST.email,
+      check_in: day(from), check_out: day(to), status_id: status, client_id: client }),
+  })).json())[0]
+  const done12 = await book12(-30, -28, 3, 'apitest-review12-done')
+  const next12 = await book12(400, 402, 2, 'apitest-review12-next')
+  check('test stays for reviews were created', !!done12?.reference && !!next12?.reference, JSON.stringify(done12))
+
+  r = await call('/me/reviews', { method: 'POST', token: guestToken, json: { bookingReference: next12.reference, rating: 5 } })
+  check('reviewing a stay that has not happened → 409', isErr(r, 409, /once you have checked out/), show(r))
+  const before12 = (await call('/hotels/harbour-house-valletta')).json
+  r = await call('/me/reviews', { method: 'POST', token: guestToken, json: { bookingReference: done12.reference.toLowerCase(), rating: 4, title: '  Harbour views ', body: 'Quiet and clean.' } })
+  const rev12 = r.json
+  check('POST /me/reviews on a completed stay → 201, pending, trimmed', r.status === 201 && rev12.status === 'pending' && rev12.title === 'Harbour views'
+    && rev12.stayReference === done12.reference && rev12.hotel?.slug === 'harbour-house-valletta', show(r))
+  r = await call('/me/reviews', { method: 'POST', token: guestToken, json: { bookingReference: done12.reference, rating: 3 } })
+  check('… a second review of the same stay → 409', isErr(r, 409, /already reviewed/), show(r))
+  r = await call('/hotels/harbour-house-valletta', { token: guestToken })
+  check('a pending review is not on the hotel page, even for its author', r.status === 200 && !r.json.reviews.some((v) => v.id === rev12.id), show(r))
+  check('hotel detail carries ratingCounts for 1–5 stars', before12.ratingCounts && ['1', '2', '3', '4', '5'].every((k) => typeof before12.ratingCounts[k] === 'number'), JSON.stringify(before12.ratingCounts))
+  r = await call('/me/reviews', { token: guestToken })
+  check('GET /me/reviews shows it to its author as pending', r.status === 200 && r.json.items.some((v) => v.id === rev12.id && v.status === 'pending'), show(r))
+
+  r = await call('/admin/reviews?status=pending', { token: adminToken })
+  check('GET /admin/reviews lists pending reviews with the booking and counts', r.status === 200 && r.json.counts.pending >= 1
+    && r.json.items.some((v) => v.id === rev12.id && v.booking?.reference === done12.reference && v.hotel?.name), show(r))
+  r = await call(`/admin/reviews/${rev12.id}`, { method: 'PATCH', token: guestToken, json: { status: 'approved' } })
+  check("a guest can't approve a review → 403", isErr(r, 403), show(r))
+  r = await call(`/admin/reviews/${rev12.id}`, { method: 'PATCH', token: adminToken, json: { status: 'approved', note: 'Thanks for staying!', title: 'x' } })
+  check('… staff never send the words → 400', isErr(r, 400, /Unknown field/), show(r))
+  r = await call(`/admin/reviews/${rev12.id}`, { method: 'PATCH', token: adminToken, json: { status: 'approved', note: 'Thanks for staying!' } })
+  check('PATCH /admin/reviews/:id approves it, stamped', r.status === 200 && r.json.status === 'approved' && !!r.json.moderatedAt && r.json.moderationNote === 'Thanks for staying!', show(r))
+  r = await call('/hotels/harbour-house-valletta')
+  check('approved: it is on the hotel page with a short author name, and in the summary', r.json.reviews?.some((v) => v.id === rev12.id && /^\S+( \S\.)?$/.test(v.author))
+    && r.json.reviewCount === before12.reviewCount + 1 && r.json.ratingCounts['4'] === before12.ratingCounts['4'] + 1, show(r))
+
+  r = await call(`/me/reviews/${rev12.id}`, { method: 'PATCH', token: guestToken, json: { rating: 2, body: 'Changed my mind.' } })
+  check('PATCH /me/reviews/:id: an edit goes back to pending and clears the note', r.status === 200 && r.json.status === 'pending' && r.json.rating === 2 && r.json.moderationNote === null, show(r))
+  r = await call('/hotels/harbour-house-valletta')
+  check('… and leaves the hotel page until approved again', !r.json.reviews?.some((v) => v.id === rev12.id) && r.json.reviewCount === before12.reviewCount, show(r))
+  r = await call(`/admin/reviews/${rev12.id}`, { method: 'PATCH', token: adminToken, json: { status: 'hidden', note: 'Please keep reviews about the stay.' } })
+  check('staff can hide it', r.status === 200 && r.json.status === 'hidden', show(r))
+  r = await call('/me/reviews', { token: guestToken })
+  check('… the author sees it hidden, with the note', r.json.items?.some((v) => v.id === rev12.id && v.status === 'hidden' && /keep reviews/.test(v.moderationNote)), show(r))
+  r = await call(`/me/reviews/${rev12.id}`, { method: 'DELETE', token: adminToken })
+  check("staff can't use the guest's delete → 403", isErr(r, 403), show(r))
+  r = await call(`/me/reviews/${rev12.id}`, { method: 'DELETE', token: guestToken })
+  check('DELETE /me/reviews/:id removes it', r.status === 200 && r.json.removed === rev12.id, show(r))
+  r = await call(`/me/reviews/${rev12.id}`, { method: 'DELETE', token: guestToken })
+  check('… a second delete → 404', isErr(r, 404), show(r))
+}
+
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
 // test payments are removed through the local database container with triggers skipped.
 try {

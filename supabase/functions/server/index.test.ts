@@ -363,3 +363,33 @@ Deno.test('the simulated card is a reusable test card with no real details', asy
   assertEquals([SIMULATED_CARD.last4, SIMULATED_CARD.reusable, SIMULATED_CARD.channel], ['4081', true, 'card'])
   if (!/simulated/i.test(SIMULATED_CARD.authorization_code ?? '')) throw new Error('the simulated authorization code must say it is simulated')
 })
+
+Deno.test('reviews: guest and staff endpoints need a session and check ids first', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['GET', '/me/reviews'], ['POST', '/me/reviews'], ['PATCH', `/me/reviews/${id}`], ['DELETE', `/me/reviews/${id}`],
+    ['GET', '/admin/reviews'], ['PATCH', `/admin/reviews/${id}`]] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : '{}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+  for (const path of ['/me/reviews/nope', '/admin/reviews/nope']) {
+    const res = await req(path, { method: 'PATCH', headers: { 'content-type': 'application/json' }, body: '{}' })
+    assertEquals(res.status, 400)
+    assertEquals(await res.json(), { error: 'Review id must be a UUID' })
+  }
+})
+
+Deno.test('reviews: rating is 1–5 whole stars, text is trimmed and capped', async () => {
+  const { reviewFields } = await import('./index.ts')
+  assertEquals(reviewFields({ rating: 4, title: '  Great  ', body: 'Clean rooms' }, false), { rating: 4, title: 'Great', body: 'Clean rooms' })
+  assertEquals(reviewFields({ body: 'Only words' }, true), { body: 'Only words' })
+  for (const [b, partial, msg] of [
+    [{}, false, 'whole number of stars'], [{ rating: 4.5 }, false, 'whole number'], [{ rating: 6 }, false, 'from 1 to 5'],
+    [{ rating: 3, title: 'x'.repeat(121) }, false, 'at most 120'], [{ body: 'y'.repeat(2001) }, true, 'at most 2000'],
+    [{ title: 5 }, true, 'must be text'], [{}, true, 'at least one'],
+  ] as const) {
+    let message = ''
+    try { reviewFields(b as Record<string, unknown>, partial) } catch (e) { message = (e as Error).message }
+    if (!message.includes(msg)) throw new Error(`expected "${msg}" for ${JSON.stringify(b)}, got "${message}"`)
+  }
+})

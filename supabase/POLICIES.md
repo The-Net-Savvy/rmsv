@@ -161,8 +161,10 @@ Grants: **anon**: SELECT · **authenticated**: SELECT
 | --- | --- | --- |
 | guests delete own reviews; staff remove reviews of their hotels | DELETE | authenticated |
 | guests review their completed stays | INSERT | authenticated |
-| reviews are public | SELECT | anon, authenticated |
+| anyone reads approved reviews | SELECT | anon |
+| approved reviews, your own, and your hotels' reviews | SELECT | authenticated |
 | guests edit own reviews | UPDATE | authenticated |
+| staff moderate reviews of their hotels | UPDATE | authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 

@@ -167,6 +167,16 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > is upcoming or under way (`RVU01`, also enforced by a trigger). Demo mode keeps cards per account
 > in localStorage (`roomsville:demo-cards:<user>`).
 
+> **Reviews and moderation (since Stage 12):** a guest reviews a stay from My bookings once they have
+> checked out (booking status 3), signed in, once per stay (rooms booked together share one review).
+> New reviews and any edit to the rating or words start as `pending`; staff who manage the hotel (the
+> main admin, or a hotel admin for their hotels) publish (`approved`) or hide them at
+> `/dashboard/reviews`, with an optional note the guest sees. Staff never change the words and guests
+> never change a status (the `guard_review_update` trigger, 42501). The public sees approved reviews
+> only (RLS); a guest also sees their own; `hotels_full` averages approved reviews and adds
+> `rating_counts` (`{"1".."5"}`), shown as the rating summary on the hotel page. Demo mode keeps
+> reviews in localStorage (`roomsville:demo-reviews`, seeded with approved sample reviews).
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -229,6 +239,11 @@ RLS decides what each caller sees.
 | PATCH | `/me` | guest | Profile fields, `settings: { theme, marketingEmails, tripReminders }` (merged) and `defaultPaymentMethodId` (404 if not your card) |
 | GET | `/me/deletion` | guest | `{ blockers }`: upcoming or current stays that stop the account being deleted |
 | DELETE | `/me` | guest | `{ confirmEmail }` → `{ deleted: true }`; 400 wrong email, 409 upcoming stay |
+| GET | `/me/reviews` | guest | The account's reviews, any status, with `stayReference` (the My bookings reference), staff's note |
+| POST | `/me/reviews` | guest | `{ bookingReference, rating, title?, body? }` → 201 pending review; 404 not your booking, 409 not checked out yet or already reviewed |
+| PATCH / DELETE | `/me/reviews/:id` | guest | Change `rating`, `title`, `body` (back to pending) or delete it |
+| GET | `/admin/reviews` | staff | `?status=pending\|approved\|hidden\|all&hotelId=` → `{ items, counts }` for the hotels they manage |
+| PATCH | `/admin/reviews/:id` | staff | `{ status, note? }`: publish, hide or move back to waiting; 404 for another hotel's review |
 | GET | `/amenities` | none | Amenity list, `scope` = `hotel`, `room` or `all` |
 
 A **stay** is `checkIn` + `checkOut` (both or neither, `YYYY-MM-DD`) with optional `rooms` (1–9),
@@ -284,7 +299,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | --- | --- |
 | `/` | Home: search (place suggestions, dates, rooms/adults/children with ages), featured hotels, destinations |
 | `/hotels` | Search results: price, class and amenity filters, sort, pagination; with dates only hotels that have room for the party |
-| `/hotels/$slug` | Hotel: gallery, rooms with "N available for your stay", quick look, amenities, reviews, rules, extras, map |
+| `/hotels/$slug` | Hotel: gallery, rooms with "N available for your stay", quick look, amenities, rating summary (average, count, per star) and approved reviews, rules, extras, map |
 | `/rooms/$roomTypeId` | Room: photos, details, date picker with sold-out nights greyed, guests with ages, extras, price breakdown (room, child fees by band, extras, tax) checked against the server, Reserve (holds the rooms) |
 | `/book?hold=<id>` | Checkout for a hold: countdown, guest details (prefilled when signed in), extras, special requests, pay at the hotel, live price; "Choose other dates" releases it; when it expires, "Select Room & Dates Again" |
 | `/booking/$reference` | Booking confirmation (opens straight after checkout or for the guest who booked; otherwise asks for the email) |
@@ -296,7 +311,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/forgot-password`, `/reset-password` | Request a reset link; choose a new password |
 | `/auth/callback` | Finishes email-link and OAuth sign-ins, then goes to `next` or `/account` |
 | `/account` | Guest profile: name, phone, address (Google Places fills city, state, postal code, country when a key is set) |
-| `/account/bookings` | Upcoming and past stays, each with what cancelling now would refund, and Cancel |
+| `/account/bookings` | Upcoming and past stays, each with what cancelling now would refund, and Cancel; past stays: write, edit or delete a review (with its approval status) |
 | `/account/transactions` | Online payments and refunds for the account's bookings |
 | `/account/wishlist` | Saved hotels |
 | `/account/payment-methods` | Saved cards: set default (kept on the account), remove |
@@ -311,6 +326,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/dashboard/guests` | Guest directory with stays and lifetime spend, add guest |
 | `/dashboard/hotels` | Hotels with active / featured switches (main admin), rooms, check-in time, price from; booking hold minutes (main admin) |
 | `/dashboard/hotels/$hotelId` | Hotel details and address (Google Places when `VITE_GOOGLE_PLACES_KEY` is set), check-in rules and policies, services, room photos (upload, reorder, cover, delete) |
+| `/dashboard/reviews` | Review moderation: waiting / published / hidden tabs, hotel filter, publish or hide with a note to the guest |
 | `/dashboard/reference` | Lookup lists and amenities (main admin edits; others read) |
 | `/dashboard/design` | Design system: theme tokens, brand colour editor, toasts, shared components |
 

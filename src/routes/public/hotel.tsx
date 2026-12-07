@@ -6,6 +6,7 @@ import { Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
 import { WishlistButton } from '../../components/public/HotelCard'
 import { MapLocation } from '../../components/public/MapLocation'
+import { RatingSummary } from '../../components/public/RatingSummary'
 import { RoomDetailModal, RoomTypeCard } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
 import { publicHotelQuery } from '../../lib/public-queries'
@@ -75,8 +76,9 @@ export function HotelPage() {
 
           <section className="space-y-4">
             <h2 className="text-2xl font-bold tracking-tight text-strong">Guest reviews</h2>
+            <RatingSummary rating={hotel.rating} reviewCount={hotel.reviewCount} ratingCounts={hotel.ratingCounts} />
             {hotel.reviews.length === 0 ? (
-              <p className="rounded-[24px] bg-surface p-6 text-muted">No reviews yet. Guests can review after a completed stay.</p>
+              <p className="rounded-[24px] bg-surface p-6 text-muted">No reviews yet. Guests can review a stay after they check out.</p>
             ) : (
               <ul className="grid gap-4 md:grid-cols-2">
                 {hotel.reviews.map((r) => (
@@ -90,6 +92,9 @@ export function HotelPage() {
                   </li>
                 ))}
               </ul>
+            )}
+            {hotel.reviewCount > hotel.reviews.length && (
+              <p className="text-sm text-subtle">Showing the latest {hotel.reviews.length} of {hotel.reviewCount} reviews.</p>
             )}
           </section>
         </div>

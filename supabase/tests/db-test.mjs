@@ -222,6 +222,7 @@ await db.query(`update bookings set status_id = 3 where id = $1`, [aliceBooking.
 r = await attempt('authenticated', U.bob, review.replace(`'${U.alice}', 5`, `'${U.bob}', 5`))
 check("another guest cannot review Alice's stay", !r.ok && r.code === '42501', r.code)
 await db.exec(review) // as owner, to test uniqueness and the view below
+await db.exec(`update reviews set status = 'approved' where booking_id = '${aliceBooking.id}'`) // new reviews start pending
 r = await attempt('authenticated', U.alice, review)
 check('only one review per booking', !r.ok && r.code === '23505', r.code)
 r = await attempt('anon', null, `select rating, review_count from hotels_full where slug = 'eko-bay-suites'`)
@@ -1063,6 +1064,102 @@ check('… and keeps the bookings for the hotel, unlinked from the account', (aw
   && (await one(`select count(user_id)::int linked from bookings where hold_group = $1`, [a11.group])).linked === 0)
 await db.exec('rollback to savepoint user11')
 
+// --- Stage 12: reviews and moderation -------------------------------------------------------
+await db.exec('savepoint reviews12')
+/** Like attempt, but keeps what succeeded (still as that role and user, so RLS and triggers apply). */
+async function keep12(role, uid, sql, params = []) {
+  await db.exec('savepoint k12')
+  try {
+    await db.exec(`set local role ${role}`)
+    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? ''])
+    const r = await db.query(sql, params)
+    await db.exec('reset role')
+    await db.query(`select set_config('request.jwt.claim.sub', '', true)`)
+    await db.exec('release savepoint k12')
+    return { ok: true, rows: r.rows, affected: r.affected }
+  } catch (e) {
+    await db.exec('rollback to savepoint k12')
+    return { ok: false, code: e.code, message: e.message }
+  }
+}
+const group12 = '00000000-0000-4000-8000-00000000a012'
+const stay12 = async (from, to, status = 3, group = group12) => (await db.query(
+  `insert into bookings (hotel_id, room_id, user_id, guest_name, guest_email, check_in, check_out, status_id, hold_group)
+   values ($1, $2, $3, 'Alice Guest', 'alice@example.com', current_date - $4::int, current_date - $5::int, $6, $7) returning id, reference`,
+  [ekoRoom.hotel_id, ekoRoom.id, U.alice, from, to, status, group])).rows[0]
+const r12a = await stay12(40, 38)
+const r12b = await stay12(36, 34) // a second room of the same stay (same hold_group)
+const write12 = (booking, rating = 4, title = 'Good stay', hotel = eko.id) => keep12('authenticated', U.alice,
+  `insert into reviews (booking_id, hotel_id, user_id, rating, title, body, status) values ($1, $2, $3, $4, $5, 'Nice rooms', 'approved')
+   returning id, status, hotel_id`, [booking, hotel, U.alice, rating, title])
+let x12 = await write12(r12a.id, 4, 'Good stay', valletta.id)
+check('a new review is pending, whatever status the guest sends', x12.ok && x12.rows[0].status === 'pending', x12.message)
+check('… and takes its hotel from the booking', x12.ok && x12.rows[0].hotel_id === eko.id)
+const rev12 = x12.rows[0].id
+x12 = await write12(r12b.id)
+check('rooms booked together get one review (23505)', !x12.ok && x12.code === '23505' && /already reviewed/.test(x12.message), x12.code)
+x12 = await attempt('anon', null, `select id from reviews where id = $1`, [rev12])
+check('anon does not see a pending review', x12.ok && x12.rows.length === 0)
+x12 = await attempt('authenticated', U.bob, `select id from reviews where id = $1`, [rev12])
+check('another guest does not see it either', x12.ok && x12.rows.length === 0)
+x12 = await attempt('authenticated', U.alice, `select status from reviews where id = $1`, [rev12])
+check('the author sees their own pending review', x12.ok && x12.rows[0]?.status === 'pending')
+x12 = await attempt('authenticated', U.ekoAdmin, `select id from reviews where id = $1`, [rev12])
+check("the hotel's admin sees it", x12.ok && x12.rows.length === 1)
+x12 = await attempt('anon', null, `select review_count, rating_counts from hotels_full where id = $1`, [eko.id])
+const before12 = x12.rows[0]
+x12 = await keep12('authenticated', U.alice, `update reviews set status = 'approved' where id = $1`, [rev12])
+check('a guest cannot approve their own review (42501)', !x12.ok && x12.code === '42501', x12.code)
+x12 = await keep12('authenticated', U.bob, `update reviews set status = 'approved' where id = $1`, [rev12])
+check('another guest cannot touch it', x12.ok && x12.affected === 0)
+const vReview12 = await one(`insert into reviews (booking_id, hotel_id, user_id, rating, status) values ($1, $2, $3, 3, 'pending') returning id`,
+  [vallettaBooking.id, valletta.id, U.bob])
+{
+  x12 = await keep12('authenticated', U.ekoAdmin, `update reviews set status = 'hidden' where id = $1`, [vReview12.id])
+  check("a hotel admin cannot moderate another hotel's reviews", x12.ok && x12.affected === 0)
+}
+x12 = await keep12('authenticated', U.ekoAdmin, `update reviews set title = 'Edited by staff' where id = $1`, [rev12])
+check("staff cannot change a guest's words (42501)", !x12.ok && x12.code === '42501', x12.code)
+x12 = await keep12('authenticated', U.ekoAdmin, `update reviews set status = 'approved', moderation_note = 'Thanks!' where id = $1 returning moderated_by, moderated_at`, [rev12])
+check("the hotel's admin approves it, stamped with who and when", x12.ok && x12.rows[0]?.moderated_by === U.ekoAdmin && !!x12.rows[0]?.moderated_at, x12.message)
+x12 = await attempt('anon', null, `select id from reviews where id = $1`, [rev12])
+check('approved: anon now sees it', x12.ok && x12.rows.length === 1)
+x12 = await attempt('anon', null, `select review_count, rating_counts from hotels_full where id = $1`, [eko.id])
+check('hotels_full counts it, with its star in rating_counts', x12.ok && x12.rows[0].review_count === before12.review_count + 1
+  && Number(x12.rows[0].rating_counts['4']) === Number(before12.rating_counts['4']) + 1, JSON.stringify(x12.rows?.[0]))
+x12 = await keep12('authenticated', U.alice, `update reviews set moderated_by = null, moderated_at = null where id = $1 returning moderated_by`, [rev12])
+check('nobody rewrites the moderation stamp', x12.ok && x12.rows[0]?.moderated_by === U.ekoAdmin, JSON.stringify(x12.rows))
+x12 = await keep12('authenticated', U.alice, `update reviews set booking_id = $2 where id = $1`, [rev12, r12b.id])
+check('a review cannot move to another booking (42501)', !x12.ok && x12.code === '42501', x12.code)
+x12 = await keep12('authenticated', U.alice, `update reviews set rating = 2, body = 'Changed my mind' where id = $1 returning status, moderation_note`, [rev12])
+check('an edit by the author sends it back to pending and clears the note', x12.ok && x12.rows[0]?.status === 'pending' && x12.rows[0]?.moderation_note === null, x12.message)
+x12 = await attempt('anon', null, `select review_count from hotels_full where id = $1`, [eko.id])
+check('… and it leaves the public summary until approved again', x12.ok && x12.rows[0].review_count === before12.review_count)
+x12 = await keep12('authenticated', U.main, `update reviews set status = 'hidden', moderation_note = 'Off-topic' where id = $1 returning status`, [rev12])
+check('the main admin can hide any review', x12.ok && x12.rows[0]?.status === 'hidden', x12.message)
+x12 = await attempt('authenticated', U.alice, `select status, moderation_note from reviews where id = $1`, [rev12])
+check('the author still sees a hidden review, with the note', x12.ok && x12.rows[0]?.status === 'hidden' && x12.rows[0]?.moderation_note === 'Off-topic')
+x12 = await keep12('authenticated', U.alice, `update reviews set status = 'pending' where id = $1`, [rev12])
+check('… but cannot un-hide it by changing the status (42501)', !x12.ok && x12.code === '42501', x12.code)
+x12 = await attempt('anon', null, `insert into reviews (booking_id, hotel_id, rating) values ($1, $2, 5)`, [r12a.id, eko.id])
+check('anon cannot write reviews', !x12.ok && x12.code === '42501', x12.code)
+x12 = await attempt('authenticated', U.alice, `insert into reviews (booking_id, hotel_id, user_id, rating, title) values ($1, $2, $3, 5, $4)`,
+  [r12a.id, eko.id, U.alice, 'x'.repeat(121)])
+check('titles are capped at 120 characters', !x12.ok && ['23514', '23505'].includes(x12.code), x12.code)
+const up12 = await stay12(-5, -7, 2, null) // an upcoming stay
+x12 = await write12(up12.id)
+check('an upcoming stay cannot be reviewed', !x12.ok && x12.code === '42501', x12.code)
+x12 = await attempt('authenticated', U.alice, `select my_reviews() r`)
+check("my_reviews lists the guest's reviews with the stay they belong to", x12.ok && x12.rows[0].r.every((v) => v.hotel.id === eko.id)
+  && x12.rows[0].r.some((v) => v.id === rev12 && v.stay_reference === [r12a.reference, r12b.reference].sort()[0] && v.status === 'hidden'), JSON.stringify(x12.rows?.[0]?.r))
+x12 = await attempt('authenticated', U.bob, `select my_reviews() r`)
+check("… and nobody else's", x12.ok && x12.rows[0].r.length === 1 && x12.rows[0].r[0].hotel.id === valletta.id)
+x12 = await attempt('anon', null, `select my_reviews()`)
+check('anon cannot call my_reviews', !x12.ok && x12.code === '42501', x12.code)
+x12 = await keep12('authenticated', U.alice, `delete from reviews where id = $1`, [rev12])
+check('the author can delete their review', x12.ok && x12.affected === 1)
+await db.exec('rollback to savepoint reviews12')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -1071,7 +1168,7 @@ const tables = (await db.query(`
 const bad = tables.filter((t) => !t.relrowsecurity || t.policies === 0)
 check(`all ${tables.length} public tables have RLS enabled and a policy`, bad.length === 0, bad.map((t) => t.relname).join(', '))
 // Guests reach the database through PostgREST, so every public function they can execute is an API.
-const GUEST_FUNCTIONS = ['cancel_booking', 'complete_checkout', 'create_hold', 'find_booking', 'get_payment', 'get_payment_hold',
+const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'create_hold', 'find_booking', 'get_payment', 'get_payment_hold',
   'quote_stay', 'release_hold', 'room_type_availability', 'room_type_calendar', 'start_payment',
   'my_bookings', 'my_transactions', 'my_emails', 'account_deletion_blockers']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
