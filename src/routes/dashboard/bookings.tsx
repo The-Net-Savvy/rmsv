@@ -1,9 +1,11 @@
 import { useState } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Plus } from 'lucide-react'
-import { Avatar, Card, Img, Select, StatusBadge } from '../../components/ui'
-import { BannerBar, BannerButtonInner, BannerStats, PageBanner, bannerButtonClass } from '../../components/PageBanner'
+import { Plus, Search } from 'lucide-react'
+import { Avatar, Card, Img, Input, Modal, Select, StatusBadge } from '../../components/ui'
+import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
+import { BookingDetailSheet } from '../../components/admin/BookingDetailSheet'
+import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
 import { IMG } from '../../lib/seed'
 import { bookingsQuery, useUpdateBookingStatus } from '../../lib/queries'
 import { STATUS_LABEL, type BookingStatus, type BookingWithRelations } from '../../lib/types'
@@ -33,9 +35,21 @@ const matches = (b: BookingWithRelations, f: Filter, today: string) => {
 }
 
 export function BookingsPage() {
-  const { data: bookings } = useSuspenseQuery(bookingsQuery())
+  const { data: all } = useSuspenseQuery(bookingsQuery())
   const [filter, setFilter] = useState<Filter>('upcoming')
+  const [hotel, setHotel] = useState('')
+  const [search, setSearch] = useState('')
+  const [from, setFrom] = useState('')
+  const [to, setTo] = useState('')
+  const [detail, setDetail] = useState<string | null>(null)
+  const [creating, setCreating] = useState(false)
   const today = todayISO()
+  const hotels = [...new Set(all.map((b) => b.room.hotelName ?? b.room.location))].sort()
+  const needle = search.trim().toLowerCase()
+  // Hotel, text (reference, guest, email, room) and dates (stays that touch the range) narrow every tab.
+  const bookings = all.filter((b) => (!hotel || (b.room.hotelName ?? b.room.location) === hotel)
+    && (!needle || [b.reference, b.guest.fullName, b.guest.email, b.room.name].some((v) => v?.toLowerCase().includes(needle)))
+    && (!from || b.checkOut > from) && (!to || b.checkIn <= to))
   const count = (f: Filter) => bookings.filter((b) => matches(b, f, today)).length
   const bookedValue = moneyTotals(bookings
     .filter((b) => matches(b, 'upcoming', today) || b.status === 'checked_in')
@@ -43,7 +57,7 @@ export function BookingsPage() {
   const rows = bookings
     .filter((b) => matches(b, filter, today))
     .sort((a, b) => (filter === 'upcoming' ? a.checkIn.localeCompare(b.checkIn) : b.checkIn.localeCompare(a.checkIn)))
-  const pager = usePagination(rows, PAGE_SIZE, filter)
+  const pager = usePagination(rows, PAGE_SIZE, `${filter}|${hotel}|${needle}|${from}|${to}`)
 
   return (
     <div>
@@ -54,11 +68,7 @@ export function BookingsPage() {
         title="Every booking,"
         accent="in one place."
         subtitle="Confirm, check in, check out or cancel. Changes update availability across the dashboard instantly."
-        action={
-          <Link to="/dashboard/rooms" className={bannerButtonClass}>
-            <BannerButtonInner><Plus className="size-4" /> New booking</BannerButtonInner>
-          </Link>
-        }
+        action={<BannerButton onClick={() => setCreating(true)}><Plus className="size-4" /> New booking</BannerButton>}
         aside={<BannerStats items={[
           { label: 'Bookings', value: bookings.length },
           { label: 'Upcoming', value: count('upcoming') },
@@ -78,7 +88,21 @@ export function BookingsPage() {
         ))}
       </BannerBar>
 
-      <Card className="mt-6 overflow-hidden">
+      <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)_auto_auto]">
+        <label className="relative block">
+          <span className="sr-only">Search bookings</span>
+          <Search aria-hidden className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-subtle" />
+          <Input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Reference, guest, email or room" className="pl-10" />
+        </label>
+        <Select aria-label="Hotel" value={hotel} onChange={(e) => setHotel(e.target.value)}>
+          <option value="">All hotels</option>
+          {hotels.map((h) => <option key={h} value={h}>{h}</option>)}
+        </Select>
+        <label className="flex items-center gap-2 text-sm text-muted">From <Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Stays from" className="w-auto" /></label>
+        <label className="flex items-center gap-2 text-sm text-muted">to <Input type="date" value={to} min={from || undefined} onChange={(e) => setTo(e.target.value)} aria-label="Stays to" className="w-auto" /></label>
+      </div>
+
+      <Card className="mt-4 overflow-hidden">
         {rows.length === 0 ? (
           <p className="p-10 text-center text-muted">No bookings here.</p>
         ) : (
@@ -96,18 +120,18 @@ export function BookingsPage() {
               </thead>
               <tbody className="divide-y divide-border">
                 {pager.pageItems.map((b) => (
-                  <tr key={b.id} className="transition hover:bg-surface-2/60">
+                  <tr key={b.id} onClick={() => setDetail(b.id)} className="cursor-pointer transition hover:bg-surface-2/60">
                     <td className="px-6 py-3.5">
                       <div className="flex items-center gap-3">
                         <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
                         <div className="min-w-0">
                           <p className="truncate font-medium text-text">{b.guest.fullName}</p>
-                          <p className="truncate text-xs text-subtle">{b.guest.email}</p>
+                          <p className="truncate text-xs text-subtle">{b.reference ? `${b.reference} · ` : ''}{b.guest.email}</p>
                         </div>
                       </div>
                     </td>
                     <td className="px-4 py-3.5">
-                      <Link to="/dashboard/rooms/$roomId" params={{ roomId: b.roomId }} className="flex items-center gap-3 hover:text-primary">
+                      <Link to="/dashboard/rooms/$roomId" params={{ roomId: b.roomId }} onClick={(e) => e.stopPropagation()} className="flex items-center gap-3 hover:text-primary">
                         <Img src={b.room.image.replace('w=1200', 'w=120')} alt="" className="size-10 rounded-xl" />
                         <span className="font-medium">{b.room.name}</span>
                       </Link>
@@ -118,7 +142,7 @@ export function BookingsPage() {
                     </td>
                     <td className="px-4 py-3.5 text-right font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</td>
                     <td className="px-4 py-3.5"><StatusBadge status={b.status} /></td>
-                    <td className="px-6 py-3.5"><StatusSelect id={b.id} status={b.status} /></td>
+                    <td className="px-6 py-3.5" onClick={(e) => e.stopPropagation()}><StatusSelect id={b.id} status={b.status} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -127,14 +151,14 @@ export function BookingsPage() {
             <ul className="divide-y divide-border md:hidden">
               {pager.pageItems.map((b) => (
                 <li key={b.id} className="space-y-3 p-4">
-                  <div className="flex items-center gap-3">
+                  <button type="button" onClick={() => setDetail(b.id)} className="flex w-full items-center gap-3 text-left">
                     <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
                     <div className="min-w-0 flex-1">
                       <p className="truncate font-medium text-text">{b.guest.fullName}</p>
                       <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
                     </div>
                     <p className="font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</p>
-                  </div>
+                  </button>
                   <div className="flex items-center justify-between gap-3">
                     <StatusBadge status={b.status} />
                     <StatusSelect id={b.id} status={b.status} />
@@ -146,6 +170,11 @@ export function BookingsPage() {
         )}
         <ListPagination page={pager.page} pageSize={pager.pageSize} total={pager.total} onPageChange={pager.setPage} noun="bookings" className="border-t border-border px-6 py-4" />
       </Card>
+
+      <BookingDetailSheet bookingId={detail} onClose={() => setDetail(null)} />
+      <Modal open={creating} onClose={() => setCreating(false)} title="New booking at the desk">
+        <DeskBookingForm onDone={(b) => { setCreating(false); setDetail(b.id) }} />
+      </Modal>
     </div>
   )
 }

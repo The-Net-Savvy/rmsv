@@ -210,8 +210,13 @@ r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, 
 check('PATCH /admin/rooms/:id → maintenance', r.status === 200 && r.json.status === 'maintenance', show(r))
 r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { status: 'available' } })
 check('PATCH /admin/rooms/:id → back to available', r.status === 200 && r.json.status === 'available', show(r))
-r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { roomNumber: '999' } })
-check('PATCH /admin/rooms/:id refuses other fields until Stage 14', isErr(r, 400, /Unknown field: roomNumber/), show(r))
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { floor: 7 } })
+check('PATCH /admin/rooms/:id changes the floor (Stage 14a)', r.status === 200 && r.json.floor === 7 && r.json.roomNumber === room.roomNumber, show(r))
+await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { floor: room.floor } })
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { reopensOn: '2099-01-01' } })
+check('… a reopen date needs the maintenance status → 400', isErr(r, 400, /"status"/), show(r))
+r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { colour: 'red' } })
+check('PATCH /admin/rooms/:id refuses unknown fields', isErr(r, 400, /Unknown field: colour/), show(r))
 r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { status: 'closed' } })
 check('PATCH /admin/rooms/:id with a bad status → 400', isErr(r, 400, /available, maintenance/), show(r))
 
@@ -982,6 +987,95 @@ if (SERVICE_KEY) {
   await rest(`staff_notification_settings?admin_id=eq.${self13.id}`, { method: 'DELETE' })
 }
 
+// --- Stage 14a: admin operations --------------------------------------------------------------------
+const desk14 = [] // references of desk bookings made here, removed at the end
+const types14 = [] // room types made here
+r = await call('/admin/bookings', { method: 'POST', token: guestToken, json: {} })
+check('POST /admin/bookings is staff only → 403', isErr(r, 403), show(r))
+r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { roomId: 'x' } })
+check('… names a missing field → 400', isErr(r, 400, /"checkIn" is required/), show(r))
+r = await call('/admin/bookings/not-a-uuid', { token: adminToken })
+check('GET /admin/bookings/:id needs a UUID → 400', isErr(r, 400), show(r))
+r = await call('/admin/rooms/00000000-0000-4000-8000-000000000000/calendar?from=2027-01-02&to=2027-01-01', { token: adminToken })
+check('GET /admin/rooms/:id/calendar wants to > from → 400', isErr(r, 400, /after/), show(r))
+r = await call('/admin/guests/contact:someone@example.com', { method: 'PATCH', token: adminToken, json: { city: 'Lagos' } })
+check('PATCH /admin/guests for a guest without an account → 400 that says why', isErr(r, 400, /without an account/), show(r))
+
+{
+  const rooms14 = (await call('/admin/rooms', { token: adminToken })).json.items
+  const room14 = rooms14.find((x) => x.hotel.id === harbour.id && x.status === 'available' && x.isActive)
+  const me14 = (await call('/me', { token: guestToken })).json.profile
+  const body14 = { roomId: room14.id, checkIn: day(500), checkOut: day(502), adults: 1, childAges: [], guestName: 'Desk Guest',
+    guestEmail: GUEST.email, guestPhone: '+356 2100 0000', userId: me14.id }
+  r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: body14 })
+  const b14 = r.json
+  if (b14?.reference) desk14.push(b14.reference)
+  check('POST /admin/bookings makes a confirmed pay-at-hotel desk booking → 201 with its details', r.status === 201 && b14.status === 'confirmed'
+    && b14.paymentMethod === 'pay_at_hotel' && b14.owed === Number(b14.total) && b14.paid === 0 && b14.guest?.registered === true, show(r))
+  check('… with its history (made by staff, with a name)', b14.history?.length === 1 && b14.history[0].toStatus === 'confirmed'
+    && b14.history[0].actorKind === 'staff' && !!b14.history[0].actorName && b14.nightlyRate > 0, JSON.stringify(b14.history))
+  r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { ...body14, checkIn: day(501), checkOut: day(503) } })
+  check('… the same room twice for a night → 409 that names the room', isErr(r, 409, new RegExp(`Room ${room14.roomNumber}`)), show(r))
+  r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { ...body14, childAges: [30] } })
+  check('… child ages are checked → 400', isErr(r, 400, /childAges/), show(r))
+
+  r = await call(`/admin/rooms/${room14.id}/calendar?from=${day(499)}&to=${day(503)}`, { token: adminToken })
+  check('the room calendar shows the booked nights', r.status === 200 && r.json.nights.length === 4
+    && r.json.nights.map((n) => n.state).join() === 'free,booked,booked,free' && r.json.nights[1].reference === b14.reference, show(r))
+
+  r = await call(`/admin/rooms/${room14.id}/blocks`, { method: 'POST', token: adminToken, json: { startsOn: day(501), endsOn: day(505), reason: 'Paint' } })
+  check('a block over a booked night → 409 that names the booking', isErr(r, 409, new RegExp(b14.reference)), show(r))
+  r = await call(`/admin/rooms/${room14.id}/blocks`, { method: 'POST', token: adminToken, json: { startsOn: day(510), endsOn: day(512), reason: 'Paint' } })
+  const block14 = r.json
+  check('POST /admin/rooms/:id/blocks blocks free nights → 201', r.status === 201 && block14.reason === 'Paint', show(r))
+  r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { ...body14, checkIn: day(511), checkOut: day(512) } })
+  check('… which then can\'t be booked → 409', isErr(r, 409, /not free/), show(r))
+  r = await call(`/admin/room-blocks/${block14.id}`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/room-blocks/:id frees them', r.status === 200 && r.json.removed === block14.id, show(r))
+  r = await call(`/admin/room-blocks/${block14.id}`, { method: 'DELETE', token: adminToken })
+  check('… twice → 404', isErr(r, 404), show(r))
+
+  r = await call(`/admin/bookings/${b14.id}/payments`, { method: 'POST', token: adminToken, json: { amount: 10, method: 'cheque' } })
+  check('POST /admin/bookings/:id/payments wants cash, card or transfer → 400', isErr(r, 400, /"method"/), show(r))
+  r = await call(`/admin/bookings/${b14.id}/payments`, { method: 'POST', token: adminToken, json: { amount: Number(b14.total) + 1, method: 'cash' } })
+  check('… never more than is owed → 400', isErr(r, 400, /still owed/), show(r))
+  r = await call(`/admin/bookings/${b14.id}/payments`, { method: 'POST', token: adminToken, json: { amount: Number(b14.total), method: 'card' } })
+  check('… the whole bill: the booking is paid, the ledger says how and who', r.status === 201 && r.json.paymentStatus === 'paid' && r.json.owed === 0
+    && r.json.payments?.[0]?.provider === 'desk' && r.json.payments[0].method === 'card' && !!r.json.payments[0].recordedByName, show(r))
+  r = await call(`/admin/bookings/${b14.id}/payments`, { method: 'POST', token: adminToken, json: { amount: 1, method: 'cash' } })
+  check('… nothing more after that → 409', isErr(r, 409, /paid in full/), show(r))
+  r = await call(`/admin/bookings/${b14.id}`, { method: 'PATCH', token: adminToken, json: { status: 'checked_in' } })
+  r = await call(`/admin/bookings/${b14.id}`, { token: adminToken })
+  check('GET /admin/bookings/:id shows the check-in in its history', r.status === 200 && r.json.history.length === 2
+    && r.json.history[1].fromStatus === 'confirmed' && r.json.history[1].toStatus === 'checked_in', show(r))
+
+  // room types and units
+  r = await call(`/admin/hotels/${harbour.id}/room-types`, { method: 'POST', token: adminToken, json: { name: 'API Test Loft', basePrice: 120, maxAdults: 2, maxChildren: 1, isActive: false } })
+  const type14 = r.json
+  if (type14?.id) types14.push(type14.id)
+  check('POST /admin/hotels/:id/room-types adds a room type → 201', r.status === 201 && type14.name === 'API Test Loft' && Number(type14.basePrice) === 120 && type14.roomCount === 0, show(r))
+  r = await call(`/admin/hotels/${harbour.id}/room-types`, { method: 'POST', token: adminToken, json: { name: 'No price' } })
+  check('… needs a price → 400', isErr(r, 400, /"basePrice" is required/), show(r))
+  r = await call(`/admin/room-types/${type14.id}`, { method: 'PATCH', token: adminToken, json: { basePrice: 135, beds: '1 king' } })
+  check('PATCH /admin/room-types/:id changes it', r.status === 200 && Number(r.json.basePrice) === 135 && r.json.beds === '1 king', show(r))
+  r = await call(`/admin/room-types/${type14.id}/rooms`, { method: 'POST', token: adminToken, json: { roomNumber: 'T-901', floor: 9 } })
+  const unit14 = r.json
+  check('POST /admin/room-types/:id/rooms adds a unit → 201', r.status === 201 && unit14.roomNumber === 'T-901' && unit14.floor === 9 && unit14.roomType.id === type14.id, show(r))
+  r = await call(`/admin/room-types/${type14.id}/rooms`, { method: 'POST', token: adminToken, json: { roomNumber: 'T-901' } })
+  check('… a room number the hotel already has → 409', isErr(r, 409, /already has a room T-901/), show(r))
+  r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { ...body14, roomId: unit14.id } })
+  check("a switched-off room type can't be booked at the desk → 409", isErr(r, 409, /switched off/), show(r))
+
+  // guests
+  r = await call(`/admin/guests/${me14.id}`, { method: 'PATCH', token: adminToken, json: { email: 'x@example.com' } })
+  check('PATCH /admin/guests/:id never changes the email → 400', isErr(r, 400, /Unknown field: email/), show(r))
+  r = await call(`/admin/guests/${me14.id}`, { method: 'PATCH', token: adminToken, json: { city: 'Valletta', country: 'Malta' } })
+  check('… staff correct the address', r.status === 200 && r.json.city === 'Valletta' && r.json.country === 'Malta' && r.json.email === GUEST.email, show(r))
+  r = await call('/admin/guests', { token: adminToken })
+  check('GET /admin/guests includes the address', r.json.items?.find((g) => g.id === me14.id)?.city === 'Valletta', show(r))
+  await call(`/admin/guests/${me14.id}`, { method: 'PATCH', token: adminToken, json: { city: me14.city ?? null, country: me14.country ?? null } })
+}
+
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
 // test payments are removed through the local database container with triggers skipped.
 try {
@@ -992,7 +1086,13 @@ try {
       delete from public.refunds where attempt_id in (select id from public.payment_attempts where client_id like 'apitest-%');
       delete from public.payment_attempts where client_id like 'apitest-%';
       delete from public.email_outbox where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}';
-      delete from public.notifications where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}'; commit;`, stdio: ['pipe', 'ignore', 'inherit'] })
+      delete from public.notifications where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}';
+      delete from public.payment_transactions where booking_reference = any('{${desk14.join(',')}}');
+      delete from public.email_outbox where booking_reference = any('{${desk14.join(',')}}');
+      delete from public.notifications where booking_reference = any('{${desk14.join(',')}}');
+      commit;
+      delete from public.bookings where reference = any('{${desk14.join(',')}}');
+      delete from public.room_types where id = any('{${types14.join(',')}}'::uuid[]);`, stdio: ['pipe', 'ignore', 'inherit'] })
   }
 } catch (e) {
   console.log(`! could not remove test payments: ${e.message}`)

@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.13.0'
+export const VERSION = '0.14.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -109,6 +109,11 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVB02':
     case 'RVB03': return new ApiError(409, err.message ?? 'This booking can no longer be changed')
     // Accounts (Stage 11): an upcoming stay blocks deleting the account.
+    // Admin operations (Stage 14a): a room switched off or under maintenance, a block over a booking,
+    // or a desk payment that doesn't fit the booking.
+    case 'RVR01':
+    case 'RVR02':
+    case 'RVP03': return new ApiError(409, err.message ?? 'That change is not possible for this room or booking')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     case 'RVH03':
     case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
@@ -1342,6 +1347,7 @@ function onlyFields(body: Record<string, unknown>, allowed: readonly string[]) {
 
 const digitCount = (s: string) => s.replace(/\D/g, '').length
 const todayISO = () => new Date().toISOString().slice(0, 10)
+const isoPlusDays = (iso: string, n: number) => new Date(Date.parse(`${iso}T00:00:00Z`) + n * 86_400_000).toISOString().slice(0, 10)
 
 type FieldSpec =
   | { kind: 'text'; max: number; min?: number; nullable?: boolean }
@@ -1500,7 +1506,7 @@ async function requireStaff(c: Context) {
 }
 
 const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, reopens_on, is_active, created_at, ' +
-  `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, ${PHOTO_SELECT}, ` +
+  `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, is_active, ${PHOTO_SELECT}, ` +
   'amenities:room_type_amenities(amenity:amenities(name, sort_order)), ' +
   'hotel:hotels(id, slug, name, city, country, cover_image, star_rating, is_active, currency, ' +
   'settings:hotel_settings(check_in_time, check_out_time)))'
@@ -1557,8 +1563,8 @@ app.get('/admin/rooms/:id', async (c) => {
 const ROOM_STATUSES = ['available', 'maintenance'] as const
 
 /**
- * Until the admin panel (Stage 14), staff can switch a room in and out of maintenance and set the
- * date it reopens. Making it available clears the reopen date.
+ * A unit (physical room): maintenance with an optional reopen date, its number and floor, and whether
+ * it is switched on. Making it available clears the reopen date.
  */
 app.patch('/admin/rooms/:id', async (c) => {
   const id = c.req.param('id')
@@ -1567,11 +1573,20 @@ app.patch('/admin/rooms/:id', async (c) => {
   const body = await readFields(c, {
     status: { kind: 'enum', values: ROOM_STATUSES },
     reopensOn: { kind: 'date', nullable: true },
-  }, ['status'])
+    roomNumber: { kind: 'text', max: 20, min: 1 },
+    floor: { kind: 'int', min: -5, max: 200, nullable: true },
+    isActive: { kind: 'bool' },
+  })
+  if ('reopensOn' in body && !('status' in body)) throw new ApiError(400, 'Send "status": "maintenance" with a reopen date')
   if (body.status === 'available' && body.reopensOn) throw new ApiError(400, 'A reopen date only applies to a room under maintenance')
   if (typeof body.reopensOn === 'string' && body.reopensOn <= todayISO()) throw new ApiError(400, 'The reopen date must be after today')
-  const patch = { status: body.status, reopens_on: body.status === 'available' ? null : body.reopensOn ?? null }
+  const patch: Row = {}
+  if ('status' in body) Object.assign(patch, { status: body.status, reopens_on: body.status === 'available' ? null : body.reopensOn ?? null })
+  if ('roomNumber' in body) patch.room_number = body.roomNumber
+  if ('floor' in body) patch.floor = body.floor
+  if ('isActive' in body) patch.is_active = body.isActive
   const res = await db.from('rooms').update(patch).eq('id', id).select(ADMIN_ROOM_SELECT).maybeSingle()
+  if (res.error?.code === '23505') throw new ApiError(409, `This hotel already has a room ${body.roomNumber}`)
   const row = must(res, 'room') as unknown as RawRoom | null
   if (!row) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
   return c.json(keysToCamel(shapeAdminRoom(row, await hotelRatings(db))))
@@ -1705,6 +1720,235 @@ app.patch('/admin/bookings/:id', async (c) => {
     later(sendQueuedEmails())
   }
   return c.json(keysToCamel(shaped))
+})
+
+// --- admin operations (Stage 14a) --------------------------------------------------------
+// Desk bookings, booking details with money and history, room types, units, blocks and guest edits.
+// Everything runs as the staff member (RLS + the RPCs' own app.manages_hotel checks).
+
+const LEDGER_SELECT = 'id, kind, amount, currency, provider, method, provider_reference, created_at, recorded_by'
+const LOG_SELECT = 'id, from_status, to_status, actor_id, actor_kind, created_at'
+
+/** A booking with its extras, payments, refunds and status history, and what is still owed. */
+async function bookingDetail(db: SupabaseClient, id: string) {
+  const [row, ratings] = await Promise.all([db.from('bookings').select(BOOKING_SELECT).eq('id', id).maybeSingle(), hotelRatings(db)])
+  const raw = must(row, 'booking') as unknown as RawBooking | null
+  if (!raw) throw new ApiError(404, 'Booking not found (or it belongs to a hotel you do not manage)')
+  const ref = String(raw.reference)
+  const [lines, ledger, refunds, logs, extra] = await Promise.all([
+    db.from('booking_services').select('id, quantity, unit_price, total, service:services(name, pricing)').eq('booking_id', id),
+    db.from('payment_transactions').select(LEDGER_SELECT).eq('booking_reference', ref).order('created_at'),
+    db.from('refunds').select('reference, amount, currency, status, reason, created_at').eq('booking_reference', ref).order('created_at'),
+    db.from('booking_status_logs').select(LOG_SELECT).eq('booking_id', id).order('created_at'),
+    db.from('bookings').select('nightly_rate, room_total, child_fees, services_total, tax_rate, tax_total, child_ages, created_by, updated_by, cancelled_at')
+      .eq('id', id).single(),
+  ])
+  const money = must(ledger, 'payments') as { amount: number }[]
+  const history = must(logs, 'status history') as { actor_id: string | null }[]
+  // Names for the people in the history and ledger (staff read the admins they can see; else just the kind).
+  const ids = [...new Set([...history.map((h) => h.actor_id), ...(money as { recorded_by?: string | null }[]).map((m) => m.recorded_by)]
+    .filter((x): x is string => !!x))]
+  const people = ids.length ? must(await db.from('admins').select('id, full_name, email').in('id', ids), 'staff') as { id: string; full_name: string; email: string }[] : []
+  const nameOf = (uid: string | null | undefined) => {
+    const p = people.find((x) => x.id === uid)
+    return p ? p.full_name || p.email : null
+  }
+  const paid = money.reduce((s, m) => s + Number(m.amount), 0)
+  const total = Number(raw.total)
+  return {
+    ...shapeBooking(raw, ratings),
+    ...(must(extra, 'booking') as Row),
+    services: must(lines, 'extras'),
+    payments: (money as unknown as (Row & { recorded_by: string | null })[]).map((m) => ({ ...m, recorded_by_name: nameOf(m.recorded_by) })),
+    refunds: must(refunds, 'refunds'),
+    history: (history as (Row & { actor_id: string | null })[]).map((h) => ({ ...h, actor_name: nameOf(h.actor_id) })),
+    paid: Math.round(paid * 100) / 100,
+    owed: raw.status_id === 2 || raw.status_id === 3 ? Math.max(0, Math.round((total - paid) * 100) / 100) : 0,
+  }
+}
+
+app.get('/admin/bookings/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Booking id must be a UUID')
+  const { db } = await requireStaff(c)
+  return c.json(keysToCamel(await bookingDetail(db, id)))
+})
+
+/** A desk booking for one room: confirmed, paid at the hotel. The confirmation email goes as for online bookings. */
+app.post('/admin/bookings', async (c) => {
+  const { db } = await requireStaff(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['roomId', 'checkIn', 'checkOut', 'adults', 'childAges', 'guestName', 'guestEmail', 'guestPhone', 'userId', 'specialRequests'])
+  for (const k of ['roomId', 'checkIn', 'checkOut', 'adults', 'guestName', 'guestEmail']) if (body[k] === undefined || body[k] === null) throw new ApiError(400, `"${k}" is required`)
+  if (typeof body.roomId !== 'string' || !UUID.test(body.roomId)) throw new ApiError(400, '"roomId" must be a room id')
+  for (const k of ['checkIn', 'checkOut']) {
+    if (typeof body[k] !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(body[k] as string)) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+  }
+  if (!Number.isInteger(body.adults) || (body.adults as number) < 1 || (body.adults as number) > 20) throw new ApiError(400, '"adults" must be a whole number from 1 to 20')
+  const ages = body.childAges ?? []
+  if (!Array.isArray(ages) || ages.length > 10 || !ages.every((a) => Number.isInteger(a) && a >= 0 && a <= 17)) {
+    throw new ApiError(400, '"childAges" must be a list of ages from 0 to 17 (one per child)')
+  }
+  for (const k of ['guestName', 'guestEmail', 'guestPhone', 'specialRequests']) {
+    if (body[k] != null && typeof body[k] !== 'string') throw new ApiError(400, `"${k}" must be text`)
+  }
+  if ((body.guestName as string).trim().length > 120) throw new ApiError(400, '"guestName" is too long (max 120 characters)')
+  if (typeof body.specialRequests === 'string' && body.specialRequests.length > 1000) throw new ApiError(400, '"specialRequests" is too long (max 1000 characters)')
+  if (body.userId != null && (typeof body.userId !== 'string' || !UUID.test(body.userId))) throw new ApiError(400, '"userId" must be a guest account id')
+  const made = must(await db.rpc('admin_create_booking', {
+    p_room: body.roomId, p_check_in: body.checkIn, p_check_out: body.checkOut, p_adults: body.adults, p_child_ages: ages,
+    p_guest_name: body.guestName, p_guest_email: body.guestEmail, p_guest_phone: body.guestPhone ?? null,
+    p_user: body.userId ?? null, p_special_requests: body.specialRequests ?? null,
+  }), 'booking') as { id: string }
+  later(sendQueuedEmails())
+  return c.json(keysToCamel(await bookingDetail(db, made.id)), 201)
+})
+
+/** Money taken at the desk for a pay-at-hotel booking: never more than is owed. */
+app.post('/admin/bookings/:id/payments', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Booking id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, {
+    amount: { kind: 'number', min: 0.01, max: 100_000_000 },
+    method: { kind: 'enum', values: ['cash', 'card', 'transfer'] },
+  }, ['amount', 'method'])
+  must(await db.rpc('admin_record_payment', { p_booking: id, p_amount: body.amount, p_method: body.method }), 'payment')
+  return c.json(keysToCamel(await bookingDetail(db, id)), 201)
+})
+
+// Room types and units ------------------------------------------------------------------------
+
+const ROOM_TYPE_FIELDS: Record<string, FieldSpec> = {
+  name: { kind: 'text', max: 120, min: 1 },
+  description: { kind: 'text', max: 4000 },
+  basePrice: { kind: 'number', min: 0, max: 100_000_000 },
+  maxAdults: { kind: 'int', min: 1, max: 20 },
+  maxChildren: { kind: 'int', min: 0, max: 20 },
+  beds: { kind: 'text', max: 120, nullable: true },
+  sizeSqm: { kind: 'int', min: 1, max: 10_000, nullable: true },
+  isActive: { kind: 'bool' },
+}
+
+app.post('/admin/hotels/:id/room-types', async (c) => {
+  const hotelId = c.req.param('id')
+  const { db, user, role } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, hotelId)
+  const body = await readFields(c, ROOM_TYPE_FIELDS, ['name', 'basePrice'])
+  const res = await db.from('room_types').insert({ ...keysToSnake<Row>(body), hotel_id: hotelId }).select(ROOM_TYPE_SELECT).single()
+  return c.json(keysToCamel(shapeRoomType(must(res, 'room type') as Row)), 201)
+})
+
+app.patch('/admin/room-types/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, ROOM_TYPE_FIELDS)
+  const res = await db.from('room_types').update(keysToSnake<Row>(body)).eq('id', id).select(ROOM_TYPE_SELECT).maybeSingle()
+  const row = must(res, 'room type') as Row | null
+  if (!row) throw new ApiError(404, 'Room type not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel(shapeRoomType(row)))
+})
+
+/** A new unit (physical room) of a room type. Room numbers are unique within the hotel. */
+app.post('/admin/room-types/:id/rooms', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, {
+    roomNumber: { kind: 'text', max: 20, min: 1 },
+    floor: { kind: 'int', min: -5, max: 200, nullable: true },
+  }, ['roomNumber'])
+  const type = must(await db.from('room_types').select('id, hotel_id').eq('id', id).maybeSingle(), 'room type') as { hotel_id: string } | null
+  if (!type) throw new ApiError(404, 'Room type not found (or it belongs to a hotel you do not manage)')
+  const res = await db.from('rooms').insert({ hotel_id: type.hotel_id, room_type_id: id, room_number: body.roomNumber, floor: body.floor ?? null })
+    .select(ADMIN_ROOM_SELECT).single()
+  if (res.error?.code === '23505') throw new ApiError(409, `This hotel already has a room ${body.roomNumber}`)
+  return c.json(keysToCamel(shapeAdminRoom(must(res, 'room') as unknown as RawRoom, await hotelRatings(db))), 201)
+})
+
+// Blocks and the per-room calendar ----------------------------------------------------------------
+
+/** Each night of [from, to) for one room: free, booked, held, blocked or closed for maintenance. */
+app.get('/admin/rooms/:id/calendar', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
+  const from = c.req.query('from') ?? todayISO()
+  const to = c.req.query('to') ?? isoPlusDays(from, 60)
+  for (const [k, v] of [['from', from], ['to', to]]) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+  }
+  if (to <= from) throw new ApiError(400, '"to" must be after "from"')
+  if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > 366 * 86_400_000) throw new ApiError(400, 'Ask for at most a year of nights at a time')
+  const { db } = await requireStaff(c)
+  const room = must(await db.from('rooms').select('id, status, reopens_on, is_active').eq('id', id).maybeSingle(), 'room') as
+    { status: string; reopens_on: string | null; is_active: boolean } | null
+  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  const [bookings, blocks] = await Promise.all([
+    db.from('bookings').select('id, reference, check_in, check_out, status_id, hold_expires_at, guest_name')
+      .eq('room_id', id).in('status_id', [1, 2, 3]).lt('check_in', to).gt('check_out', from),
+    db.from('room_blocks').select('id, starts_on, ends_on, reason, created_at').eq('room_id', id).order('starts_on'),
+  ])
+  const now = Date.now()
+  const live = (must(bookings, 'bookings') as { id: string; reference: string; check_in: string; check_out: string; status_id: number; hold_expires_at: string | null; guest_name: string | null }[])
+    .filter((b) => b.status_id !== 1 || !b.hold_expires_at || Date.parse(b.hold_expires_at) > now)
+  const blockRows = must(blocks, 'room blocks') as { id: string; starts_on: string; ends_on: string; reason: string }[]
+  const nights: Row[] = []
+  for (let d = from; d < to; d = isoPlusDays(d, 1)) {
+    const b = live.find((x) => x.check_in <= d && d < x.check_out)
+    const k = blockRows.find((x) => x.starts_on <= d && d < x.ends_on)
+    const closed = room.status === 'maintenance' && (!room.reopens_on || d < room.reopens_on)
+    nights.push(b ? { date: d, state: b.status_id === 1 ? 'held' : 'booked', reference: b.reference, booking_id: b.id, guest_name: b.guest_name }
+      : k ? { date: d, state: 'blocked', block_id: k.id, reason: k.reason }
+      : closed ? { date: d, state: 'maintenance' }
+      : { date: d, state: room.is_active ? 'free' : 'off' })
+  }
+  return c.json(keysToCamel({ from, to, nights, blocks: blockRows.filter((x) => x.ends_on > todayISO()) }))
+})
+
+app.post('/admin/rooms/:id/blocks', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, {
+    startsOn: { kind: 'date' }, endsOn: { kind: 'date' }, reason: { kind: 'text', max: 200 },
+  }, ['startsOn', 'endsOn'])
+  if ((body.endsOn as string) <= (body.startsOn as string)) throw new ApiError(400, 'The block must end after it starts')
+  if ((body.endsOn as string) <= todayISO()) throw new ApiError(400, 'The block is already over: pick nights from today on')
+  const room = must(await db.from('rooms').select('id, hotel_id').eq('id', id).maybeSingle(), 'room') as { hotel_id: string } | null
+  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  const res = await db.from('room_blocks').insert({ hotel_id: room.hotel_id, room_id: id, starts_on: body.startsOn, ends_on: body.endsOn, reason: body.reason ?? '' })
+    .select('id, starts_on, ends_on, reason, created_at').single()
+  if (res.error?.code === '23P01') throw new ApiError(409, 'Those nights overlap another block on this room')
+  if (res.error?.code === 'RVR02') throw new ApiError(409, res.error.message)
+  return c.json(keysToCamel(must(res, 'room block') as Row), 201)
+})
+
+app.delete('/admin/room-blocks/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Block id must be a UUID')
+  const { db } = await requireStaff(c)
+  const gone = must(await db.from('room_blocks').delete().eq('id', id).select('id'), 'room block') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Block not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel({ removed: id }))
+})
+
+// Guests ----------------------------------------------------------------------------------------
+
+/** Staff correct a registered guest's name, phone and address (never the email: it is their login). */
+app.patch('/admin/guests/:id', async (c) => {
+  const id = c.req.param('id')
+  if (id.startsWith('contact:')) throw new ApiError(400, 'This guest booked without an account: their details live on each booking')
+  if (!UUID.test(id)) throw new ApiError(400, 'Guest id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, {
+    fullName: { kind: 'text', max: 120, min: 1 }, phone: { kind: 'text', max: 40, nullable: true },
+    addressLine: { kind: 'text', max: 200, nullable: true }, city: { kind: 'text', max: 100, nullable: true },
+    state: { kind: 'text', max: 100, nullable: true }, postalCode: { kind: 'text', max: 20, nullable: true },
+    country: { kind: 'text', max: 100, nullable: true },
+  })
+  const res = must(await db.rpc('admin_update_guest', { p_user: id, p_patch: keysToSnake(body) }), 'guest') as Row
+  return c.json(keysToCamel({ ...res, registered: true }))
 })
 
 // --- notifications (Stage 13) -------------------------------------------------------
@@ -1860,7 +2104,7 @@ app.patch('/admin/reviews/:id', async (c) => {
 app.get('/admin/guests', async (c) => {
   const { db } = await requireStaff(c)
   const [users, contacts] = await Promise.all([
-    db.from('users').select('id, full_name, email, phone, tier, created_at'),
+    db.from('users').select('id, full_name, email, phone, tier, created_at, address_line, city, state, postal_code, country'),
     db.from('bookings').select('guest_name, guest_email, guest_phone, created_at').is('user_id', null).not('guest_email', 'is', null).order('created_at'),
   ])
   const registered = (must(users, 'guests') as (Row & { email: string; full_name: string })[]).map((u) => ({ ...u, registered: true }))

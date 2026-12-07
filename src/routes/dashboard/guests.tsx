@@ -1,6 +1,8 @@
 import { useState, type FormEvent } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
-import { Mail, Phone, Plus, Search } from 'lucide-react'
+import { Mail, Pencil, Phone, Plus, Search } from 'lucide-react'
+import { PlacesAddressInput, placesEnabled } from '../../components/PlacesAddressInput'
+import { useUpdateGuest } from '../../lib/admin-queries'
 import { Avatar, Button, Card, ErrorNote, Field, Input, Modal, Select, TierBadge } from '../../components/ui'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
 import { bookingsQuery, guestsQuery, useCreateGuest } from '../../lib/queries'
@@ -16,6 +18,7 @@ export function GuestsPage() {
   const { data: bookings } = useSuspenseQuery(bookingsQuery())
   const [q, setQ] = useState('')
   const [adding, setAdding] = useState(false)
+  const [editing, setEditing] = useState<Guest | null>(null)
 
   const stats = (id: string) => {
     const mine = bookings.filter((b) => b.guestId === id && b.status !== 'cancelled')
@@ -67,7 +70,8 @@ export function GuestsPage() {
                 <div className="min-w-0 flex-1">
                   <p className="truncate font-medium text-text">{g.fullName}</p>
                   <p className="truncate text-xs text-subtle">{g.email}</p>
-                  <div className="mt-2"><TierBadge tier={g.tier} /></div>
+                  {(g.city || g.country) && <p className="truncate text-xs text-subtle">{[g.city, g.country].filter(Boolean).join(', ')}</p>}
+                  <div className="mt-2 flex items-center gap-2"><TierBadge tier={g.tier} />{g.registered === false && <span className="text-[11px] text-subtle">No account</span>}</div>
                 </div>
               </div>
               <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-surface-2 p-3 text-center">
@@ -78,6 +82,10 @@ export function GuestsPage() {
               <div className="mt-4 flex gap-2 text-xs">
                 <a href={`mailto:${g.email}`} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Mail className="size-3.5" /> Email</a>
                 {g.phone && <a href={`tel:${g.phone.replace(/\s/g, '')}`} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Phone className="size-3.5" /> Call</a>}
+                {g.registered !== false && (
+                  <button type="button" onClick={() => setEditing(g)} aria-label={`Edit ${g.fullName}`}
+                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Pencil className="size-3.5" /> Edit</button>
+                )}
               </div>
             </Card>
           )
@@ -87,6 +95,7 @@ export function GuestsPage() {
       {filtered.length === 0 && <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-muted">No guests match “{q}”.</p>}
 
       <AddGuestModal open={adding} onClose={() => setAdding(false)} />
+      {editing && <EditGuestModal guest={editing} onClose={() => setEditing(null)} />}
     </div>
   )
 }
@@ -126,6 +135,51 @@ export function AddGuestModal({ open, onClose, onCreated }: { open: boolean; onC
         </div>
         {create.error && <ErrorNote>{create.error.message}</ErrorNote>}
         <Button type="submit" className="w-full" loading={create.isPending}>Save guest</Button>
+      </form>
+    </Modal>
+  )
+}
+
+/** Staff correct a guest's name, phone and address (never the email: it is their login). */
+function EditGuestModal({ guest, onClose }: { guest: Guest; onClose: () => void }) {
+  const update = useUpdateGuest()
+  const [f, setF] = useState({
+    fullName: guest.fullName, phone: guest.phone ?? '', addressLine: guest.addressLine ?? '', city: guest.city ?? '',
+    state: guest.state ?? '', postalCode: guest.postalCode ?? '', country: guest.country ?? '',
+  })
+  const set = (k: keyof typeof f, v: string) => setF((x) => ({ ...x, [k]: v }))
+  function save(e: FormEvent) {
+    e.preventDefault()
+    const clean = (v: string) => v.trim() || null
+    update.mutate({ id: guest.id, patch: {
+      fullName: f.fullName.trim(), phone: clean(f.phone), addressLine: clean(f.addressLine), city: clean(f.city),
+      state: clean(f.state), postalCode: clean(f.postalCode), country: clean(f.country),
+    } }, { onSuccess: () => { toast.success(`Saved ${f.fullName}`); onClose() } })
+  }
+  return (
+    <Modal open onClose={onClose} title={`Edit ${guest.fullName}`}>
+      <form onSubmit={save} className="space-y-4">
+        <p className="text-sm text-muted">{guest.email} <span className="text-subtle">· the email is their sign-in and can only be changed by the guest.</span></p>
+        <div className="grid gap-3 sm:grid-cols-2">
+          <Field label="Full name"><Input value={f.fullName} onChange={(e) => set('fullName', e.target.value)} required maxLength={120} /></Field>
+          <Field label="Phone"><Input type="tel" value={f.phone} onChange={(e) => set('phone', e.target.value)} maxLength={40} /></Field>
+          <div className="sm:col-span-2">
+            <Field label="Street address" hint={placesEnabled ? 'Pick a suggestion to fill in the city, state, postal code and country.' : undefined}>
+              <PlacesAddressInput value={f.addressLine} onChange={(v) => set('addressLine', v)}
+                onPick={(p) => setF((s) => ({ ...s, addressLine: p.address ?? p.formattedAddress, city: p.city ?? s.city, state: p.state ?? s.state,
+                  postalCode: p.postalCode ?? s.postalCode, country: p.country ?? s.country }))} />
+            </Field>
+          </div>
+          <Field label="City"><Input value={f.city} onChange={(e) => set('city', e.target.value)} maxLength={100} /></Field>
+          <Field label="State / region"><Input value={f.state} onChange={(e) => set('state', e.target.value)} maxLength={100} /></Field>
+          <Field label="Postal code"><Input value={f.postalCode} onChange={(e) => set('postalCode', e.target.value)} maxLength={20} /></Field>
+          <Field label="Country"><Input value={f.country} onChange={(e) => set('country', e.target.value)} maxLength={100} /></Field>
+        </div>
+        {update.error && <ErrorNote>{update.error.message}</ErrorNote>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={update.isPending}>Save</Button>
+        </div>
       </form>
     </Modal>
   )

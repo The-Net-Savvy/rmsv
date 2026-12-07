@@ -1,7 +1,12 @@
 import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight, Clock, Hotel, ImagePlus, Pencil, Plus, ScrollText, Sparkles, Star, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BedDouble, Clock, DoorOpen, Hotel, ImagePlus, Pencil, Plus, ScrollText, Sparkles, Star, Trash2, Upload } from 'lucide-react'
+import { Link } from '@tanstack/react-router'
+import { oneUnitPerType } from '../../lib/admin-api'
+import { useAddUnit, useCreateRoomType, useUpdateRoomType } from '../../lib/admin-queries'
+import { roomsQuery } from '../../lib/queries'
+import { BED_PRESETS, type RoomTypeInput } from '../../lib/types'
 import { Button, Card, ConfirmModal, ErrorNote, Field, Img, Input, Modal, Select, Switch, Textarea } from '../../components/ui'
 import { PlacesAddressInput, placesEnabled } from '../../components/PlacesAddressInput'
 import { Breadcrumb, ToneBadge } from '../../components/shared'
@@ -38,6 +43,7 @@ export function HotelDetailPage() {
         <DetailsCard hotel={hotel} canToggle={user?.role === 'main_admin'} />
         <PoliciesCard hotelId={hotel.id} currency={hotel.currency} settings={hotel.settings} />
       </div>
+      <RoomTypesCard hotel={hotel} />
       <ServicesCard hotel={hotel} />
       <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
     </div>
@@ -461,5 +467,124 @@ function PhotoButton({ label, children, ...props }: { label: string; children: R
       className="grid size-8 place-items-center rounded-xl bg-black/70 text-white backdrop-blur transition hover:bg-black/85 disabled:opacity-50">
       {children}
     </button>
+  )
+}
+
+/** Room types (what guests book) and their units (the physical rooms the desk assigns). */
+function RoomTypesCard({ hotel }: { hotel: ContentHotelDetail }) {
+  const { data: rooms } = useSuspenseQuery(roomsQuery())
+  const [editing, setEditing] = useState<ContentRoomType | 'new' | null>(null)
+  const [addingUnit, setAddingUnit] = useState<ContentRoomType | null>(null)
+  const unitsOf = (t: ContentRoomType) => rooms.filter((r) => (r.roomTypeId ?? r.id) === t.id)
+  return (
+    <Card className="p-6">
+      <SectionTitle icon={BedDouble} title="Room types and units">
+        <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add room type</Button>
+      </SectionTitle>
+      {oneUnitPerType && (
+        <p className="-mt-3 mb-4 text-xs text-subtle">Demo mode keeps one unit per room type: a new unit is added as a copy of its room type.</p>
+      )}
+      {hotel.roomTypes.length === 0 ? (
+        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">No room types yet. Add one, then add its rooms.</p>
+      ) : (
+        <ul className="divide-y divide-border rounded-2xl border border-border">
+          {hotel.roomTypes.map((t) => (
+            <li key={t.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
+              <div className="min-w-0 flex-1">
+                <p className="font-medium text-text">
+                  {t.name} {t.isActive === false && <ToneBadge tone="neutral" className="ml-1">Switched off</ToneBadge>}
+                </p>
+                <p className="text-xs text-subtle">
+                  {money(Number(t.basePrice), hotel.currency)}/night · up to {t.maxAdults ?? '?'} adult{t.maxAdults === 1 ? '' : 's'}{t.maxChildren ? ` + ${t.maxChildren} ${t.maxChildren === 1 ? 'child' : 'children'}` : ''}{t.beds ? ` · ${t.beds}` : ''}
+                </p>
+                <p className="mt-1 flex flex-wrap gap-1.5 text-xs">
+                  {unitsOf(t).map((r) => (
+                    <Link key={r.id} to="/dashboard/rooms/$roomId" params={{ roomId: r.id }}
+                      className={cn('rounded-lg px-2 py-0.5 font-medium', r.isActive === false ? 'bg-surface-3 text-subtle line-through' : 'bg-primary-soft text-primary hover:underline')}>
+                      {r.roomNumber ?? r.name}
+                    </Link>
+                  ))}
+                  {unitsOf(t).length === 0 && <span className="text-subtle">No rooms yet</span>}
+                </p>
+              </div>
+              <Button size="sm" variant="outline" onClick={() => setAddingUnit(t)}><DoorOpen className="size-4" /> Add unit</Button>
+              <Button size="sm" variant="ghost" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`}><Pencil className="size-4" /></Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {editing && <RoomTypeModal hotelId={hotel.id} currency={hotel.currency} type={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {addingUnit && <AddUnitModal type={addingUnit} onClose={() => setAddingUnit(null)} />}
+    </Card>
+  )
+}
+
+function RoomTypeModal({ hotelId, currency, type, onClose }: { hotelId: string; currency: string; type: ContentRoomType | null; onClose: () => void }) {
+  const create = useCreateRoomType()
+  const update = useUpdateRoomType()
+  const [f, setF] = useState<RoomTypeInput>({
+    name: type?.name ?? '', description: type?.description ?? '', basePrice: Number(type?.basePrice ?? 100), maxAdults: type?.maxAdults ?? 2,
+    maxChildren: type?.maxChildren ?? 0, beds: type?.beds ?? BED_PRESETS[0]!, sizeSqm: type?.sizeSqm ?? null, isActive: type?.isActive ?? true,
+  })
+  const set = <K extends keyof RoomTypeInput>(k: K, v: RoomTypeInput[K]) => setF((x) => ({ ...x, [k]: v }))
+  const m = type ? update : create
+  function save(e: FormEvent) {
+    e.preventDefault()
+    const done = { onSuccess: () => { toast.success(type ? `Saved ${f.name}` : `Added ${f.name}`, type ? undefined : { description: 'Now add its rooms (units).' }); onClose() } }
+    if (type) update.mutate({ id: type.id, patch: f }, done)
+    else create.mutate({ hotelId, input: f }, done)
+  }
+  return (
+    <Modal open onClose={onClose} title={type ? `Edit ${type.name}` : 'Add a room type'}>
+      <form onSubmit={save} className="space-y-4">
+        <Field label="Name"><Input value={f.name} onChange={(e) => set('name', e.target.value)} required maxLength={120} placeholder="Deluxe King" /></Field>
+        <Field label="Description"><Textarea value={f.description} onChange={(e) => set('description', e.target.value)} maxLength={4000} /></Field>
+        <div className="grid grid-cols-2 gap-3">
+          <Field label={`Price per night (${currency})`}><Input type="number" min={0} step="0.01" value={f.basePrice} onChange={(e) => set('basePrice', Number(e.target.value))} required /></Field>
+          <Field label="Size in m² (optional)"><Input type="number" min={1} value={f.sizeSqm ?? ''} onChange={(e) => set('sizeSqm', e.target.value ? Number(e.target.value) : null)} /></Field>
+          <Field label="Adults (max)"><Input type="number" min={1} max={20} value={f.maxAdults} onChange={(e) => set('maxAdults', Number(e.target.value))} required /></Field>
+          <Field label="Children (max)"><Input type="number" min={0} max={20} value={f.maxChildren} onChange={(e) => set('maxChildren', Number(e.target.value))} required /></Field>
+        </div>
+        <Field label="Beds">
+          <Select value={f.beds ?? ''} onChange={(e) => set('beds', e.target.value || null)}>
+            <option value="">Not set</option>
+            {[...new Set([...BED_PRESETS, ...(f.beds ? [f.beds] : [])])].map((b) => <option key={b} value={b}>{b}</option>)}
+          </Select>
+        </Field>
+        <Switch checked={f.isActive} onChange={(v) => set('isActive', v)} label="Offered to guests" hint="Switched off, guests and the desk can't book it; stays already booked are kept." />
+        {m.error && <ErrorNote>{m.error.message}</ErrorNote>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={m.isPending}>{type ? 'Save' : 'Add room type'}</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+function AddUnitModal({ type, onClose }: { type: ContentRoomType; onClose: () => void }) {
+  const add = useAddUnit()
+  const [roomNumber, setRoomNumber] = useState('')
+  const [floor, setFloor] = useState('')
+  function save(e: FormEvent) {
+    e.preventDefault()
+    add.mutate({ roomTypeId: type.id, input: { roomNumber, floor: floor === '' ? null : Number(floor) } }, {
+      onSuccess: () => { toast.success(`Added room ${roomNumber} to ${type.name}`); onClose() },
+    })
+  }
+  return (
+    <Modal open onClose={onClose} title={`Add a ${type.name} room`}>
+      <form onSubmit={save} className="space-y-4">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Room number" hint="Unique in this hotel."><Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} required maxLength={20} placeholder="204" /></Field>
+          <Field label="Floor (optional)"><Input type="number" min={-5} max={200} value={floor} onChange={(e) => setFloor(e.target.value)} /></Field>
+        </div>
+        {add.error && <ErrorNote>{add.error.message}</ErrorNote>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={add.isPending}><DoorOpen className="size-4" /> Add unit</Button>
+        </div>
+      </form>
+    </Modal>
   )
 }

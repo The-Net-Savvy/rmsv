@@ -3,6 +3,7 @@
  * Same pattern as api.ts: one interface, a demo backend over the browser's demo data, and the
  * Edge Function. Availability is always computed from bookings and room status, never stored.
  */
+import { demoRoomBlocked } from './demo-admin'
 import { latency, localDb } from './api'
 import { demoCatalog, type DemoHotel } from './content-api'
 import { ApiRequestError, fetchAPI } from './http'
@@ -60,6 +61,7 @@ function demoRoomFree(room: Room, from: string, to: string) {
   const open = room.status === 'available' || (room.status === 'maintenance' && !!room.reopensOn && room.reopensOn <= from)
   if (!open) return false
   if (demoRoomHeld(room.id, from, to)) return false // a live hold blocks like a booking; expired ones don't
+  if (room.isActive === false || demoRoomBlocked(room.id, from, to)) return false // switched off, or blocked by staff (Stage 14a)
   return !localDb.load().bookings.some((b) => b.roomId === room.id && b.status !== 'cancelled' && overlaps(b.checkIn, b.checkOut, from, to))
 }
 

@@ -4,6 +4,7 @@
  * the browser id below goes with every call, and a new hold releases this browser's old one.
  * Same pattern as api.ts: the Edge Function, or a demo backend over localStorage.
  */
+import { logDemoStatus } from './demo-admin'
 import { latency, localDb } from './api'
 import { customerAuth, staffAuth } from './auth'
 import { demoHoldIsLive, demoHoldMinutes, readDemoHolds, setDemoHoldMinutes, writeDemoHolds, type DemoHold } from './demo-holds'
@@ -171,7 +172,7 @@ export interface DemoEmail extends Partial<DemoEmailMeta> { to: string; subject:
 export function readDemoEmails(): DemoEmail[] {
   try { return JSON.parse(localStorage.getItem(EMAILS_KEY) ?? '[]') as DemoEmail[] } catch { return [] }
 }
-function logDemoEmail(to: string, subject: string, lines: string[], meta?: DemoEmailMeta) {
+export function logDemoEmail(to: string, subject: string, lines: string[], meta?: DemoEmailMeta) {
   const mail: DemoEmail = { to, subject, text: [...lines, '', `Open your booking: ${location.origin}/booking/${subject.match(/RV-[0-9A-F]{8}/)?.[0] ?? ''}`].join('\n'), at: new Date().toISOString(), ...meta }
   console.info(`[email:logged] to=${to} subject="${subject}"\n${mail.text}`)
   try { localStorage.setItem(EMAILS_KEY, JSON.stringify([...readDemoEmails(), mail].slice(-30))) } catch { /* storage full or blocked */ }
@@ -284,8 +285,10 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
     db.guests.push(guest)
   }
   for (const r of rows) {
+    const bookingId = uid()
+    logDemoStatus(bookingId, null, 'confirmed', 'guest', null)
     db.bookings.push({
-      id: uid(), reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: 'confirmed',
+      id: bookingId, reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: 'confirmed',
       total: price.total / rows.length, currency: price.currency, paymentStatus: data.paymentStatus, paymentMethod: method,
       notes: [paid ? 'Paid online' : 'Booked online, pay at the hotel', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
     })

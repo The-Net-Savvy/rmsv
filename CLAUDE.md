@@ -73,6 +73,12 @@ plain text input). Never block a page because a key is missing.
   `source` tag like `db:bookings.confirmed` or `job:holds.sweep`); never insert them from the client. Staff
   get only events for hotels they manage that `staff_notification_settings` leaves on. Pages that already
   told the person rely on `suppress_toast`; the client delivers through `NotificationProvider` (`lib/notifications.tsx`).
+- Desk operations (Stage 14a): staff book through `admin_create_booking` (pay at hotel, priced by Postgres,
+  refuses taken, blocked, switched-off or maintenance rooms) and record money taken at the desk through
+  `admin_record_payment` (a new `payment_transactions` row, `provider = 'desk'`, never more than is owed).
+  Status history is written only by the `log_booking_status` trigger; `created_by`/`updated_by` only by
+  `app.stamp_audit` (never set them from the client). Blocks go in `room_blocks` (refused over a live
+  booking or hold, `RVR02`); staff edit guests through `admin_update_guest` (never the email).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

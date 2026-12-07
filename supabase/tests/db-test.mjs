@@ -1281,6 +1281,116 @@ const pub13 = await one(`select exists (select 1 from pg_publication where pubna
 check('notifications are published to Realtime (when Realtime exists)', !pub13.p || pub13.t)
 await db.exec('rollback to savepoint notify13')
 
+// --- Stage 14a: admin operations -------------------------------------------------------------------
+await db.exec('savepoint admin14')
+const room14 = await one(`select r.id, r.room_number, t.max_adults from rooms r join room_types t on t.id = r.room_type_id
+  where r.hotel_id = $1 and r.status = 'available' and r.is_active and t.is_active order by r.room_number limit 1`, [valletta.id])
+const desk14 = (uid, from, to, extra = {}) => keep12('authenticated', uid,
+  `select admin_create_booking($1, current_date + $2::int, current_date + $3::int, $4, $5::smallint[], $6, $7, $8, $9) as b`,
+  [room14.id, from, to, extra.adults ?? 1, extra.ages ?? '{}', extra.name ?? 'Walk In', extra.email ?? 'walkin@example.com', '+356 2100 0000', extra.user ?? null])
+
+let d14 = await desk14(U.ekoAdmin, 1200, 1202)
+check("a hotel admin can't book another hotel's room at the desk (P0002)", !d14.ok && d14.code === 'P0002', d14.code)
+d14 = await attempt('anon', null, `select admin_create_booking($1, current_date + 1200, current_date + 1202, 1)`, [room14.id])
+check('anon cannot call the desk booking function (42501)', !d14.ok && d14.code === '42501', d14.code)
+d14 = await desk14(U.main, 1200, 1202, { user: U.alice, name: 'Alice Guest', email: 'Alice@Example.com' })
+const b14 = d14.rows?.[0]?.b
+check('staff book a room at the desk', d14.ok && /^RV-/.test(b14?.reference) && Number(b14.total) > 0, d14.message)
+const row14 = await one(`select * from bookings where id = $1`, [b14?.id])
+check('… confirmed, pay at the hotel, unpaid, linked to the guest, made by that staff member', row14?.status_id === 2 && row14.payment_method === 'pay_at_hotel'
+  && row14.payment_status === 'unpaid' && !!row14.confirmed_at && row14.user_id === U.alice && row14.created_by === U.main
+  && row14.guest_email === 'alice@example.com' && row14.hold_expires_at === null, JSON.stringify(row14).slice(0, 300))
+const mail14 = await one(`select count(*)::int n from email_outbox where booking_reference = $1 and kind = 'booking_confirmed'`, [b14?.reference])
+check('… the confirmation email is queued', mail14.n === 1, String(mail14.n))
+let log14 = (await db.query(`select * from booking_status_logs where booking_id = $1 order by id`, [b14?.id])).rows
+check('… and the status log says it was made by staff', log14.length === 1 && log14[0].from_status === null && log14[0].to_status === 'confirmed'
+  && log14[0].actor_kind === 'staff' && log14[0].actor_id === U.main, JSON.stringify(log14))
+
+d14 = await desk14(U.main, 1201, 1203)
+check("the same room can't be booked twice for a night (RVB01)", !d14.ok && d14.code === 'RVB01', d14.code)
+d14 = await desk14(U.main, -1, 1)
+check('… or from a past date (22023)', !d14.ok && d14.code === '22023', d14.code)
+d14 = await desk14(U.main, 1210, 1211, { adults: room14.max_adults + 1 })
+check('… or for more adults than the room takes (22023)', !d14.ok && d14.code === '22023' && /adults/.test(d14.message), d14.message)
+d14 = await desk14(U.main, 1210, 1211, { email: 'not-an-email' })
+check('… or without a valid email (22023)', !d14.ok && d14.code === '22023' && /email/.test(d14.message), d14.message)
+
+// room blocks
+let k14 = await keep12('authenticated', U.main, `insert into room_blocks (hotel_id, room_id, starts_on, ends_on, reason)
+  values ($1, $2, current_date + 1201, current_date + 1205, 'Painting')`, [valletta.id, room14.id])
+check("a block can't cover nights a booking has (RVR02)", !k14.ok && k14.code === 'RVR02' && k14.message.includes(b14?.reference), k14.message)
+k14 = await keep12('authenticated', U.main, `insert into room_blocks (hotel_id, room_id, starts_on, ends_on, reason, created_by)
+  values ($1, $2, current_date + 1220, current_date + 1225, 'Painting', $3) returning created_by`, [valletta.id, room14.id, U.ekoAdmin])
+check('staff block free nights (stamped with who made it, whatever the caller sends)', k14.ok && k14.rows[0].created_by === U.main, k14.message ?? JSON.stringify(k14.rows))
+d14 = await desk14(U.main, 1222, 1223)
+check("… which then can't be booked at the desk (RVB01)", !d14.ok && d14.code === 'RVB01', d14.code)
+k14 = await attempt('authenticated', U.ekoAdmin, `insert into room_blocks (hotel_id, room_id, starts_on, ends_on) values ($1, $2, current_date + 1230, current_date + 1231)`,
+  [valletta.id, room14.id])
+check("… and a hotel admin can't block another hotel's room (42501)", !k14.ok && k14.code === '42501', k14.code)
+
+// status changes are logged
+k14 = await keep12('authenticated', U.main, `update bookings set checked_in_at = now() where id = $1 returning updated_by`, [b14?.id])
+log14 = (await db.query(`select * from booking_status_logs where booking_id = $1 order by id`, [b14?.id])).rows
+check('checking in is logged (confirmed → checked in) and stamps updated_by', k14.ok && k14.rows[0].updated_by === U.main && log14.length === 2
+  && log14[1].from_status === 'confirmed' && log14[1].to_status === 'checked_in', k14.message ?? JSON.stringify(log14.map((l) => [l.from_status, l.to_status])))
+k14 = await attempt('authenticated', U.main, `select count(*)::int n from booking_status_logs where booking_id = $1`, [b14?.id])
+check("staff read their hotels' status log", k14.ok && k14.rows[0].n === 2)
+k14 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from booking_status_logs where booking_id = $1`, [b14?.id])
+check("… other hotels' staff don't", k14.ok && k14.rows[0].n === 0)
+k14 = await attempt('authenticated', U.alice, `select count(*)::int n from booking_status_logs`)
+check('… nor guests', k14.ok && k14.rows[0].n === 0)
+k14 = await attempt('authenticated', U.main, `insert into booking_status_logs (booking_id, hotel_id, booking_reference, to_status, actor_kind)
+  values ($1, $2, 'RV-FAKE', 'cancelled', 'staff')`, [b14?.id, valletta.id])
+check('nobody writes the status log directly (42501)', !k14.ok && k14.code === '42501', k14.code)
+const hold14 = (await hold8(1300, 1301, 1, 1, [], 'admin14-browser')).v
+await rpc8(`select release_hold($1, $2)`, [hold14.hold_group, 'admin14-browser'])
+check('released online holds are not logged (they never were stays)',
+  (await one(`select count(*)::int n from booking_status_logs where booking_reference = any($1)`, [hold14.references])).n === 0)
+
+// money taken at the desk
+const pay14 = (uid, amount, method = 'cash') => keep12('authenticated', uid, `select admin_record_payment($1, $2, $3) as p`, [b14?.id, amount, method])
+k14 = await pay14(U.main, 10, 'cheque')
+check('a desk payment needs cash, card or transfer (22023)', !k14.ok && k14.code === '22023', k14.code)
+k14 = await pay14(U.main, Number(row14.total) + 1)
+check("… and can't be more than is owed (22023)", !k14.ok && k14.code === '22023' && /still owed/.test(k14.message), k14.message)
+k14 = await pay14(U.ekoAdmin, 10)
+check("… nor be recorded by another hotel's staff (P0002)", !k14.ok && k14.code === 'P0002', k14.code)
+k14 = await pay14(U.main, 10)
+check('staff record part of the bill', k14.ok && Number(k14.rows[0].p.paid) === 10 && k14.rows[0].p.payment_status === 'unpaid', k14.message ?? JSON.stringify(k14.rows))
+k14 = await pay14(U.main, Number(row14.total) - 10, 'card')
+check('… then the rest, and the booking is paid', k14.ok && Number(k14.rows[0].p.owed) === 0
+  && (await one(`select payment_status from bookings where id = $1`, [b14?.id])).payment_status === 'paid', k14.message ?? JSON.stringify(k14.rows))
+k14 = await pay14(U.main, 1)
+check('… after which nothing more can be taken (RVP03)', !k14.ok && k14.code === 'RVP03', k14.code)
+const led14 = (await db.query(`select provider, method, recorded_by, attempt_id from payment_transactions where booking_reference = $1 order by created_at, method desc`, [b14?.reference])).rows
+check('desk payments are ledger rows that say how and who', led14.length === 2 && led14.every((l) => l.provider === 'desk' && l.attempt_id === null && l.recorded_by === U.main)
+  && led14.some((l) => l.method === 'cash') && led14.some((l) => l.method === 'card'), JSON.stringify(led14))
+k14 = await rpc8(`insert into payment_transactions (hotel_id, booking_reference, kind, amount, currency, provider) values ($1, 'RV-X', 'payment', 5, 'EUR', 'paystack')`, [valletta.id])
+check('an online ledger row still needs its payment attempt (23514)', !k14.ok && k14.code === '23514', k14.code)
+
+// staff correct a guest's details
+const guest14 = (uid, patch, who = U.alice) => keep12('authenticated', uid, `select admin_update_guest($1, $2::jsonb) as g`, [who, JSON.stringify(patch)])
+await db.query(`update bookings set user_id = null where user_id = $1 and hotel_id = $2`, [U.bob, eko.id])
+k14 = await guest14(U.ekoAdmin, { city: 'Lagos' }, U.bob)
+check("a hotel admin can't edit a guest who never booked their hotel (P0002)", !k14.ok && k14.code === 'P0002', k14.code)
+k14 = await guest14(U.main, { city: 'Lagos' }, U.bob)
+check('… the main admin can edit any guest', k14.ok && k14.rows[0].g.city === 'Lagos', k14.message)
+k14 = await guest14(U.main, { email: 'new@example.com' })
+check('staff never change the email (22023)', !k14.ok && k14.code === '22023' && /email/.test(k14.message), k14.message)
+k14 = await guest14(U.main, { full_name: '  ' })
+check('… or empty the name (22023)', !k14.ok && k14.code === '22023', k14.code)
+k14 = await guest14(U.main, { phone: '+356 7900 0000', address_line: '1 Republic Street', city: 'Valletta', country: 'Malta' })
+const alice14 = await one(`select phone, city, country, updated_by, full_name from users where id = $1`, [U.alice])
+check('staff correct phone and address, and it says who did', k14.ok && alice14.phone === '+356 7900 0000' && alice14.city === 'Valletta'
+  && alice14.updated_by === U.main && alice14.full_name === 'Alice Guest', k14.message ?? JSON.stringify(alice14))
+
+// audit columns can't be forged
+k14 = await keep12('authenticated', U.main, `update room_types set description = description, created_by = $2, updated_by = $2 where id = $1
+  returning created_by, updated_by`, [avType.id, U.ekoAdmin])
+check('created_by never changes and updated_by is the caller', k14.ok && k14.rows[0].updated_by === U.main && k14.rows[0].created_by !== U.ekoAdmin, k14.message ?? JSON.stringify(k14.rows))
+await rpc8(`select 1`) // clear the jwt sub set by the helpers
+await db.exec('rollback to savepoint admin14')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -1291,7 +1401,9 @@ check(`all ${tables.length} public tables have RLS enabled and a policy`, bad.le
 // Guests reach the database through PostgREST, so every public function they can execute is an API.
 const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'create_hold', 'find_booking', 'get_payment', 'get_payment_hold',
   'quote_stay', 'release_hold', 'room_type_availability', 'room_type_calendar', 'start_payment',
-  'my_bookings', 'my_transactions', 'my_emails', 'account_deletion_blockers']
+  'my_bookings', 'my_transactions', 'my_emails', 'account_deletion_blockers',
+  // staff RPCs (Stage 14a): each checks app.manages_hotel / is_main_admin itself
+  'admin_create_booking', 'admin_record_payment', 'admin_update_guest']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.prokind = 'f'
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) order by 1`)).rows.map((x) => x.proname)
