@@ -393,3 +393,23 @@ Deno.test('reviews: rating is 1–5 whole stars, text is trimmed and capped', as
     if (!message.includes(msg)) throw new Error(`expected "${msg}" for ${JSON.stringify(b)}, got "${message}"`)
   }
 })
+
+Deno.test('notifications: every endpoint needs a session; ids are checked first', async () => {
+  for (const [method, path] of [['GET', '/notifications'], ['POST', '/notifications/read'], ['DELETE', '/notifications/00000000-0000-4000-8000-000000000001'],
+    ['GET', '/admin/notification-settings'], ['PUT', '/admin/notification-settings']] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' ? undefined : '{}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+  const res = await req('/notifications/nope', { method: 'DELETE' })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Notification id must be a UUID' })
+})
+
+Deno.test('notifications: staff settings cover staff events only', async () => {
+  const { NOTIFICATION_KINDS, STAFF_NOTIFICATION_KINDS } = await import('./index.ts')
+  for (const k of STAFF_NOTIFICATION_KINDS) if (!(NOTIFICATION_KINDS as readonly string[]).includes(k)) throw new Error(`${k} is not a notification kind`)
+  for (const k of ['review_published', 'review_hidden']) {
+    if ((STAFF_NOTIFICATION_KINDS as readonly string[]).includes(k)) throw new Error(`${k} is for guests only`)
+  }
+})

@@ -143,7 +143,10 @@ const localApi: Api = {
     }
     // As in the database: cancelling a paid online booking at the desk refunds it in full (simulated here).
     if (status === 'cancelled' && b.status !== 'cancelled' && b.paymentMethod === 'online' && b.paymentStatus === 'paid') b.paymentStatus = 'refunded'
+    const cancelling = status === 'cancelled' && b.status !== 'cancelled'
     b.status = status; save(db)
+    // Online bookings: the guest and staff are notified, as the bookings trigger does (Stage 13).
+    if (cancelling && b.reference) await import('./hold').then((m) => m.demoDeskCancelled(b.reference!))
     return latency(b)
   },
   async resetDemoData() { save(freshDb()) },

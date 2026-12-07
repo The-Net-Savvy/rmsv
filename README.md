@@ -177,6 +177,20 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > `rating_counts` (`{"1".."5"}`), shown as the rating summary on the hotel page. Demo mode keeps
 > reviews in localStorage (`roomsville:demo-reviews`, seeded with approved sample reviews).
 
+> **Notifications (since Stage 13):** in-app notices live in `notifications` (one row per person:
+> `recipient` guest or staff, `kind`, title, body, link, `source` such as `db:bookings.confirmed` or
+> `job:holds.sweep` so every notice can be traced, `actor_id`, `metadata`). Triggers create them
+> (`app.notify`, `app.notify_staff`): booking confirmed and cancelled, payment failed (not
+> abandoned), refund sent or failed, review waiting (also after an edit) and review published or
+> hidden (with staff's note). A hold that expires after the guest started paying is found by
+> `sweep_expired_holds` (service role; the Edge Function runs it at most once a minute, from the
+> email queue and from `GET /notifications`). Staff only hear about hotels they manage, and the main
+> admin chooses which events reach whom in `staff_notification_settings` (no row = on). People read,
+> mark read and clear only their own notices; they arrive live over Realtime and show a toast,
+> unless `metadata.suppress_toast` says the page that caused them already said so (set when you are
+> the actor). Demo mode keeps them in localStorage (`roomsville:demo-notifications`,
+> `roomsville:demo-notify-settings`) and delivers them across tabs.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -244,6 +258,11 @@ RLS decides what each caller sees.
 | PATCH / DELETE | `/me/reviews/:id` | guest | Change `rating`, `title`, `body` (back to pending) or delete it |
 | GET | `/admin/reviews` | staff | `?status=pending\|approved\|hidden\|all&hotelId=` → `{ items, counts }` for the hotels they manage |
 | PATCH | `/admin/reviews/:id` | staff | `{ status, note? }`: publish, hide or move back to waiting; 404 for another hotel's review |
+| GET | `/notifications` | guest or staff | `?limit=&unread=true\|false` → `{ items, unreadCount }`: the caller's own notices |
+| POST | `/notifications/read` | guest or staff | `{ ids? }` (none = all) → `{ updated, unreadCount }` |
+| DELETE | `/notifications/:id` | guest or staff | Clear one notice → `{ removed, unreadCount }` |
+| GET | `/admin/notification-settings` | staff | `{ kinds, canEdit, staff }`: each staff member's events (`events` keys are the event names); hotel admins see their own row |
+| PUT | `/admin/notification-settings` | main admin | `{ adminId, kind, enabled }` → that staff member's row |
 | GET | `/amenities` | none | Amenity list, `scope` = `hotel`, `room` or `all` |
 
 A **stay** is `checkIn` + `checkOut` (both or neither, `YYYY-MM-DD`) with optional `rooms` (1–9),
@@ -315,7 +334,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/account/transactions` | Online payments and refunds for the account's bookings |
 | `/account/wishlist` | Saved hotels |
 | `/account/payment-methods` | Saved cards: set default (kept on the account), remove |
-| `/account/notifications` | Emails sent about the account's bookings |
+| `/account/notifications` | Updates (live in-app notices: read, mark all read, clear) and Emails sent about the account's bookings |
 | `/account/settings` | Theme, trip reminders, offers and news; change password |
 | `/account/delete` | Delete the account (refused while a stay is upcoming) |
 | `/admin/login` | Staff sign-in (demo manager) |
@@ -327,6 +346,7 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/dashboard/hotels` | Hotels with active / featured switches (main admin), rooms, check-in time, price from; booking hold minutes (main admin) |
 | `/dashboard/hotels/$hotelId` | Hotel details and address (Google Places when `VITE_GOOGLE_PLACES_KEY` is set), check-in rules and policies, services, room photos (upload, reorder, cover, delete) |
 | `/dashboard/reviews` | Review moderation: waiting / published / hidden tabs, hotel filter, publish or hide with a note to the guest |
+| `/dashboard/notifications` | Staff inbox (unread filter, mark all read) and "Who gets what": the staff × event grid (main admin edits) |
 | `/dashboard/reference` | Lookup lists and amenities (main admin edits; others read) |
 | `/dashboard/design` | Design system: theme tokens, brand colour editor, toasts, shared components |
 

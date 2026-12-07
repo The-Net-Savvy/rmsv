@@ -114,6 +114,16 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
+## notifications
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| people clear their own notifications | DELETE | authenticated |
+| people read their own notifications | SELECT | authenticated |
+| people mark their own notifications read | UPDATE | authenticated |
+
+Grants: **authenticated**: DELETE, SELECT
+
 ## payment_attempts
 
 | Policy | Command | Roles |
@@ -220,6 +230,15 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | active services are public; staff see theirs | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## staff_notification_settings
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the main admin sets staff notifications | ALL | authenticated |
+| staff read their own settings; the main admin reads all | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 ## users
 

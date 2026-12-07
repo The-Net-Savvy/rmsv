@@ -923,6 +923,65 @@ if (SERVICE_KEY) {
   check('… a second delete → 404', isErr(r, 404), show(r))
 }
 
+// --- Stage 13: notifications --------------------------------------------------------------------
+r = await call('/notifications')
+check('GET /notifications needs a session → 401', isErr(r, 401), show(r))
+r = await call('/notifications/read', { method: 'POST', token: guestToken, json: { ids: ['not-an-id'] } })
+check('POST /notifications/read with bad ids → 400', isErr(r, 400, /"ids"/), show(r))
+r = await call('/admin/notification-settings', { token: guestToken })
+check('GET /admin/notification-settings is staff only → 403', isErr(r, 403), show(r))
+
+if (SERVICE_KEY) {
+  const me13 = (await call('/me', { token: guestToken })).json.profile
+  const staffMe13 = (await call('/me', { token: adminToken })).json
+  const adminId13 = staffMe13.user?.id ?? staffMe13.profile?.id ?? staffMe13.id
+  const room13 = (await (await rest(`rooms?hotel_id=eq.${harbour.id}&select=id&limit=1`)).json())[0]
+  const b13 = (await (await rest('bookings', {
+    method: 'POST', headers: { Prefer: 'return=representation', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ hotel_id: harbour.id, room_id: room13.id, user_id: me13.id, guest_name: me13.fullName, guest_email: GUEST.email,
+      check_in: day(410), check_out: day(412), status_id: 2, client_id: 'apitest-notify13' }),
+  })).json())[0]
+  await rest(`bookings?id=eq.${b13.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ confirmed_at: new Date().toISOString() }) })
+
+  r = await call('/notifications', { token: guestToken })
+  const n13 = r.json.items?.find((n) => n.bookingReference === b13.reference && n.kind === 'booking_confirmed')
+  check('a confirmed booking appears in the guest\'s inbox (camelCase, with source and suppressToast)', r.status === 200 && !!n13
+    && n13.source === 'db:bookings.confirmed' && n13.metadata?.suppressToast === true && n13.readAt === null && r.json.unreadCount >= 1, show(r))
+  const unread13 = r.json.unreadCount
+  r = await call('/notifications?unread=maybe', { token: guestToken })
+  check('… ?unread must be true or false → 400', isErr(r, 400), show(r))
+  r = await call('/notifications', { token: adminToken })
+  check('… and staff get "New booking"', r.json.items?.some((n) => n.bookingReference === b13.reference && n.title === 'New booking' && n.recipient === 'staff'), show(r))
+  r = await call('/notifications/read', { method: 'POST', token: adminToken, json: { ids: [n13.id] } })
+  check("staff can't mark a guest's notification read", r.status === 200 && r.json.updated === 0, show(r))
+  r = await call('/notifications/read', { method: 'POST', token: guestToken, json: { ids: [n13.id] } })
+  check('POST /notifications/read marks it read', r.status === 200 && r.json.updated === 1 && r.json.unreadCount === unread13 - 1, show(r))
+  r = await call('/notifications?unread=true', { token: guestToken })
+  check('… and ?unread=true leaves it out', r.status === 200 && !r.json.items.some((n) => n.id === n13.id), show(r))
+  r = await call(`/notifications/${n13.id}`, { method: 'DELETE', token: guestToken })
+  check('DELETE /notifications/:id clears it', r.status === 200 && r.json.removed === n13.id, show(r))
+  r = await call(`/notifications/${n13.id}`, { method: 'DELETE', token: guestToken })
+  check('… a second time → 404', isErr(r, 404), show(r))
+
+  r = await call('/admin/notification-settings', { token: adminToken })
+  const self13 = r.json.staff?.find((a) => a.id === adminId13) ?? r.json.staff?.[0]
+  check('GET /admin/notification-settings: the main admin sees the staff × event grid (all on by default)', r.status === 200 && r.json.canEdit === true
+    && r.json.kinds.length === 7 && self13 && Object.values(self13.events).every((v) => v === true), show(r))
+  r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'review_published', enabled: false } })
+  check('… guest-only events cannot be set for staff → 400', isErr(r, 400, /"kind"/), show(r))
+  r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'booking_cancelled', enabled: false } })
+  check('PUT /admin/notification-settings switches an event off', r.status === 200 && r.json.events?.booking_cancelled === false && r.json.events?.booking_confirmed === true, show(r))
+  await rest(`bookings?id=eq.${b13.id}`, { method: 'PATCH', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status_id: 4 }) })
+  r = await call('/notifications', { token: adminToken })
+  check('… and that staff member no longer hears about it', !r.json.items?.some((n) => n.bookingReference === b13.reference && n.kind === 'booking_cancelled'), show(r))
+  r = await call('/notifications', { token: guestToken })
+  check('… while the guest still does', r.json.items?.some((n) => n.bookingReference === b13.reference && n.kind === 'booking_cancelled'), show(r))
+  r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'booking_cancelled', enabled: true } })
+  check('… and back on', r.status === 200 && r.json.events?.booking_cancelled === true, show(r))
+  await rest(`notifications?booking_reference=eq.${b13.reference}`, { method: 'DELETE' })
+  await rest(`staff_notification_settings?admin_id=eq.${self13.id}`, { method: 'DELETE' })
+}
+
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
 // test payments are removed through the local database container with triggers skipped.
 try {
@@ -932,7 +991,8 @@ try {
       delete from public.payment_transactions where attempt_id in (select id from public.payment_attempts where client_id like 'apitest-%');
       delete from public.refunds where attempt_id in (select id from public.payment_attempts where client_id like 'apitest-%');
       delete from public.payment_attempts where client_id like 'apitest-%';
-      delete from public.email_outbox where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}'; commit;`, stdio: ['pipe', 'ignore', 'inherit'] })
+      delete from public.email_outbox where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}';
+      delete from public.notifications where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}'; commit;`, stdio: ['pipe', 'ignore', 'inherit'] })
   }
 } catch (e) {
   console.log(`! could not remove test payments: ${e.message}`)

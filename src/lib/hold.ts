@@ -14,6 +14,7 @@ import { isSupabaseConfigured } from './supabase'
 import { toast } from './toast'
 import { demoCatalog } from './content-api'
 import { saveDemoCard } from './demo-cards'
+import { demoNotifyGuest, demoNotifyStaff, moneyLabel, stayLabel } from './demo-notifications'
 import type {
   BookingConfirmation, CancellationTerms, RefundLine, CheckoutRequest, Guest, Hold, HoldRequest, OnlinePaymentMode, PaymentMethod, PaymentOutcome, PaymentResult,
   PaymentStart, ReleasedHold, SentEmail, SentEmailKind, Transaction,
@@ -292,6 +293,12 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
   localDb.save(db)
   writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
   writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
+  const stay = stayLabel(data.checkIn, data.checkOut)
+  const confirmed = { kind: 'booking_confirmed' as const, hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.confirmed', dedupeKey: `booking_confirmed:${group}` }
+  // The checkout page already shows the confirmation: no toast for the guest.
+  demoNotifyGuest(user?.id, { ...confirmed, title: 'Booking confirmed', body: `${data.hotel.name}, ${stay} (${data.reference}).`, link: `/booking/${data.reference}`, suppressToast: true })
+  demoNotifyStaff({ ...confirmed, title: 'New booking', link: '/dashboard/bookings',
+    body: `${name} booked ${rows.length} room${rows.length === 1 ? '' : 's'} at ${data.hotel.name}, ${stay} (${data.reference}, ${paid ? 'paid online' : 'pay at the hotel'}).` })
   logDemoEmail(email, `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
     `Hi ${name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
     paid ? `Paid online: ${data.total} ${data.currency}.` : `Total ${data.total} ${data.currency}, paid at the hotel.`,
@@ -400,7 +407,17 @@ const localHolds: HoldApi = {
     const done = demoDone(p.group)
     if (p.status === 'success' && done) return { status: 'paid', booking: done.data, alreadyConfirmed: true }
     if (outcome === 'failed') {
-      if (p.status === 'initialized') { p.status = 'failed'; writeDemoPayments(payments) }
+      if (p.status === 'initialized') {
+        p.status = 'failed'
+        writeDemoPayments(payments)
+        const h = readDemoHolds().find((x) => x.group === p.group)
+        const failed = { kind: 'payment_failed' as const, hotelId: h?.hotel.id ?? null, bookingReference: h?.reference ?? null, title: 'Payment failed',
+          source: 'db:payment_attempts.failed', dedupeKey: `payment_failed:${p.reference}` }
+        demoNotifyGuest(p.userId, { ...failed, link: null, suppressToast: true,
+          body: `Your payment of ${moneyLabel(p.amount, p.currency)} for ${h?.hotel.name ?? 'your stay'} did not go through: declined (simulated). Your rooms stay held until the hold runs out.` })
+        demoNotifyStaff({ ...failed, link: '/dashboard/bookings',
+          body: `${moneyLabel(p.amount, p.currency)} for ${h?.reference ?? 'a hold'} at ${h?.hotel.name ?? 'a hotel'} (${p.reference}): declined (simulated).` })
+      }
       throw new ApiRequestError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or pay at the hotel.')
     }
     if (outcome !== 'success') return { status: 'pending' }
@@ -475,6 +492,7 @@ const localHolds: HoldApi = {
       `Hi ${now.guest.name},`, `Booking ${now.references.join(', ')} at ${now.hotel.name} was cancelled as you asked.`,
       paid ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.',
     ], { kind: 'booking_cancelled', bookingReference: ref, hotel: emailHotel(now) })
+    demoCancelledNotices({ ...found, data }, 'guest')
     const back = refunds.reduce((s, r) => s + r.amount, 0)
     if (back > 0) {
       logDemoEmail(now.guest.email, `Refund of ${back} ${now.currency} for ${ref}`, [
@@ -530,6 +548,64 @@ export function demoMyEmails(userId: string): SentEmail[] {
     return [{ id: `demo-email-${i}-${m.at}`, kind, status: 'logged' as const, bookingReference: ref, toEmail: m.to, hotel: m.hotel ?? emailHotel(b),
       amount: m.amount ?? null, currency: m.currency ?? null, createdAt: m.at, sentAt: m.at }]
   }).reverse()
+}
+
+/** Cancelled (by the guest or at the desk): the guest and staff hear about it, and about each refund. */
+function demoCancelledNotices(c: DemoConfirmation, by: 'guest' | 'staff') {
+  const d = c.data
+  const stay = stayLabel(d.checkIn, d.checkOut)
+  const base = { kind: 'booking_cancelled' as const, hotelId: d.hotel.id, bookingReference: d.reference, title: 'Booking cancelled',
+    source: 'db:bookings.cancelled', dedupeKey: `booking_cancelled:${c.group}:${d.cancelledAt ?? ''}` }
+  const refunded = (d.refunds ?? []).filter((r) => r.status === 'processed')
+  demoNotifyGuest(c.userId, { ...base, link: `/booking/${d.reference}`,
+    body: `${d.hotel.name}, ${stay} (${d.reference}) was cancelled by ${by === 'guest' ? 'you' : 'the hotel'}.${refunded.length ? ' A refund is on its way.' : ''}` })
+  demoNotifyStaff({ ...base, link: '/dashboard/bookings',
+    body: `${d.reference} (${d.guest.name}) at ${d.hotel.name}, ${stay}, cancelled by ${by === 'guest' ? 'the guest' : 'the hotel'}.` })
+  for (const r of refunded) {
+    const refund = { kind: 'refund_processed' as const, hotelId: d.hotel.id, bookingReference: r.bookingReference, title: 'Refund sent',
+      source: 'db:refunds.processed', dedupeKey: `refund_processed:${r.reference}` }
+    demoNotifyGuest(c.userId, { ...refund, link: '/account/transactions',
+      body: `${moneyLabel(r.amount, r.currency)} for ${r.bookingReference} at ${d.hotel.name} is on its way back to your card (${r.reference}, simulated).` })
+    demoNotifyStaff({ ...refund, link: '/dashboard/bookings', body: `${moneyLabel(r.amount, r.currency)} refunded for ${r.bookingReference} at ${d.hotel.name} (${r.reference}).` })
+  }
+}
+
+/**
+ * The desk cancelled a demo booking (api.ts): mark the online confirmation cancelled with a full
+ * refund when it was paid online, as the bookings trigger does, and send the notices.
+ */
+export function demoDeskCancelled(reference: string) {
+  const all = readDemoConfirmations()
+  const found = all.find((c) => c.data.references.includes(reference))
+  if (!found || found.data.status === 'cancelled') return
+  const paid = found.data.paymentMethod === 'online' && found.data.paymentStatus === 'paid'
+  const refunds: RefundLine[] = paid ? [{ reference: `RVR-${Array.from({ length: 20 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('')}`,
+    bookingReference: found.data.reference, amount: found.data.total, currency: found.data.currency, status: 'processed', processedAt: new Date().toISOString() }] : []
+  const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus: paid ? 'refunded' : found.data.paymentStatus,
+    cancelledAt: new Date().toISOString(), cancelledBy: 'staff', refunds: [...(found.data.refunds ?? []), ...refunds] }
+  writeDemoConfirmations(all.map((c) => (c === found ? { ...c, data } : c)))
+  demoCancelledNotices({ ...found, data }, 'staff')
+}
+
+/** Holds that ran out after the guest opened Pay now (the demo twin of sweep_expired_holds). */
+export function demoSweepExpiredHolds() {
+  const now = Date.now()
+  const payments = readDemoPayments()
+  const groups = new Map<string, DemoHold[]>()
+  for (const h of readDemoHolds()) groups.set(h.group, [...(groups.get(h.group) ?? []), h])
+  for (const [group, rows] of groups) {
+    const h = rows[0]!
+    if (rows.some((r) => r.released) || rows.some((r) => Date.parse(r.expiresAt) > now)) continue
+    if (now - Date.parse(h.expiresAt) > 7 * 864e5) continue
+    const tried = payments.filter((p) => p.group === group)
+    if (!tried.length || tried.some((p) => p.status === 'success')) continue
+    const stay = stayLabel(h.checkIn, h.checkOut)
+    const base = { kind: 'hold_expired' as const, hotelId: h.hotel.id, bookingReference: h.reference, source: 'job:holds.sweep', dedupeKey: `hold_expired:${group}` }
+    demoNotifyGuest(tried[0]!.userId ?? h.userId, { ...base, title: 'Hold expired', link: '/hotels',
+      body: `Your hold at ${h.hotel.name} for ${stay} ran out before payment finished. Nothing was charged; book again to choose rooms.` })
+    demoNotifyStaff({ ...base, title: 'Hold expired before payment', link: '/dashboard/bookings',
+      body: `${h.reference} at ${h.hotel.name}, ${stay}: the guest started paying but the hold ran out.` })
+  }
 }
 
 /** Deleting a demo account: its bookings stay (the desk still lists them), unlinked from the account. */
