@@ -119,8 +119,68 @@ export interface Profile {
   postalCode: string | null
   country: string | null
   tier?: GuestTier
+  /** Stage 11: saved on the account (users.settings). */
+  settings?: UserSettings
+  /** Stage 11: the default saved card (users.default_payment_method_id). */
+  defaultPaymentMethodId?: string | null
 }
-export type ProfilePatch = Partial<Omit<Profile, 'email' | 'tier'>>
+export type ProfilePatch = Partial<Omit<Profile, 'email' | 'tier' | 'settings' | 'defaultPaymentMethodId'>>
+
+/* ------------------------------------------------------------ guest area (Stage 11) */
+
+export type ThemeSetting = 'system' | 'light' | 'dark'
+export interface UserSettings {
+  theme?: ThemeSetting
+  marketingEmails?: boolean
+  tripReminders?: boolean
+}
+export const DEFAULT_SETTINGS: Required<UserSettings> = { theme: 'system', marketingEmails: false, tripReminders: true }
+
+/** A card kept after a successful online payment. Never the card number or Paystack's authorization code. */
+export interface SavedCard {
+  id: string
+  provider: 'paystack' | 'simulated'
+  brand: string
+  last4: string
+  expMonth: number
+  expYear: number
+  bank: string | null
+  createdAt: string
+  lastUsedAt: string
+}
+export interface SavedCards { items: SavedCard[]; defaultId: string | null }
+
+/** One ledger row for the guest's bookings: a payment (positive) or a refund (negative). */
+export interface Transaction {
+  id: string
+  kind: 'payment' | 'refund'
+  amount: number
+  currency: string
+  provider: 'paystack' | 'simulated'
+  bookingReference: string
+  paymentReference: string
+  refundReference: string | null
+  hotel: { id: string; slug: string; name: string }
+  createdAt: string
+}
+
+export type SentEmailKind = 'booking_confirmed' | 'booking_cancelled' | 'refund_processed'
+export interface SentEmail {
+  id: string
+  kind: SentEmailKind
+  status: 'pending' | 'sending' | 'sent' | 'logged' | 'failed'
+  bookingReference: string
+  toEmail: string
+  hotel: { id: string; slug: string; name: string }
+  amount: number | null
+  currency: string | null
+  createdAt: string
+  sentAt: string | null
+}
+export interface Notifications { emails: SentEmail[]; emailMode: 'resend' | 'log' }
+
+/** A stay that stops the account being deleted. */
+export interface DeletionBlocker { reference: string; hotelName: string; checkIn: string; checkOut: string }
 
 export interface SessionUser {
   id: string

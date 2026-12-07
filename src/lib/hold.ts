@@ -13,9 +13,10 @@ import type { StaySearch } from './search'
 import { isSupabaseConfigured } from './supabase'
 import { toast } from './toast'
 import { demoCatalog } from './content-api'
+import { saveDemoCard } from './demo-cards'
 import type {
   BookingConfirmation, CancellationTerms, RefundLine, CheckoutRequest, Guest, Hold, HoldRequest, OnlinePaymentMode, PaymentMethod, PaymentOutcome, PaymentResult,
-  PaymentStart, ReleasedHold,
+  PaymentStart, ReleasedHold, SentEmail, SentEmailKind, Transaction,
 } from './types'
 import { PAYSTACK_CURRENCIES, uid } from './utils'
 
@@ -163,12 +164,14 @@ const demoDone = (group: string) => readDemoConfirmations().find((c) => c.group 
 
 /** Demo mode sends no email: each one is logged (console + localStorage), as the server does without RESEND_API_KEY. */
 const EMAILS_KEY = 'roomsville:demo-emails'
-export interface DemoEmail { to: string; subject: string; text: string; at: string }
+/** What the email was about (Stage 11 lists them on the guest's Notifications page). */
+interface DemoEmailMeta { kind: SentEmailKind; bookingReference: string; hotel: { id: string; slug: string; name: string }; amount?: number; currency?: string }
+export interface DemoEmail extends Partial<DemoEmailMeta> { to: string; subject: string; text: string; at: string }
 export function readDemoEmails(): DemoEmail[] {
   try { return JSON.parse(localStorage.getItem(EMAILS_KEY) ?? '[]') as DemoEmail[] } catch { return [] }
 }
-function logDemoEmail(to: string, subject: string, lines: string[]) {
-  const mail: DemoEmail = { to, subject, text: [...lines, '', `Open your booking: ${location.origin}/booking/${subject.match(/RV-[0-9A-F]{8}/)?.[0] ?? ''}`].join('\n'), at: new Date().toISOString() }
+function logDemoEmail(to: string, subject: string, lines: string[], meta?: DemoEmailMeta) {
+  const mail: DemoEmail = { to, subject, text: [...lines, '', `Open your booking: ${location.origin}/booking/${subject.match(/RV-[0-9A-F]{8}/)?.[0] ?? ''}`].join('\n'), at: new Date().toISOString(), ...meta }
   console.info(`[email:logged] to=${to} subject="${subject}"\n${mail.text}`)
   try { localStorage.setItem(EMAILS_KEY, JSON.stringify([...readDemoEmails(), mail].slice(-30))) } catch { /* storage full or blocked */ }
 }
@@ -292,7 +295,7 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
   logDemoEmail(email, `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
     `Hi ${name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
     paid ? `Paid online: ${data.total} ${data.currency}.` : `Total ${data.total} ${data.currency}, paid at the hotel.`,
-  ])
+  ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
   return { ...data, refunds: [], cancellation: demoTerms(data) }
 }
 
@@ -403,6 +406,8 @@ const localHolds: HoldApi = {
     if (outcome !== 'success') return { status: 'pending' }
     p.status = 'success'
     writeDemoPayments(payments)
+    // As the server does after a verified payment: keep the (test) card on the payer's account.
+    if (p.userId && user?.id === p.userId) saveDemoCard(p.userId)
     // The money is in. If the hold ran out meanwhile, the rooms are re-taken when they are still free.
     const prep = await demoPrepare(p.group, p.req, true)
     if (prep.hold.status !== 'held') {
@@ -469,11 +474,12 @@ const localHolds: HoldApi = {
     logDemoEmail(now.guest.email, `Booking cancelled: ${ref} at ${now.hotel.name}`, [
       `Hi ${now.guest.name},`, `Booking ${now.references.join(', ')} at ${now.hotel.name} was cancelled as you asked.`,
       paid ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.',
-    ])
+    ], { kind: 'booking_cancelled', bookingReference: ref, hotel: emailHotel(now) })
     const back = refunds.reduce((s, r) => s + r.amount, 0)
     if (back > 0) {
       logDemoEmail(now.guest.email, `Refund of ${back} ${now.currency} for ${ref}`, [
-        `Hi ${now.guest.name},`, `We have refunded ${back} ${now.currency} for booking ${now.references.join(', ')} at ${now.hotel.name} (simulated).`])
+        `Hi ${now.guest.name},`, `We have refunded ${back} ${now.currency} for booking ${now.references.join(', ')} at ${now.hotel.name} (simulated).`],
+        { kind: 'refund_processed', bookingReference: ref, hotel: emailHotel(now), amount: back, currency: now.currency })
     }
     return latency({ ...demoView({ ...found, data }), alreadyCancelled: false })
   },
@@ -484,6 +490,52 @@ const localHolds: HoldApi = {
     setDemoHoldMinutes(minutes)
     return minutes
   },
+}
+
+/* ---------------------------------------------------------------- demo: the guest's own lists (Stage 11) */
+
+const emailHotel = (b: BookingConfirmation) => ({ id: b.hotel.id, slug: b.hotel.slug, name: b.hotel.name })
+
+/** Bookings made on this account (never matched by email), newest stay first. */
+export function demoMyBookings(userId: string): BookingConfirmation[] {
+  return readDemoConfirmations().filter((c) => c.userId === userId).map(demoView)
+    .sort((a, b) => b.checkIn.localeCompare(a.checkIn) || a.reference.localeCompare(b.reference))
+}
+
+/** Payments and refunds for those bookings, newest first (what the ledger holds on the server). */
+export function demoMyTransactions(userId: string): Transaction[] {
+  const payments = readDemoPayments()
+  const rows: Transaction[] = []
+  for (const c of readDemoConfirmations().filter((x) => x.userId === userId && x.data.paymentMethod === 'online')) {
+    const pay = payments.find((p) => p.group === c.group && p.status === 'success')
+    const base = { currency: c.data.currency, provider: 'simulated' as const, paymentReference: pay?.reference ?? '', hotel: emailHotel(c.data) }
+    rows.push({ ...base, id: `pay-${c.group}`, kind: 'payment', amount: c.data.total, bookingReference: c.data.reference, refundReference: null, createdAt: c.data.confirmedAt })
+    for (const r of c.data.refunds ?? []) {
+      if (r.status !== 'processed') continue
+      rows.push({ ...base, id: r.reference, kind: 'refund', amount: -r.amount, bookingReference: r.bookingReference, refundReference: r.reference, createdAt: r.processedAt ?? c.data.cancelledAt ?? c.data.confirmedAt })
+    }
+  }
+  return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
+}
+
+/** The logged emails about those bookings, newest first. */
+export function demoMyEmails(userId: string): SentEmail[] {
+  const mine = readDemoConfirmations().filter((c) => c.userId === userId)
+  const refs = new Map(mine.flatMap((c) => c.data.references.map((r) => [r, c.data] as const)))
+  return readDemoEmails().flatMap((m, i) => {
+    const ref = m.bookingReference ?? m.subject.match(/RV-[0-9A-F]{8}/)?.[0] ?? ''
+    const b = refs.get(ref)
+    if (!b) return []
+    const kind: SentEmailKind = m.kind ?? (m.subject.startsWith('Refund') ? 'refund_processed' : m.subject.startsWith('Booking cancelled') ? 'booking_cancelled' : 'booking_confirmed')
+    return [{ id: `demo-email-${i}-${m.at}`, kind, status: 'logged' as const, bookingReference: ref, toEmail: m.to, hotel: m.hotel ?? emailHotel(b),
+      amount: m.amount ?? null, currency: m.currency ?? null, createdAt: m.at, sentAt: m.at }]
+  }).reverse()
+}
+
+/** Deleting a demo account: its bookings stay (the desk still lists them), unlinked from the account. */
+export function demoUnlinkBookings(userId: string) {
+  writeDemoConfirmations(readDemoConfirmations().map((c) => (c.userId === userId ? { ...c, userId: null } : c)))
+  writeDemoPayments(readDemoPayments().map((p) => (p.userId === userId ? { ...p, userId: null } : p)))
 }
 
 /* ---------------------------------------------------------------- supabase (via the Edge Function) */
@@ -498,7 +550,7 @@ function holdFromServer<T extends Hold>(h: T): T {
   }
 }
 
-function confirmationFromServer(b: BookingConfirmation): BookingConfirmation {
+export function confirmationFromServer(b: BookingConfirmation): BookingConfirmation {
   const n = (v: unknown) => Number(v)
   return {
     ...b, roomTotal: n(b.roomTotal), childFees: n(b.childFees), servicesTotal: n(b.servicesTotal), taxTotal: n(b.taxTotal), total: n(b.total),

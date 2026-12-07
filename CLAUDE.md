@@ -62,6 +62,10 @@ plain text input). Never block a page because a key is missing.
   queues refunds (`refunds`, never more than was paid) and emails (`email_outbox`). Only the Edge
   Function moves them on (`claim_refunds`/`update_refund`, `claim_emails`/`finish_email`); a guest
   never chooses their refund. Email links never carry the guest's email.
+- The guest area (Stage 11) shows only bookings linked to the account (`user_id`), never ones matched by
+  email. Saved cards come only from verified payments (`save_payment_method`, service role); the
+  browser never reads `authorization_code`/`signature` (column grants) and never types card numbers.
+  An upcoming stay blocks deleting an account (`RVU01`); bookings outlive the account, unlinked.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

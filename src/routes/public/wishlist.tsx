@@ -7,7 +7,8 @@ import { useAuth } from '../../lib/auth'
 import { hotelsByIdsQuery } from '../../lib/public-queries'
 import { useWishlist } from '../../lib/wishlist'
 
-export function WishlistPage() {
+/** The public /wishlist page, or (`embedded`) the Wishlist tab of the guest's account. */
+export function WishlistPage({ embedded }: { embedded?: boolean } = {}) {
   const { ids, ready } = useWishlist()
   const { user } = useAuth()
   const { data, isPending, isPlaceholderData, error } = useQuery({ ...hotelsByIdsQuery(ids), enabled: ready && ids.length > 0, placeholderData: keepPreviousData })
@@ -15,10 +16,12 @@ export function WishlistPage() {
   const hotels = (data ?? []).filter((h) => ids.includes(h.id))
 
   return (
-    <div className="mx-auto max-w-7xl space-y-6 px-4 pt-8 sm:px-8">
+    <div className={embedded ? 'space-y-6' : 'mx-auto max-w-7xl space-y-6 px-4 pt-8 sm:px-8'}>
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-strong">Your wishlist</h1>
+          {embedded
+            ? <h2 className="text-2xl font-bold tracking-tight text-strong">Wishlist</h2>
+            : <h1 className="text-3xl font-extrabold tracking-tight text-strong">Your wishlist</h1>}
           <p className="mt-1 text-sm text-muted">{ids.length} saved hotel{ids.length === 1 ? '' : 's'}</p>
         </div>
       </div>
@@ -30,7 +33,7 @@ export function WishlistPage() {
       )}
 
       {!ready ? (
-        <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">{[0, 1, 2].map((i) => <Skeleton key={i} className="h-80 rounded-[28px]" />)}</div>
+        <div className={embedded ? 'grid gap-6 sm:grid-cols-2' : 'grid gap-6 sm:grid-cols-2 xl:grid-cols-3'}>{[0, 1, 2].map((i) => <Skeleton key={i} className="h-80 rounded-[28px]" />)}</div>
       ) : ids.length === 0 ? (
         <div className="mx-auto max-w-xl py-16 text-center">
           <Heart className="mx-auto size-10 text-primary" />
@@ -47,7 +50,7 @@ export function WishlistPage() {
           {!data || isPlaceholderData || hotels.length >= ids.length ? null : (
             <p className="text-sm text-muted">{ids.length - hotels.length} saved hotel{ids.length - hotels.length === 1 ? ' is' : 's are'} no longer listed.</p>
           )}
-          <div className="grid gap-6 sm:grid-cols-2 xl:grid-cols-3">
+          <div className={embedded ? 'grid gap-6 sm:grid-cols-2' : 'grid gap-6 sm:grid-cols-2 xl:grid-cols-3'}>
             {hotels.map((h) => <HotelCard key={h.id} hotel={h} />)}
           </div>
         </>

@@ -40,6 +40,13 @@ export const theme = {
     apply()
   },
   toggle() { theme.set(current() === 'dark' ? 'light' : 'dark') },
+  /** The account's saved choice (Stage 11): 'system' follows the device again. */
+  choose(t: 'system' | Theme) {
+    if (t !== 'system') return theme.set(t)
+    try { localStorage.removeItem(KEY) } catch { /* storage blocked */ }
+    memory = null
+    apply()
+  },
 }
 
 export function useTheme() {

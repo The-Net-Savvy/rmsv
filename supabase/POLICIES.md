@@ -122,6 +122,15 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **authenticated**: SELECT
 
+## payment_methods
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| guests remove own cards | DELETE | authenticated |
+| guests read own cards | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE
+
 ## payment_transactions
 
 | Policy | Command | Roles |

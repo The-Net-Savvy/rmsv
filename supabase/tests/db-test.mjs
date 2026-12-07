@@ -954,6 +954,115 @@ x10 = await attempt('authenticated', U.main, `update hotel_settings set late_can
 check('the late refund is a percentage (23514)', !x10.ok && x10.code === '23514', x10.code)
 await db.exec('rollback to savepoint can10')
 
+// --- Stage 11: the guest's own area ---------------------------------------------------------
+await db.exec('savepoint user11')
+const g11 = { name: 'Alice Guest', email: 'alice@example.com', phone: '+1 415 555 0100' }
+const card11 = (sig, last4 = '4081', extra = {}) => JSON.stringify({ authorization_code: `AUTH_${sig}`, signature: `SIG_${sig}`, brand: 'Visa', last4,
+  exp_month: '12', exp_year: '2030', bank: 'Test Bank', reusable: true, channel: 'card', ...extra })
+const paid11 = async (from, to, client, sub) => {
+  const h = (await hold8(from, to, 1, 1, [], client, sub)).v
+  const p = (await pay10(h.hold_group, client, g11, [], sub)).v
+  const c = (await confirm10(p.reference, p.amount_subunit)).v
+  return { group: h.hold_group, ref: c.booking.reference, payment: p.reference }
+}
+const as11 = (sql, params = [], uid = U.alice) => attempt('authenticated', uid, sql, params)
+
+const a11 = await paid11(960, 962, 'user-browser-1', U.alice)
+let s11 = await rpc8(`select save_payment_method($1, $2::jsonb)`, [a11.payment, card11('one')])
+check('a verified payment by a signed-in guest saves the card', s11.ok && !!s11.v, s11.message)
+const card1 = s11.v
+check('… and the first card becomes the default', (await one(`select default_payment_method_id d from users where id = $1`, [U.alice])).d === card1)
+s11 = await rpc8(`select save_payment_method($1, $2::jsonb)`, [a11.payment, card11('one', '4081', { exp_year: '2031' })])
+check('paying again with the same card refreshes it instead of adding another', s11.v === card1
+  && (await one(`select count(*)::int n, max(exp_year)::int y from payment_methods where user_id = $1`, [U.alice])).n === 1)
+s11 = await rpc8(`select save_payment_method($1, $2::jsonb)`, [a11.payment, card11('bank', '0000', { channel: 'bank' })])
+check('non-card or single-use payments are not saved', s11.ok && s11.v === null)
+s11 = await rpc8(`select save_payment_method($1, $2::jsonb)`, [a11.payment, card11('two', '1111', { reusable: false })])
+check('… nor cards Paystack marks as not reusable', s11.ok && s11.v === null)
+const anon11 = (await hold8(964, 965, 1, 1, [], 'user-browser-2')).v
+const anonPay11 = (await pay10(anon11.hold_group, 'user-browser-2', g11)).v
+await confirm10(anonPay11.reference, anonPay11.amount_subunit)
+s11 = await rpc8(`select save_payment_method($1, $2::jsonb)`, [anonPay11.reference, card11('guest')])
+check('a payment made without signing in saves no card', s11.ok && s11.v === null)
+const card2 = (await rpc8(`select save_payment_method($1, $2::jsonb)`, [a11.payment, card11('two', '1111')])).v
+
+let x11 = await as11(`select save_payment_method('${a11.payment}', '${card11('x')}'::jsonb)`)
+check('guests cannot save cards themselves (42501)', !x11.ok && x11.code === '42501', x11.code)
+x11 = await as11(`select id, brand, last4, exp_month, exp_year from payment_methods order by last4`)
+check('guests list their own cards', x11.ok && x11.rows.length === 2 && x11.rows[0].last4 === '1111', JSON.stringify(x11.rows))
+x11 = await as11(`select authorization_code from payment_methods`)
+check('… but never the Paystack authorization code (42501)', !x11.ok && x11.code === '42501', x11.code)
+x11 = await as11(`select count(*)::int n from payment_methods`, [], U.bob)
+check('another guest sees none of them', x11.ok && x11.rows[0].n === 0)
+x11 = await attempt('anon', null, `select count(*) from payment_methods`)
+check('anon cannot read cards (42501)', !x11.ok && x11.code === '42501', x11.code)
+x11 = await as11(`update users set default_payment_method_id = $1 where id = $2 returning default_payment_method_id d`, [card2, U.alice])
+check('a guest sets another of their cards as default', x11.ok && x11.rows[0].d === card2, x11.message)
+await db.query(`update users set default_payment_method_id = $1 where id = $2`, [card2, U.alice])
+x11 = await as11(`update users set default_payment_method_id = $1 where id = $2`, [card1, U.bob], U.bob)
+check("… but can't point their default at someone else's card (P0002)", !x11.ok && x11.code === 'P0002', x11.code)
+x11 = await as11(`update payment_methods set last4 = '9999' where id = $1`, [card1])
+check('cards cannot be edited by guests (42501)', !x11.ok && x11.code === '42501', x11.code)
+x11 = await as11(`delete from payment_methods where id = $1`, [card1], U.bob)
+check("a guest can't remove someone else's card", x11.ok && x11.affected === 0)
+await db.query(`set local role authenticated`); await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [U.alice])
+await db.query(`delete from payment_methods where id = $1`, [card2])
+await db.query(`reset role`)
+check('removing the default card makes the remaining card the default', (await one(`select default_payment_method_id d from users where id = $1`, [U.alice])).d === card1)
+
+// settings
+x11 = await as11(`update users set settings = '{"theme": "dark", "marketing_emails": false, "trip_reminders": true}' where id = $1 returning settings`, [U.alice])
+check('guests save their settings', x11.ok && x11.rows[0].settings.theme === 'dark', x11.message)
+x11 = await as11(`update users set settings = '{"theme": "pink"}' where id = $1`, [U.alice])
+check('an unknown theme is refused (23514)', !x11.ok && x11.code === '23514', x11.code)
+x11 = await as11(`update users set settings = '{"is_admin": true}' where id = $1`, [U.alice])
+check('unknown settings are refused (23514)', !x11.ok && x11.code === '23514', x11.code)
+x11 = await as11(`update users set settings = '{"marketing_emails": "yes"}' where id = $1`, [U.alice])
+check('settings keep their types (23514)', !x11.ok && x11.code === '23514', x11.code)
+
+// lists
+x11 = await as11(`select my_bookings() b`)
+check('my_bookings lists the account\'s bookings with their cancellation terms', x11.ok && x11.rows[0].b.length >= 1
+  && x11.rows[0].b.some((b) => b.reference === a11.ref && b.cancellation?.can_cancel === true), x11.message ?? JSON.stringify(x11.rows?.[0]?.b).slice(0, 200))
+check('… but not bookings made without signing in, even with the same email', !x11.rows[0].b.some((b) => b.references.includes(
+  (anonPay11.booking_reference))), anonPay11.booking_reference)
+x11 = await as11(`select my_bookings() b`, [], U.bob)
+check("another guest doesn't see them", x11.ok && !x11.rows[0].b.some((b) => b.reference === a11.ref))
+x11 = await attempt('anon', null, `select my_bookings()`)
+check('anon cannot call my_bookings (42501)', !x11.ok && x11.code === '42501', x11.code)
+x11 = await as11(`select my_transactions() t`)
+check('my_transactions lists the account\'s payments', x11.ok && x11.rows[0].t.some((t) => t.payment_reference === a11.payment && t.kind === 'payment' && t.hotel.name)
+  && !x11.rows[0].t.some((t) => t.payment_reference === anonPay11.reference), x11.message ?? JSON.stringify(x11.rows?.[0]?.t).slice(0, 200))
+x11 = await as11(`select my_transactions() t`, [], U.bob)
+check("… and nobody else's", x11.ok && x11.rows[0].t.length === 0)
+await rpc8(`select cancel_booking($1, null)`, [a11.ref], U.alice)
+for (const f of (await db.query(`select f.reference from refunds f join bookings b on b.id = f.booking_id where b.hold_group = $1`, [a11.group])).rows) {
+  await rpc8(`select claim_refunds(10)`); await rpc8(`select update_refund($1, 'processed', 'rf_11')`, [f.reference])
+}
+x11 = await as11(`select my_transactions() t`)
+check('… including refunds, with their refund reference', x11.ok && x11.rows[0].t.some((t) => t.kind === 'refund' && Number(t.amount) < 0 && /^RVR-/.test(t.refund_reference)), JSON.stringify(x11.rows?.[0]?.t).slice(0, 300))
+x11 = await as11(`select my_emails() e`)
+check('my_emails lists what was sent about the account\'s bookings', x11.ok && ['booking_confirmed', 'booking_cancelled', 'refund_processed']
+  .every((k) => x11.rows[0].e.some((e) => e.kind === k)), JSON.stringify(x11.rows?.[0]?.e?.map((e) => e.kind)))
+x11 = await as11(`select my_emails() e`, [], U.bob)
+check("… and nobody else's", x11.ok && x11.rows[0].e.length === 0)
+
+// deleting the account
+const live11 = await paid11(970, 972, 'user-browser-3', U.alice)
+x11 = await as11(`select account_deletion_blockers() b`)
+check('an upcoming stay is listed as blocking deletion', x11.ok && x11.rows[0].b.length === 1 && x11.rows[0].b[0].reference === live11.ref, JSON.stringify(x11.rows?.[0]?.b))
+x11 = await rpc8(`delete from auth.users where id = $1`, [U.alice])
+check('an account with an upcoming stay cannot be deleted (RVU01)', !x11.ok && x11.code === 'RVU01' && /upcoming stay/.test(x11.message), x11.code)
+await rpc8(`select cancel_booking($1, null)`, [live11.ref], U.alice)
+x11 = await as11(`select account_deletion_blockers() b`)
+check('… a cancelled stay no longer blocks it', x11.ok && x11.rows[0].b.length === 0)
+x11 = await rpc8(`delete from auth.users where id = $1`, [U.alice])
+check('deleting the account removes the profile and saved cards', x11.ok && (await one(`select count(*)::int n from users where id = $1`, [U.alice])).n === 0
+  && (await one(`select count(*)::int n from payment_methods where user_id = $1`, [U.alice])).n === 0, x11.message)
+check('… and keeps the bookings for the hotel, unlinked from the account', (await one(`select count(*)::int n, count(user_id)::int linked from bookings where hold_group = $1`, [a11.group])).n === 1
+  && (await one(`select count(user_id)::int linked from bookings where hold_group = $1`, [a11.group])).linked === 0)
+await db.exec('rollback to savepoint user11')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -963,7 +1072,8 @@ const bad = tables.filter((t) => !t.relrowsecurity || t.policies === 0)
 check(`all ${tables.length} public tables have RLS enabled and a policy`, bad.length === 0, bad.map((t) => t.relname).join(', '))
 // Guests reach the database through PostgREST, so every public function they can execute is an API.
 const GUEST_FUNCTIONS = ['cancel_booking', 'complete_checkout', 'create_hold', 'find_booking', 'get_payment', 'get_payment_hold',
-  'quote_stay', 'release_hold', 'room_type_availability', 'room_type_calendar', 'start_payment']
+  'quote_stay', 'release_hold', 'room_type_availability', 'room_type_calendar', 'start_payment',
+  'my_bookings', 'my_transactions', 'my_emails', 'account_deletion_blockers']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.prokind = 'f'
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) order by 1`)).rows.map((x) => x.proname)

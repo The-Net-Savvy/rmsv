@@ -772,6 +772,87 @@ if (payMode === 'simulated') {
   }
 }
 
+// --- Stage 11: the guest's own area --------------------------------------------------------------
+r = await call('/me/bookings')
+check('GET /me/bookings needs a session → 401', isErr(r, 401), show(r))
+r = await call('/me/bookings', { token: adminToken })
+check('… and a guest account → 403 for staff', isErr(r, 403), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, json: { settings: { theme: 'pink' } } })
+check('PATCH /me: an unknown theme → 400', isErr(r, 400, /theme/), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, json: { settings: { isAdmin: true } } })
+check('… an unknown setting → 400', isErr(r, 400, /Unknown setting/), show(r))
+r = await call('/me', { method: 'PATCH', token: guestToken, json: { defaultPaymentMethodId: '00000000-0000-4000-8000-000000000001' } })
+check("… a card that isn't yours as default → 404", isErr(r, 404, /not saved on this account/), show(r))
+
+const email11 = `user11-${Date.now()}@roomsville.test`
+const signup11 = await fetch(`${API_URL}/auth/v1/signup`, {
+  method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' },
+  body: JSON.stringify({ email: email11, password: 'user-area-test-1', data: { full_name: 'Area Tester', phone: '+234 803 000 2222' } }),
+}).then((x) => x.json())
+const t11 = signup11.access_token ?? signup11.session?.access_token
+const id11 = signup11.user?.id ?? signup11.id
+r = await call('/me', { method: 'PATCH', token: t11, json: { settings: { theme: 'dark', marketingEmails: true } } })
+check('PATCH /me saves settings', r.status === 200 && r.json.profile?.settings?.theme === 'dark' && r.json.profile.settings.marketingEmails === true, show(r))
+r = await call('/me', { method: 'PATCH', token: t11, json: { settings: { tripReminders: false } } })
+check('… a partial change keeps the other settings', r.status === 200 && r.json.profile?.settings?.theme === 'dark' && r.json.profile.settings.tripReminders === false, show(r))
+r = await call('/me', { token: t11 })
+check('GET /me returns the saved settings (they survive signing in again)', r.json.profile?.settings?.theme === 'dark', show(r))
+
+if (payMode === 'simulated' && t11) {
+  const stay11 = async (from, to, client) => {
+    const h = (await call('/holds', { method: 'POST', token: t11, json: holdBody(from, to, 1, client) })).json
+    const p = (await call(`/holds/${h.holdGroup}/payments`, { method: 'POST', token: t11, json: { clientId: client, guest: {} } })).json
+    return (await call(`/payments/${p.reference}/verify`, { method: 'POST', token: t11, json: { clientId: client, outcome: 'success' } })).json.booking
+  }
+  const b11 = await stay11(370, 372, 'apitest-user11-1')
+  r = await call('/me/payment-methods', { token: t11 })
+  const card11 = r.json.items?.[0]
+  check('paying online while signed in saves the card, and it becomes the default', r.status === 200 && r.json.items.length === 1
+    && card11.last4 === '4081' && card11.provider === 'simulated' && r.json.defaultId === card11.id, show(r))
+  check('… without the Paystack authorization code', card11 && !('authorizationCode' in card11) && !('signature' in card11), JSON.stringify(card11))
+  await stay11(380, 381, 'apitest-user11-2')
+  r = await call('/me/payment-methods', { token: t11 })
+  check('paying again with the same card does not add another', r.json.items?.length === 1, show(r))
+  const direct = await fetch(`${API_URL}/rest/v1/payment_methods?select=authorization_code`, { headers: { apikey: ANON_KEY, Authorization: `Bearer ${t11}` } })
+  check('PostgREST refuses the authorization code even to the card owner', direct.status === 401 || direct.status === 403, String(direct.status))
+  r = await call('/me/payment-methods', { token: guestToken })
+  check("another guest doesn't see the card", r.status === 200 && !r.json.items.some((c) => c.id === card11?.id), show(r))
+
+  r = await call('/me/bookings', { token: t11 })
+  check('GET /me/bookings lists the account\'s stays with cancellation terms', r.status === 200 && r.json.items.length === 2
+    && r.json.items.some((b) => b.reference === b11.reference && b.cancellation?.canCancel === true), show(r))
+  r = await call('/me/transactions', { token: t11 })
+  check('GET /me/transactions lists the payments', r.status === 200 && r.json.items.length === 2 && r.json.items.every((t) => t.kind === 'payment' && /^RVP-/.test(t.paymentReference)), show(r))
+  await call('/admin/outbox/run', { method: 'POST', token: adminToken, json: {} })
+  r = await call('/me/notifications', { token: t11 })
+  check('GET /me/notifications lists the emails about those stays', r.status === 200 && r.json.emails.filter((e) => e.kind === 'booking_confirmed').length === 2
+    && ['log', 'resend'].includes(r.json.emailMode), show(r))
+
+  r = await call('/me/deletion', { token: t11 })
+  check('GET /me/deletion lists the upcoming stays', r.status === 200 && r.json.blockers.length === 2, show(r))
+  r = await call('/me', { method: 'DELETE', token: t11, json: { confirmEmail: 'wrong@example.com' } })
+  check('DELETE /me with the wrong email → 400, nothing deleted', isErr(r, 400, /isn't this account's email/), show(r))
+  r = await call('/me', { method: 'DELETE', token: t11, json: { confirmEmail: email11 } })
+  check('DELETE /me with an upcoming stay → 409', isErr(r, 409, /upcoming stays/), show(r))
+  for (const b of (await call('/me/bookings', { token: t11 })).json.items) await call(`/bookings/${b.reference}/cancel`, { method: 'POST', token: t11, json: {} })
+  r = await call('/me/transactions', { token: t11 })
+  check('… cancelling refunds the payments (refunds listed under transactions)', r.json.items?.filter((t) => t.kind === 'refund').length === 2, show(r))
+  r = await call(`/me/payment-methods/${card11.id}`, { method: 'DELETE', token: guestToken })
+  check("a guest can't remove someone else's card → 404", isErr(r, 404), show(r))
+  r = await call(`/me/payment-methods/${card11.id}`, { method: 'DELETE', token: t11 })
+  check('DELETE /me/payment-methods/:id removes the card (no default left)', r.status === 200 && r.json.defaultId === null, show(r))
+  r = await call('/me', { method: 'DELETE', token: t11, json: { confirmEmail: email11.toUpperCase() } })
+  check('DELETE /me deletes the account once nothing is upcoming', r.status === 200 && r.json.deleted === true, show(r))
+  r = await call('/me', { token: t11 })
+  check('… its session stops working', isErr(r, 401), show(r))
+  if (SERVICE_KEY) {
+    const kept = await (await rest(`bookings?reference=eq.${b11.reference}&select=user_id,guest_email`)).json()
+    check('… and its bookings stay with the hotel, unlinked', kept.length === 1 && kept[0].user_id === null && kept[0].guest_email === email11, JSON.stringify(kept))
+  }
+} else if (id11 && SERVICE_KEY) {
+  await fetch(`${API_URL}/auth/v1/admin/users/${id11}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
+}
+
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
 // test payments are removed through the local database container with triggers skipped.
 try {
