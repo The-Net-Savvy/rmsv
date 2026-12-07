@@ -13,17 +13,27 @@ export const anonKey = key ?? null
 /**
  * Customers and staff sign in separately, so each audience gets its own client and its own
  * storage key. Signing in as staff in one tab never replaces a guest's session, and vice versa.
- * Only the customer client reads sessions from the URL (email links and OAuth land on /auth/callback).
+ * The customer client reads sessions from the URL (email links and OAuth land on /auth/callback),
+ * except on staff pages; the staff client reads one only on /admin/accept-invite (staff invites).
  */
 export const CUSTOMER_STORAGE_KEY = 'roomsville-auth-customer'
 export const STAFF_STORAGE_KEY = 'roomsville-auth-staff'
+/** Where staff invite emails land (the Edge Function's redirectTo). */
+export const ACCEPT_INVITE_PATH = '/admin/accept-invite'
 
 export const supabase: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(url!, key!, { auth: { storageKey: CUSTOMER_STORAGE_KEY, detectSessionInUrl: true } })
+  ? createClient(url!, key!, { auth: {
+    storageKey: CUSTOMER_STORAGE_KEY,
+    // Only gates hash-token links (PKCE codes are detected separately, as before).
+    detectSessionInUrl: (u, params) => !u.pathname.startsWith('/admin/') && Boolean(params.access_token || params.error || params.error_description || params.error_code),
+  } })
   : null
 
 export const supabaseStaff: SupabaseClient | null = isSupabaseConfigured
-  ? createClient(url!, key!, { auth: { storageKey: STAFF_STORAGE_KEY, detectSessionInUrl: false } })
+  ? createClient(url!, key!, { auth: {
+    storageKey: STAFF_STORAGE_KEY,
+    detectSessionInUrl: (u, params) => u.pathname === ACCEPT_INVITE_PATH && Boolean(params.access_token || params.error || params.error_description || params.error_code),
+  } })
   : null
 
 /**

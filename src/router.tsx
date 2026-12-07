@@ -43,6 +43,11 @@ import { HotelDetailPage } from './routes/dashboard/hotel-detail'
 import { LookupsPage } from './routes/dashboard/lookups'
 import { ReviewsPage } from './routes/dashboard/reviews'
 import { StaffNotificationsPage } from './routes/dashboard/notifications'
+import { EarningsPage } from './routes/dashboard/earnings'
+import { TeamPage } from './routes/dashboard/team'
+import { SettingsPage as PlatformSettingsPage } from './routes/dashboard/settings'
+import { AcceptInvitePage } from './routes/auth/accept-invite'
+import { teamQuery } from './lib/team-queries'
 import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
 export const queryClient = new QueryClient({
@@ -273,6 +278,33 @@ const staffNotificationsRoute = createRoute({
   component: StaffNotificationsPage,
 })
 
+const earningsRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/earnings',
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(hotelsQuery()),
+  component: EarningsPage,
+})
+
+const teamRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/team',
+  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(teamQuery()), qc.ensureQueryData(hotelsQuery())]),
+  component: TeamPage,
+})
+
+const platformSettingsRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/settings',
+  component: PlatformSettingsPage,
+})
+
+/** Staff invite emails land here (the staff client reads the invite session from the URL). */
+const acceptInviteRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/admin/accept-invite',
+  component: AcceptInvitePage,
+})
+
 const designRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/design',
@@ -288,8 +320,10 @@ const routeTree = rootRoute.addChildren([
   resetPasswordRoute,
   authCallbackRoute,
   adminLoginRoute,
+  acceptInviteRoute,
   dashboardRoute.addChildren([
     overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
+    earningsRoute, teamRoute, platformSettingsRoute,
   ]),
 ])
 

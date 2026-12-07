@@ -41,7 +41,8 @@ async function connect() {
     create role service_role nologin bypassrls;
     create schema auth;
     create schema extensions;
-    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}', raw_app_meta_data jsonb default '{}');
+    create table auth.users (id uuid primary key, email text, raw_user_meta_data jsonb default '{}', raw_app_meta_data jsonb default '{}',
+      invited_at timestamptz, last_sign_in_at timestamptz);
     create schema storage;
     create table storage.buckets (id text primary key, name text not null, public boolean default false,
       file_size_limit bigint, allowed_mime_types text[]);
@@ -1391,6 +1392,96 @@ check('created_by never changes and updated_by is the caller', k14.ok && k14.row
 await rpc8(`select 1`) // clear the jwt sub set by the helpers
 await db.exec('rollback to savepoint admin14')
 
+// --- Stage 14b: staff, earnings, platform settings ---------------------------------------
+await db.exec('savepoint staff14b')
+const S2 = '00000000-0000-4000-8000-0000000014b2'
+// Supabase Auth inserts the user, then writes app_metadata: the sign-up trigger makes a guest profile first.
+await db.exec(`insert into auth.users (id, email, invited_at) values ('${S2}', 'new.staff@example.com', now())`)
+const before14s = (await one(`select count(*)::int n from users where id = $1`, [S2])).n
+await db.exec(`update auth.users set raw_app_meta_data = '{"staff": true}' where id = '${S2}'`)
+check('marking an account staff removes the guest profile it was given', before14s === 1 && (await one(`select count(*)::int n from users where id = $1`, [S2])).n === 0, String(before14s))
+const setStaff = (uid, who, role, hotels = [], name = null) =>
+  keep12('authenticated', uid, `select admin_set_staff($1, $2::admin_role, $3::uuid[], $4) as s`, [who, role, `{${hotels.join(',')}}`, name])
+let s14 = await setStaff(U.ekoAdmin, S2, 'hotel_admin', [eko.id])
+check("a hotel admin can't add staff (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await setStaff(U.main, S2, 'hotel_admin', [])
+check('a hotel admin needs at least one hotel (22023)', !s14.ok && s14.code === '22023', s14.code)
+s14 = await setStaff(U.main, U.alice, 'hotel_admin', [eko.id])
+check("a guest account can't be made staff (RVS01)", !s14.ok && s14.code === 'RVS01' && /guest account/.test(s14.message), s14.code)
+s14 = await setStaff(U.main, S2, 'hotel_admin', [eko.id, eko.id], 'New Staff')
+check('the main admin adds a hotel admin for a hotel', s14.ok && s14.rows[0].s.created === true && s14.rows[0].s.role === 'hotel_admin'
+  && JSON.stringify(s14.rows[0].s.hotel_ids) === JSON.stringify([eko.id]), s14.message ?? JSON.stringify(s14.rows?.[0]))
+const r14b = await one(`select a.role, a.invited_by, a.full_name from admins a where a.id = $1`, [S2])
+check('… recorded with who added them', r14b?.invited_by === U.main && r14b.full_name === 'New Staff', JSON.stringify(r14b))
+s14 = await keep12('authenticated', S2, `select count(*)::int n from bookings where hotel_id = $1`, [valletta.id])
+check("… who then sees nothing of other hotels", s14.ok && s14.rows[0].n === 0)
+s14 = await setStaff(U.main, S2, 'hotel_admin', [valletta.id])
+check('changing their hotels replaces the old ones', s14.ok && (await db.query(`select hotel_id from admin_hotels where admin_id = $1`, [S2])).rows.map((r) => r.hotel_id).join() === valletta.id)
+s14 = await setStaff(U.main, S2, 'hotel_admin', [eko.id])
+s14 = await setStaff(U.main, U.main, 'hotel_admin', [eko.id])
+check("nobody changes their own role (RVS02)", !s14.ok && s14.code === 'RVS02', s14.code)
+s14 = await keep12('authenticated', U.main, `update admins set role = 'hotel_admin' where role = 'main_admin'`)
+check('the last main admin can never be demoted, whatever the path (RVS03)', !s14.ok && s14.code === 'RVS03', s14.code)
+s14 = await keep12('authenticated', U.ekoAdmin, `update admins set role = 'main_admin' where id = $1`, [U.ekoAdmin])
+check("a hotel admin can't promote themselves (no rows)", s14.ok && s14.affected === 0 && (await one(`select role from admins where id = $1`, [U.ekoAdmin])).role === 'hotel_admin', s14.code)
+s14 = await keep12('authenticated', U.main, `select admin_staff_list() as l`)
+const list14 = s14.rows?.[0]?.l ?? []
+check('the main admin sees the whole team, with who is themselves and who has not signed in yet', s14.ok && [U.main, U.ekoAdmin, S2].every((id) => list14.some((x) => x.id === id))
+  && list14.find((x) => x.id === U.main)?.is_me === true && list14.find((x) => x.id === S2)?.invite_pending === true, JSON.stringify(list14).slice(0, 300))
+s14 = await keep12('authenticated', U.ekoAdmin, `select admin_staff_list() as l`)
+const eko14 = s14.rows?.[0]?.l ?? []
+check('a hotel admin sees main admins and the staff of their hotels only', s14.ok && eko14.some((x) => x.id === U.main)
+  && eko14.filter((x) => x.role !== 'main_admin').map((x) => x.id).sort().join() === [U.ekoAdmin, S2].sort().join(), JSON.stringify(eko14.map((x) => x.email)))
+s14 = await keep12('authenticated', U.alice, `select admin_staff_list()`)
+check("guests can't see the team (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', U.main, `select admin_remove_staff($1)`, [U.main])
+check("nobody removes themselves (RVS02)", !s14.ok && s14.code === 'RVS02', s14.code)
+s14 = await keep12('authenticated', U.ekoAdmin, `select admin_remove_staff($1)`, [S2])
+check("a hotel admin can't remove staff (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', U.main, `select admin_remove_staff($1)`, [S2])
+check('the main admin removes a staff member and their hotels', s14.ok && (await one(`select count(*)::int n from admin_hotels where admin_id = $1`, [S2])).n === 0
+  && (await one(`select count(*)::int n from admins where id = $1`, [S2])).n === 0, s14.message)
+s14 = await attempt('service_role', null, `select staff_lookup_email('ALICE@example.com') as l`)
+check('the invite lookup knows a guest account (service role only)', s14.ok && s14.rows[0].l.is_guest === true && s14.rows[0].l.is_staff === false, JSON.stringify(s14.rows?.[0]))
+
+// earnings by confirmation date
+const earn14 = (uid, hotel = valletta.id) => keep12('authenticated', uid, `select admin_earnings(current_date - 1, current_date + 1, $1) as e`, [hotel])
+const usd = (e) => e.totals.find((t) => t.currency === 'USD') ?? { booked: 0, collected: 0, to_collect: 0, bookings: 0 }
+const before14 = usd((await earn14(U.main)).rows[0].e)
+const room14b = await one(`select r.id from rooms r join room_types t on t.id = r.room_type_id
+  where r.hotel_id = $1 and r.status = 'available' and r.is_active and t.is_active order by r.room_number desc limit 1`, [valletta.id])
+const desk14b = (await keep12('authenticated', U.main, `select admin_create_booking($1, current_date + 1400, current_date + 1402, 1, '{}', 'Earn Test', 'earn@example.com') as b`,
+  [room14b.id])).rows[0].b
+await keep12('authenticated', U.main, `select admin_record_payment($1, 40, 'cash')`, [desk14b.id])
+const after14 = usd((await earn14(U.main)).rows[0].e)
+check('a desk booking counts as booked today, its payment as collected, the rest as to collect',
+  Math.abs(Number(after14.booked) - Number(before14.booked) - Number(desk14b.total)) < 0.01
+  && Math.abs(Number(after14.collected) - Number(before14.collected) - 40) < 0.01
+  && Math.abs(Number(after14.to_collect) - Number(before14.to_collect) - (Number(desk14b.total) - 40)) < 0.01, JSON.stringify({ before14, after14, total: desk14b.total }))
+const daily14 = (await earn14(U.main)).rows[0].e.daily
+check('… and shows in the daily series', daily14.some((d) => Number(d.booked) >= Number(desk14b.total)), JSON.stringify(daily14))
+s14 = await earn14(U.ekoAdmin)
+check("other hotels' staff see none of it", s14.ok && s14.rows[0].e.totals.length === 0, JSON.stringify(s14.rows?.[0]?.e?.totals))
+s14 = await keep12('authenticated', U.alice, `select admin_earnings(current_date, current_date)`)
+check("guests can't read earnings (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', U.main, `select admin_earnings(current_date, current_date - 1)`)
+check('a backwards range is refused (22023)', !s14.ok && s14.code === '22023', s14.code)
+
+// platform settings
+s14 = await keep12('authenticated', U.ekoAdmin, `update app_config set value = '"off"' where key = 'online_payments'`)
+check("a hotel admin can't switch online payments off (no rows)", s14.ok && s14.affected === 0)
+s14 = await keep12('authenticated', U.main, `update app_config set value = '"maybe"' where key = 'online_payments'`)
+check('online_payments is on or off only (23514)', !s14.ok && s14.code === '23514', s14.code)
+s14 = await keep12('authenticated', U.main, `update app_config set value = '"not an email"' where key = 'contact_email'`)
+check('the contact email must look like an email (23514)', !s14.ok && s14.code === '23514', s14.code)
+s14 = await keep12('authenticated', U.main, `update app_config set value = '"off"' where key = 'online_payments'`)
+check('the main admin switches online payments off', s14.ok && s14.affected === 1)
+const h14b = (await hold8(1500, 1501, 1, 1, [], 'off14-browser')).v
+s14 = await pay10(h14b.hold_group, 'off14-browser', guest10)
+check('… after which Pay now is refused in Postgres (RVP04)', !s14.ok && s14.code === 'RVP04', s14.code ?? JSON.stringify(s14))
+await rpc8(`select 1`)
+await db.exec('rollback to savepoint staff14b')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -1403,7 +1494,9 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'quote_stay', 'release_hold', 'room_type_availability', 'room_type_calendar', 'start_payment',
   'my_bookings', 'my_transactions', 'my_emails', 'account_deletion_blockers',
   // staff RPCs (Stage 14a): each checks app.manages_hotel / is_main_admin itself
-  'admin_create_booking', 'admin_record_payment', 'admin_update_guest']
+  'admin_create_booking', 'admin_record_payment', 'admin_update_guest',
+  // Stage 14b: the team (main admin manages, staff read) and earnings (runs as the caller, RLS-scoped)
+  'admin_staff_list', 'admin_set_staff', 'admin_remove_staff', 'admin_earnings']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.prokind = 'f'
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) order by 1`)).rows.map((x) => x.proname)

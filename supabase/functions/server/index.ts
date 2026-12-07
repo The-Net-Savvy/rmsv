@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.14.0'
+export const VERSION = '0.14.1'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -103,6 +103,7 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     // Payments (Stage 10): the option isn't offered, nothing to pay, or the currency is locked.
     case 'RVP01':
     case 'RVP02':
+    case 'RVP04': // Stage 14b: online payment switched off for the whole platform
     case 'RVC01': return new ApiError(409, err.message ?? 'That payment option is not available')
     // Cancellations (Stage 10b): already checked in, too late online, or reopening a refunded booking.
     case 'RVB01':
@@ -114,6 +115,11 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVR01':
     case 'RVR02':
     case 'RVP03': return new ApiError(409, err.message ?? 'That change is not possible for this room or booking')
+    // Staff (Stage 14b): a guest account can't be staff, nobody changes or removes themselves, and
+    // there is always a main admin.
+    case 'RVS01':
+    case 'RVS02':
+    case 'RVS03': return new ApiError(409, err.message ?? 'That change to the team is not allowed')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     case 'RVH03':
     case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
@@ -1282,22 +1288,55 @@ app.get('/bookings/lookup', async (c) => {
 
 // --- platform settings ------------------------------------------------------------------------
 
-/** Settings guests may see: { holdMinutes, onlinePayment } (onlinePayment: paystack | simulated | null = not set up). */
-app.get('/config', async (c) => {
-  const rows = must(await clientFor().from('app_config').select('key, value').in('key', ['hold_minutes']), 'settings') as { key: string; value: unknown }[]
+const CONFIG_KEYS = ['hold_minutes', 'online_payments', 'contact_email', 'contact_phone', 'contact_address'] as const
+
+async function readConfig(db: SupabaseClient) {
+  const rows = must(await db.from('app_config').select('key, value').in('key', [...CONFIG_KEYS]), 'settings') as { key: string; value: unknown }[]
   const get = (k: string) => rows.find((r) => r.key === k)?.value
-  return c.json({ holdMinutes: Number(get('hold_minutes') ?? 15), onlinePayment: paymentMode(), email: emailMode() })
+  const text = (k: string) => (typeof get(k) === 'string' ? (get(k) as string) : '')
+  return {
+    holdMinutes: Number(get('hold_minutes') ?? 15),
+    onlinePayments: get('online_payments') === 'off' ? 'off' as const : 'on' as const,
+    contact: { email: text('contact_email'), phone: text('contact_phone'), address: text('contact_address') },
+  }
+}
+
+/**
+ * Settings guests may see: { holdMinutes, onlinePayment, email, contact }. onlinePayment is how this
+ * server takes Pay now (paystack | simulated), or null when it isn't set up or the main admin has
+ * switched it off for now.
+ */
+app.get('/config', async (c) => {
+  const cfg = await readConfig(clientFor())
+  return c.json({ holdMinutes: cfg.holdMinutes, onlinePayment: cfg.onlinePayments === 'off' ? null : paymentMode(), email: emailMode(), contact: cfg.contact })
+})
+
+/** Platform settings for the staff settings page (everyone on the team reads; the main admin edits). */
+app.get('/admin/settings', async (c) => {
+  const { db, role } = await requireStaff(c)
+  const cfg = await readConfig(db)
+  return c.json({ ...cfg, paymentProvider: paymentMode(), emailMode: emailMode(), canEdit: role === 'main_admin' })
 })
 
 app.patch('/admin/config', async (c) => {
-  const { db } = await requireMainAdmin(c, 'change platform settings')
-  const body = await readFields(c, { holdMinutes: { kind: 'int', min: 1, max: 60 } })
-  if (body.holdMinutes !== undefined) {
-    const res = await db.from('app_config').update({ value: body.holdMinutes }).eq('key', 'hold_minutes').select('value').maybeSingle()
-    if (!must(res, 'settings')) throw new ApiError(404, 'The hold_minutes setting is missing: run the migrations')
+  const { db, role } = await requireMainAdmin(c, 'change platform settings')
+  const body = await readFields(c, {
+    holdMinutes: { kind: 'int', min: 1, max: 60 },
+    onlinePayments: { kind: 'enum', values: ['on', 'off'] },
+    contactEmail: { kind: 'text', max: 200 },
+    contactPhone: { kind: 'text', max: 40 },
+    contactAddress: { kind: 'text', max: 300 },
+  })
+  if (typeof body.contactEmail === 'string' && body.contactEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.contactEmail)) {
+    throw new ApiError(400, '"contactEmail" must be an email address')
   }
-  const rows = must(await db.from('app_config').select('key, value').in('key', ['hold_minutes']), 'settings') as { key: string; value: unknown }[]
-  return c.json({ holdMinutes: Number(rows.find((r) => r.key === 'hold_minutes')?.value ?? 15) })
+  const keyOf: Record<string, string> = { holdMinutes: 'hold_minutes', onlinePayments: 'online_payments', contactEmail: 'contact_email', contactPhone: 'contact_phone', contactAddress: 'contact_address' }
+  for (const [field, value] of Object.entries(body)) {
+    const res = await db.from('app_config').update({ value }).eq('key', keyOf[field]!).select('key').maybeSingle()
+    if (!must(res, 'settings')) throw new ApiError(404, `The ${keyOf[field]} setting is missing: run the migrations`)
+  }
+  const cfg = await readConfig(db)
+  return c.json({ ...cfg, paymentProvider: paymentMode(), emailMode: emailMode(), canEdit: role === 'main_admin' })
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
@@ -1365,7 +1404,11 @@ type FieldSpec =
  * that names the field. Returns camelCase keys (convert with keysToSnake before writing).
  */
 async function readFields(c: Context, specs: Record<string, FieldSpec>, required: string[] = []): Promise<Record<string, unknown>> {
-  const body = await jsonBody(c)
+  return readFieldsFrom(await jsonBody(c), specs, required)
+}
+/** readFields for a body already read (fields set to undefined are ignored). */
+function readFieldsFrom(raw: Record<string, unknown>, specs: Record<string, FieldSpec>, required: string[] = []): Record<string, unknown> {
+  const body = Object.fromEntries(Object.entries(raw).filter(([, v]) => v !== undefined))
   onlyFields(body, Object.keys(specs))
   for (const r of required) if (!(r in body)) throw new ApiError(400, `"${r}" is required`)
   if (!Object.keys(body).length) throw new ApiError(400, 'Nothing to update: send at least one field')
@@ -1865,6 +1908,181 @@ app.post('/admin/room-types/:id/rooms', async (c) => {
     .select(ADMIN_ROOM_SELECT).single()
   if (res.error?.code === '23505') throw new ApiError(409, `This hotel already has a room ${body.roomNumber}`)
   return c.json(keysToCamel(shapeAdminRoom(must(res, 'room') as unknown as RawRoom, await hotelRatings(db))), 201)
+})
+
+// Team, transactions and earnings (Stage 14b) ------------------------------------------------------
+
+interface StaffRow extends Row { id: string; email: string; full_name: string; role: Role; hotel_ids: string[]; invite_pending?: boolean }
+
+const STAFF_FIELDS: Record<string, FieldSpec> = {
+  fullName: { kind: 'text', max: 120 },
+  role: { kind: 'enum', values: ['main_admin', 'hotel_admin'] },
+}
+function hotelIdsOf(v: unknown): string[] | undefined {
+  if (v === undefined) return undefined
+  if (!Array.isArray(v) || v.length > 200 || !v.every((x) => typeof x === 'string' && UUID.test(x))) {
+    throw new ApiError(400, '"hotelIds" must be a list of hotel ids')
+  }
+  return [...new Set(v as string[])]
+}
+const inviteRedirect = () => `${SITE_URL()}/admin/accept-invite`
+
+/** The team as the caller may see it (main admin: everyone; hotel admin: main admins and their hotels' staff). */
+app.get('/admin/staff', async (c) => {
+  const { db, role } = await requireStaff(c)
+  const items = must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]
+  return c.json(keysToCamel({ items, can_edit: role === 'main_admin' }))
+})
+
+/**
+ * Add someone to the team by email. An account that already exists (and isn't a guest) is given the
+ * role straight away; a new email gets a Supabase invite to choose a password at /admin/accept-invite.
+ */
+app.post('/admin/staff', async (c) => {
+  const { db } = await requireMainAdmin(c, 'add staff')
+  const body = await jsonBody(c)
+  onlyFields(body, ['email', 'hotelIds', ...Object.keys(STAFF_FIELDS)])
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254) throw new ApiError(400, '"email" must be an email address')
+  const fields = readFieldsFrom({ ...body, email: undefined, hotelIds: undefined }, STAFF_FIELDS, ['role'])
+  const hotelIds = hotelIdsOf(body.hotelIds) ?? []
+  // Looking an email up in auth and sending an invite need the service role: the caller can't do either as themselves.
+  const found = must(await admin.rpc('staff_lookup_email', { p_email: email }), 'account') as { id: string; is_guest: boolean; is_staff: boolean } | null
+  if (found?.is_staff) throw new ApiError(409, `${email} is already on the team: change their role or hotels instead`)
+  if (found?.is_guest) throw new ApiError(409, `${email} is a guest account: staff need their own work email`)
+  let userId = found?.id ?? null
+  let invited = false
+  if (!userId) {
+    const res = await admin.auth.admin.inviteUserByEmail(email, {
+      data: { full_name: fields.fullName ?? '' }, redirectTo: inviteRedirect(),
+    })
+    if (res.error || !res.data.user) {
+      const status = (res.error as { status?: number } | null)?.status
+      throw new ApiError(status === 429 ? 429 : 502, `The invite email could not be sent: ${res.error?.message ?? 'no account was created'}`)
+    }
+    userId = res.data.user.id
+    invited = true
+    // Mark the account as staff, so it never gets a guest profile and the guest login refuses it.
+    await admin.auth.admin.updateUserById(userId, { app_metadata: { staff: true } })
+  }
+  const res = await db.rpc('admin_set_staff', { p_admin: userId, p_role: fields.role, p_hotels: hotelIds, p_full_name: fields.fullName ?? null })
+  const row = must(res, 'staff member') as StaffRow
+  return c.json(keysToCamel({ ...row, invited, invite_pending: invited }), 201)
+})
+
+app.patch('/admin/staff/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Staff id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'change staff')
+  const body = await jsonBody(c)
+  onlyFields(body, ['hotelIds', ...Object.keys(STAFF_FIELDS)])
+  const hotelIds = hotelIdsOf(body.hotelIds)
+  const fields = hotelIds && Object.keys(body).length === 1 ? {} : readFieldsFrom({ ...body, hotelIds: undefined }, STAFF_FIELDS)
+  const current = must(await db.from('admins').select('role').eq('id', id).maybeSingle(), 'staff member') as { role: Role } | null
+  if (!current) throw new ApiError(404, 'That person is not on the team')
+  const currentHotels = (must(await db.from('admin_hotels').select('hotel_id').eq('admin_id', id), 'hotel scope') as { hotel_id: string }[]).map((r) => r.hotel_id)
+  const res = await db.rpc('admin_set_staff', {
+    p_admin: id, p_role: (fields.role as Role | undefined) ?? current.role, p_hotels: hotelIds ?? currentHotels, p_full_name: fields.fullName ?? null,
+  })
+  return c.json(keysToCamel(must(res, 'staff member') as StaffRow))
+})
+
+app.delete('/admin/staff/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Staff id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'remove staff')
+  must(await db.rpc('admin_remove_staff', { p_admin: id }), 'staff member')
+  return c.body(null, 204)
+})
+
+/** Send the invite again to someone who hasn't signed in yet. */
+app.post('/admin/staff/:id/invite', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Staff id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'invite staff')
+  const items = must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]
+  const who = items.find((x) => x.id === id)
+  if (!who) throw new ApiError(404, 'That person is not on the team')
+  if (!who.invite_pending) throw new ApiError(409, `${who.email} has already signed in: they can reset their password from the staff login`)
+  // Sending an auth invite needs the service role (the caller can't as themselves).
+  const res = await admin.auth.admin.inviteUserByEmail(who.email, { redirectTo: inviteRedirect() })
+  if (res.error) throw new ApiError(502, `The invite email could not be sent: ${res.error.message}`)
+  return c.json({ sent: true, email: who.email })
+})
+
+function dateRange(c: Context, maxDays = 366) {
+  const from = c.req.query('from') ?? isoPlusDays(todayISO(), -29)
+  const to = c.req.query('to') ?? todayISO()
+  for (const [k, v] of [['from', from], ['to', to]]) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(v) || Number.isNaN(Date.parse(`${v}T00:00:00Z`))) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+  }
+  if (to < from) throw new ApiError(400, '"to" can\'t be before "from"')
+  if (Date.parse(`${to}T00:00:00Z`) - Date.parse(`${from}T00:00:00Z`) > maxDays * 86_400_000) throw new ApiError(400, 'Ask for at most a year at a time')
+  return { from, to }
+}
+function hotelQuery(c: Context) {
+  const h = c.req.query('hotelId')
+  if (h && !UUID.test(h)) throw new ApiError(400, '"hotelId" must be a UUID')
+  return h || null
+}
+
+/** Booked value by confirmation date, collected, refunded and still to collect, per currency, hotel and day. */
+app.get('/admin/earnings', async (c) => {
+  const { from, to } = dateRange(c)
+  const hotelId = hotelQuery(c)
+  const { db } = await requireStaff(c)
+  const res = await db.rpc('admin_earnings', { p_from: from, p_to: to, p_hotel: hotelId })
+  return c.json(keysToCamel(must(res, 'earnings') as Row))
+})
+
+/** The ledger (payments and refunds) of the hotels the caller manages, newest first, with totals. */
+app.get('/admin/transactions', async (c) => {
+  const { from, to } = dateRange(c)
+  const hotelId = hotelQuery(c)
+  const kind = c.req.query('kind')
+  if (kind && kind !== 'payment' && kind !== 'refund') throw new ApiError(400, '"kind" must be payment or refund')
+  const provider = c.req.query('provider')
+  if (provider && !['paystack', 'simulated', 'desk'].includes(provider)) throw new ApiError(400, '"provider" must be paystack, simulated or desk')
+  const page = intParam(c, 'page', 1, 1, 10_000)
+  const pageSize = intParam(c, 'pageSize', 25, 1, 100)
+  const { db } = await requireStaff(c)
+  const base = (select: string, opts?: { count: 'exact' }) => {
+    let q = db.from('payment_transactions').select(select, opts)
+      .gte('created_at', `${from}T00:00:00Z`).lt('created_at', `${isoPlusDays(to, 1)}T00:00:00Z`)
+    if (hotelId) q = q.eq('hotel_id', hotelId)
+    if (kind) q = q.eq('kind', kind)
+    if (provider) q = q.eq('provider', provider)
+    return q
+  }
+  const [rows, all] = await Promise.all([
+    base(`${LEDGER_SELECT}, booking_reference, hotel_id, hotel:hotels(name)`, { count: 'exact' })
+      .order('created_at', { ascending: false }).range((page - 1) * pageSize, page * pageSize - 1),
+    base('kind, amount, currency'),
+  ])
+  const items = must(rows, 'transactions') as unknown as (Row & { booking_reference: string; recorded_by: string | null })[]
+  const sums = new Map<string, { currency: string; payments: number; refunds: number; count: number }>()
+  for (const t of must(all, 'transactions') as unknown as { kind: string; amount: number; currency: string }[]) {
+    const s = sums.get(t.currency) ?? { currency: t.currency, payments: 0, refunds: 0, count: 0 }
+    if (t.kind === 'payment') s.payments += Number(t.amount)
+    else s.refunds += -Number(t.amount)
+    s.count++
+    sums.set(t.currency, s)
+  }
+  const refs = [...new Set(items.map((t) => t.booking_reference))]
+  const guests = refs.length
+    ? must(await db.from('bookings').select('reference, guest_name, guest_email').in('reference', refs), 'bookings') as { reference: string; guest_name: string | null; guest_email: string | null }[]
+    : []
+  const team = items.some((t) => t.recorded_by) ? must(await db.rpc('admin_staff_list'), 'team') as StaffRow[] : []
+  const round = (n: number) => Math.round(n * 100) / 100
+  return c.json(keysToCamel({
+    items: items.map((t) => {
+      const g = guests.find((x) => x.reference === t.booking_reference)
+      const who = team.find((x) => x.id === t.recorded_by)
+      return { ...t, guest_name: g?.guest_name ?? null, recorded_by_name: who ? who.full_name || who.email : null }
+    }),
+    total: (rows as { count: number | null }).count ?? items.length, page, page_size: pageSize,
+    totals: [...sums.values()].map((s) => ({ ...s, payments: round(s.payments), refunds: round(s.refunds), net: round(s.payments - s.refunds) })),
+  }))
 })
 
 // Blocks and the per-room calendar ----------------------------------------------------------------

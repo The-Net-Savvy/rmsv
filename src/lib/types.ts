@@ -837,3 +837,86 @@ export interface RoomTypeInput {
 export interface UnitInput { roomNumber: string; floor: number | null }
 export interface UnitPatch { roomNumber?: string; floor?: number | null; isActive?: boolean }
 export type GuestPatch = Partial<Pick<Guest, 'fullName' | 'phone' | 'addressLine' | 'city' | 'state' | 'postalCode' | 'country'>>
+
+/* ---------------------------------------------------------------- Stage 14b: team, money, settings */
+
+export type StaffRole = 'main_admin' | 'hotel_admin'
+export interface StaffMember {
+  id: string
+  email: string
+  fullName: string
+  role: StaffRole
+  /** Hotels a hotel admin manages (as many as the caller may see); empty for a main admin. */
+  hotelIds: string[]
+  createdAt: string
+  isMe: boolean
+  lastSignInAt: string | null
+  /** Invited but never signed in. */
+  invitePending: boolean
+}
+export interface StaffInput { email: string; fullName?: string; role: StaffRole; hotelIds: string[] }
+export type StaffPatch = Partial<Pick<StaffInput, 'fullName' | 'role' | 'hotelIds'>>
+export interface Team { items: StaffMember[]; canEdit: boolean }
+
+export interface EarningsTotals {
+  currency: string
+  bookings: number
+  cancelled: number
+  booked: number
+  cancelledValue: number
+  collected: number
+  refunded: number
+  net: number
+  toCollect: number
+}
+export interface EarningsByHotel {
+  hotelId: string
+  hotelName: string
+  currency: string
+  bookings: number
+  booked: number
+  collected: number
+  refunded: number
+  net: number
+  toCollect: number
+}
+export interface EarningsDay { day: string; currency: string; bookings: number; booked: number; collected: number }
+export interface Earnings { from: string; to: string; totals: EarningsTotals[]; byHotel: EarningsByHotel[]; daily: EarningsDay[] }
+export interface EarningsQuery { from: string; to: string; hotelId?: string | null }
+
+export type LedgerProvider = 'paystack' | 'simulated' | 'desk'
+export interface LedgerTransaction {
+  id: string
+  kind: 'payment' | 'refund'
+  amount: number
+  currency: string
+  provider: LedgerProvider
+  method: DeskPaymentMethod | null
+  providerReference: string | null
+  bookingReference: string
+  hotelId: string
+  hotel: { name: string } | null
+  guestName: string | null
+  recordedByName: string | null
+  createdAt: string
+}
+export interface TransactionQuery extends EarningsQuery { kind?: 'payment' | 'refund' | ''; provider?: LedgerProvider | ''; page?: number; pageSize?: number }
+export interface TransactionPage {
+  items: LedgerTransaction[]
+  total: number
+  page: number
+  pageSize: number
+  totals: { currency: string; payments: number; refunds: number; net: number; count: number }[]
+}
+
+export interface ContactSettings { email: string; phone: string; address: string }
+export interface PlatformSettings {
+  holdMinutes: number
+  onlinePayments: 'on' | 'off'
+  contact: ContactSettings
+  /** How this server takes Pay now when it is on: real Paystack, simulated (local/demo), or not set up. */
+  paymentProvider: 'paystack' | 'simulated' | null
+  emailMode: 'resend' | 'log'
+  canEdit: boolean
+}
+export interface PlatformSettingsPatch { holdMinutes?: number; onlinePayments?: 'on' | 'off'; contactEmail?: string; contactPhone?: string; contactAddress?: string }

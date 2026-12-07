@@ -1076,6 +1076,83 @@ check('PATCH /admin/guests for a guest without an account → 400 that says why'
   await call(`/admin/guests/${me14.id}`, { method: 'PATCH', token: adminToken, json: { city: me14.city ?? null, country: me14.country ?? null } })
 }
 
+// --- Stage 14b: team, earnings, transactions, settings ------------------------------------------
+const staff14 = [] // emails of auth users this test creates (removed at the end)
+{
+  const dbName = (() => { try { return execSync('docker ps --format "{{.Names}}"', { encoding: 'utf8' }).split(/\r?\n/).find((n) => n.startsWith('supabase_db')) } catch { return null } })()
+  const dbq = (q) => dbName ? execSync(`docker exec -i ${dbName} psql -U postgres -d postgres -tA`, { input: q, encoding: 'utf8' }).trim() : null
+
+  let r = await call('/admin/staff', { token: adminToken })
+  check('GET /admin/staff lists the team for the main admin (can edit)', r.status === 200 && r.json.canEdit === true
+    && r.json.items.some((x) => x.isMe && x.role === 'main_admin'), show(r))
+  r = await call('/admin/staff', { token: guestToken })
+  check("GET /admin/staff refuses guests (403)", isErr(r, 403), show(r))
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: 'nope', role: 'hotel_admin', hotelIds: [harbour.id] } })
+  check('POST /admin/staff needs an email (400)', isErr(r, 400, /email/), show(r))
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: GUEST.email, role: 'hotel_admin', hotelIds: [harbour.id] } })
+  check("POST /admin/staff won't turn a guest account into staff (409)", isErr(r, 409, /guest account/), show(r))
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: 'x@example.com', role: 'boss' } })
+  check('POST /admin/staff checks the role (400)', isErr(r, 400, /role/), show(r))
+  const email14 = `apitest-staff-${Date.now()}@example.com`
+  staff14.push(email14)
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, fullName: 'Api Staff', role: 'hotel_admin', hotelIds: [harbour.id] } })
+  const s14 = r.json
+  check('POST /admin/staff invites a new email as a hotel admin (201)', r.status === 201 && s14.invited === true && s14.role === 'hotel_admin'
+    && s14.hotelIds?.length === 1 && s14.hotelIds[0] === harbour.id && s14.fullName === 'Api Staff', show(r))
+  if (dbName) {
+    check('… the invited account has no guest profile and is marked staff', dbq(`select count(*) from public.users where id = '${s14.id}'`) === '0'
+      && dbq(`select raw_app_meta_data->>'staff' from auth.users where id = '${s14.id}'`) === 'true')
+  }
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, role: 'hotel_admin', hotelIds: [harbour.id] } })
+  check('… asking again says they are already on the team (409)', isErr(r, 409, /already on the team/), show(r))
+  r = await call('/admin/staff', { token: adminToken })
+  check('… and the list shows them as invited, not signed in yet', r.json.items?.find((x) => x.id === s14.id)?.invitePending === true, show(r))
+  r = await call(`/admin/staff/${s14.id}/invite`, { method: 'POST', token: adminToken })
+  check('POST /admin/staff/:id/invite sends the invite again', r.status === 200 && r.json.sent === true, show(r))
+  r = await call(`/admin/staff/${s14.id}`, { method: 'PATCH', token: adminToken, json: { hotelIds: [] } })
+  check('PATCH /admin/staff/:id keeps a hotel admin on at least one hotel (400)', isErr(r, 400, /at least one hotel/), show(r))
+  r = await call(`/admin/staff/${s14.id}`, { method: 'PATCH', token: adminToken, json: { role: 'main_admin' } })
+  check('PATCH /admin/staff/:id makes them a main admin (hotels cleared)', r.status === 200 && r.json.role === 'main_admin' && r.json.hotelIds.length === 0, show(r))
+  const self14 = (await call('/admin/staff', { token: adminToken })).json.items.find((x) => x.isMe)
+  r = await call(`/admin/staff/${self14.id}`, { method: 'PATCH', token: adminToken, json: { role: 'hotel_admin', hotelIds: [harbour.id] } })
+  check("PATCH /admin/staff/:id won't change your own role (409)", isErr(r, 409, /own role/), show(r))
+  r = await call(`/admin/staff/${self14.id}`, { method: 'DELETE', token: adminToken })
+  check("DELETE /admin/staff/:id won't remove yourself (409)", isErr(r, 409, /yourself/), show(r))
+  r = await call(`/admin/staff/${s14.id}`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/staff/:id removes them (204)', r.status === 204, show(r))
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, role: 'hotel_admin', hotelIds: [harbour.id] } })
+  check('… and adding them back uses their existing account (no new invite)', r.status === 201 && r.json.invited === false && r.json.id === s14.id, show(r))
+  await call(`/admin/staff/${s14.id}`, { method: 'DELETE', token: adminToken })
+
+  r = await call('/admin/earnings', { token: adminToken })
+  check('GET /admin/earnings (last 30 days) has totals, hotels and a daily series', r.status === 200 && Array.isArray(r.json.totals)
+    && Array.isArray(r.json.byHotel) && Array.isArray(r.json.daily) && r.json.totals.every((t) => 'toCollect' in t && 'net' in t), show(r))
+  r = await call(`/admin/earnings?from=2027-01-10&to=2027-01-01`, { token: adminToken })
+  check('… a backwards range is a 400', isErr(r, 400, /before/), show(r))
+  r = await call(`/admin/earnings?hotelId=nope`, { token: adminToken })
+  check('… a bad hotel id is a 400', isErr(r, 400, /hotelId/), show(r))
+  r = await call('/admin/earnings', { token: guestToken })
+  check('… and guests get a 403', isErr(r, 403), show(r))
+  r = await call(`/admin/transactions?from=${day(-1)}&to=${day(1)}`, { token: adminToken })
+  check('GET /admin/transactions pages the ledger with totals per currency', r.status === 200 && Array.isArray(r.json.items) && Array.isArray(r.json.totals)
+    && typeof r.json.total === 'number' && r.json.page === 1, show(r))
+  r = await call('/admin/transactions?kind=gift', { token: adminToken })
+  check('… an unknown kind is a 400', isErr(r, 400, /kind/), show(r))
+
+  r = await call('/admin/settings', { token: adminToken })
+  const cfg14 = r.json
+  check('GET /admin/settings has hold minutes, the payment switch, provider, email mode and contact', r.status === 200 && cfg14.canEdit === true
+    && ['on', 'off'].includes(cfg14.onlinePayments) && typeof cfg14.contact?.email === 'string' && 'paymentProvider' in cfg14, show(r))
+  r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { contactEmail: 'not-an-email' } })
+  check('PATCH /admin/config checks the contact email (400)', isErr(r, 400, /contactEmail/), show(r))
+  r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { onlinePayments: 'off', contactPhone: '+356 2100 1414' } })
+  check('PATCH /admin/config switches online payments off and saves the phone', r.status === 200 && r.json.onlinePayments === 'off' && r.json.contact.phone === '+356 2100 1414', show(r))
+  r = await call('/config')
+  check('… GET /config then offers no online payment and shows the contact', r.status === 200 && r.json.onlinePayment === null && r.json.contact.phone === '+356 2100 1414', show(r))
+  r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { onlinePayments: cfg14.onlinePayments, contactPhone: cfg14.contact.phone } })
+  check('… and back again', r.status === 200 && r.json.onlinePayments === cfg14.onlinePayments, show(r))
+}
+
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
 // test payments are removed through the local database container with triggers skipped.
 try {
@@ -1099,6 +1176,14 @@ try {
 }
 // Leave no test bookings behind.
 if (SERVICE_KEY) {
+  for (const email of staff14) {
+    const id = (await rest(`admins?email=eq.${encodeURIComponent(email)}&select=id`)).json?.[0]?.id
+    if (id) await rest(`admins?id=eq.${id}`, { method: 'DELETE' })
+  }
+  try {
+    const dbName = execSync('docker ps --format "{{.Names}}"', { encoding: 'utf8' }).split(/\r?\n/).find((n) => n.startsWith('supabase_db'))
+    if (dbName && staff14.length) execSync(`docker exec -i ${dbName} psql -U postgres -d postgres -q`, { input: `delete from auth.users where email = any('{${staff14.join(',')}}');` })
+  } catch (e) { console.log(`! could not remove test staff: ${e.message}`) }
   await rest('bookings?client_id=like.apitest-*', { method: 'DELETE' })
   await rest(`bookings?reference=eq.${gref}`, { method: 'DELETE' })
 }

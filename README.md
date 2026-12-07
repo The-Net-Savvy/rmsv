@@ -211,6 +211,25 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > `roomsville:demo-status-log`, `roomsville:demo-room-blocks`; "Reset demo data" clears them) and a
 > demo room is one room type with one unit.
 
+> **Staff, earnings and settings (since Stage 14b):** the main admin runs the team on
+> `/dashboard/team`. Adding someone by email goes through the Edge Function: an existing staff
+> account or a guest account is a 409 (staff need their own work email); a new email gets a Supabase
+> invite (`/admin/accept-invite`, where they choose a password) and is marked staff before
+> `admin_set_staff` gives it a role and hotels (a hotel admin needs at least one). Nobody changes or
+> removes their own role (`RVS02`), and the last main admin can't be removed or demoted (`RVS03`).
+> Accounts marked staff never keep a guest profile (trigger on `auth.users`). `admin_staff_list` shows
+> a hotel admin only themselves, the main admins and staff who share a hotel with them.
+> Earnings come from `admin_earnings` (security invoker, so RLS scopes it): booked value counts each
+> confirmed, checked-out or cancelled stay on the day it was confirmed (cancelled ones apart),
+> collected is the money taken for those bookings, online or at the desk, minus refunds, and "to
+> collect" is what is still owed; one row per currency, never added across currencies. The
+> Transactions list reads the ledger (`payment_transactions`) with the same date and hotel filters.
+> Platform settings live in `app_config`: hold minutes, `online_payments` (`on` / `off`; when off,
+> `/config` offers no online payment and a new payment attempt is refused, `RVP04`) and the contact
+> email, phone and address shown in the site footer. Demo mode keeps the team and settings in
+> localStorage (`roomsville:demo-staff`, `roomsville:demo-settings`; "Reset demo data" clears them)
+> and logs the invite email.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -269,8 +288,15 @@ RLS decides what each caller sees.
 | POST | `/admin/refunds/:reference/retry` | staff | Put a failed or stuck refund back in the queue and send it now; 409 if already processed |
 | POST | `/admin/outbox/run` | main admin | Send queued refunds and emails now → counts and `emailMode` |
 | GET | `/bookings/lookup` | optional | `?reference=RV-…&email=…` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
-| GET | `/config` | none | `{ holdMinutes, onlinePayment, email }` (`onlinePayment`: `paystack`, `simulated` or `null`; `email`: `resend` or `log`) |
-| PATCH | `/admin/config` | main admin | `{ holdMinutes }` (1–60) |
+| GET | `/config` | none | `{ holdMinutes, onlinePayment, email, contact }` (`onlinePayment`: `paystack`, `simulated` or `null`, also `null` when the main admin switched it off; `email`: `resend` or `log`; `contact`: `{ email, phone, address }`) |
+| GET | `/admin/settings` | staff | `{ holdMinutes, onlinePayments, contact, paymentProvider, emailMode, canEdit }` |
+| PATCH | `/admin/config` | main admin | Any of `holdMinutes` (1–60), `onlinePayments` (`on`/`off`), `contactEmail`, `contactPhone`, `contactAddress` → the settings |
+| GET | `/admin/staff` | staff | `{ items, canEdit }`: staff with role, hotels, last sign-in and `invitePending` (a hotel admin sees themselves, the main admins and staff of their hotels) |
+| POST | `/admin/staff` | main admin | `{ email, fullName?, role, hotelIds }` → 201 with `invited` (a new email gets an invite); 409 already staff or a guest account; 400 a hotel admin without hotels |
+| PATCH / DELETE | `/admin/staff/:id` | main admin | `{ role?, hotelIds?, fullName? }` / remove (204); 409 for your own role or the last main admin |
+| POST | `/admin/staff/:id/invite` | main admin | Send the invite again while it is pending; 409 once they signed in |
+| GET | `/admin/earnings` | staff | `?from&to&hotelId` (default the last 30 days, at most a year) → `{ totals, byHotel, daily }` per currency |
+| GET | `/admin/transactions` | staff | `?from&to&hotelId&kind=payment\|refund&provider=paystack\|simulated\|desk&page&pageSize` → `{ items, total, totals }` |
 | GET | `/locations` | none | `q`: cities and countries with hotel counts (search suggestions) |
 | GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
 | PUT / DELETE | `/me/wishlist/:hotelId` | guest | Save or remove a hotel (inactive hotels are a 404) |
@@ -368,7 +394,11 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/account/settings` | Theme, trip reminders, offers and news; change password |
 | `/account/delete` | Delete the account (refused while a stay is upcoming) |
 | `/admin/login` | Staff sign-in (demo manager) |
-| `/dashboard` | Overview: occupancy, arrivals/departures with check-in/out, 14-day forecast, recent bookings |
+| `/admin/accept-invite` | An invited staff member chooses a password, then lands on the dashboard |
+| `/dashboard` | Overview: occupancy, arrivals/departures with check-in/out, revenue for the last 30 days (booked, collected, to collect, chart), 14-day forecast, recent bookings |
+| `/dashboard/earnings` | Earnings by confirmation date (7/30/90 days or any range, hotel filter, currency tabs): booked, collected, to collect, cancelled, per-day chart with a table view, by hotel; Transactions (payments and refunds, kind and provider filters) |
+| `/dashboard/team` | Staff: add by email (invite), role and hotels, resend invite, remove (main admin; others read) |
+| `/dashboard/settings` | Pay now on/off, payment and email mode of the server, hold minutes, contact details for the footer (main admin; others read) |
 | `/dashboard/rooms` | Room inventory with category filters, search, add room |
 | `/dashboard/rooms/$roomId` | Room details, gallery, facilities, unit (room number, floor, offered), desk booking with a calendar that greys booked, held, blocked and closed nights, blocked nights (add, remove), maintenance with an optional reopen date |
 | `/dashboard/bookings` | All bookings by status with search, hotel and date filters, inline status changes; a row opens the booking panel (guest, stay, price, payments with "Record a payment", history); New booking books at the desk |

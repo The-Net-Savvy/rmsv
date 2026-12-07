@@ -79,6 +79,12 @@ plain text input). Never block a page because a key is missing.
   Status history is written only by the `log_booking_status` trigger; `created_by`/`updated_by` only by
   `app.stamp_audit` (never set them from the client). Blocks go in `room_blocks` (refused over a live
   booking or hold, `RVR02`); staff edit guests through `admin_update_guest` (never the email).
+- Staff and settings (Stage 14b): staff are added through the Edge Function (`POST /admin/staff`: invite or
+  existing account, marked `staff` in app_metadata, then `admin_set_staff`); never make a guest account staff
+  (`RVS01`), never change your own role (`RVS02`), always keep a main admin (`RVS03`). Earnings come from
+  `admin_earnings` (security invoker, per currency, by confirmation date); never add currencies together.
+  Platform settings are `app_config` keys (allowed values checked by a constraint); `online_payments = off`
+  refuses new payment attempts (`RVP04`) and `/config` then offers no online payment.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

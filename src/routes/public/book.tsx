@@ -190,7 +190,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
     const problem = guestProblem(guest)
     if (problem) return setFailure({ kind: 'input', message: problem })
     if (requests.length > 1000) return setFailure({ kind: 'input', message: 'Special requests can be at most 1000 characters' })
-    if (!chosen) return setFailure({ kind: 'other', message: 'This hotel only takes online payment, and online payment is not set up on this site yet.' })
+    if (!chosen) return setFailure({ kind: 'other', message: 'This hotel only takes online payment, and online payment is not available on this site right now.' })
     setSubmitting(true)
     setFailure(null)
     const req: CheckoutRequest = {
@@ -294,7 +294,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
               <PayOption icon={CreditCard} title="Pay now by card" selected={chosen === 'online'} disabled={!onlineWorks || submitting}
                 onSelect={() => { setMethod('online'); setFailure(null) }}
                 text={modePending ? 'Checking online payment…'
-                  : !payMode ? 'Online payment is not set up on this site yet (no Paystack key), so this option is off.'
+                  : !payMode ? 'Online payment is not available on this site right now, so this option is off.'
                   : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
             )}
             {hold.paymentOptions.payAtHotel && (

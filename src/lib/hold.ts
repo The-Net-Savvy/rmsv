@@ -4,7 +4,7 @@
  * the browser id below goes with every call, and a new hold releases this browser's old one.
  * Same pattern as api.ts: the Edge Function, or a demo backend over localStorage.
  */
-import { logDemoStatus } from './demo-admin'
+import { logDemoStatus, readDemoSettings } from './demo-admin'
 import { latency, localDb } from './api'
 import { customerAuth, staffAuth } from './auth'
 import { demoHoldIsLive, demoHoldMinutes, readDemoHolds, setDemoHoldMinutes, writeDemoHolds, type DemoHold } from './demo-holds'
@@ -173,7 +173,10 @@ export function readDemoEmails(): DemoEmail[] {
   try { return JSON.parse(localStorage.getItem(EMAILS_KEY) ?? '[]') as DemoEmail[] } catch { return [] }
 }
 export function logDemoEmail(to: string, subject: string, lines: string[], meta?: DemoEmailMeta) {
-  const mail: DemoEmail = { to, subject, text: [...lines, '', `Open your booking: ${location.origin}/booking/${subject.match(/RV-[0-9A-F]{8}/)?.[0] ?? ''}`].join('\n'), at: new Date().toISOString(), ...meta }
+  // Booking emails end with a link to the booking; others (a staff invite) carry their own.
+  const ref = subject.match(/RV-[0-9A-F]{8}/)?.[0]
+  const link = ref ? ['', `Open your booking: ${location.origin}/booking/${ref}`] : []
+  const mail: DemoEmail = { to, subject, text: [...lines, ...link].join('\n'), at: new Date().toISOString(), ...meta }
   console.info(`[email:logged] to=${to} subject="${subject}"\n${mail.text}`)
   try { localStorage.setItem(EMAILS_KEY, JSON.stringify([...readDemoEmails(), mail].slice(-30))) } catch { /* storage full or blocked */ }
 }
@@ -373,11 +376,13 @@ const localHolds: HoldApi = {
     return demoFinalize(group, prep, 'pay_at_hotel')
   },
 
-  async paymentMode() { return 'simulated' },
+  // The main admin can switch Pay now off for the whole platform (Settings).
+  async paymentMode() { return readDemoSettings().onlinePayments === 'off' ? null : 'simulated' },
 
   async startPayment(group, req) {
     const done = demoDone(group)
     if (done) return { alreadyConfirmed: true, booking: done.data }
+    if (readDemoSettings().onlinePayments === 'off') throw new ApiRequestError(409, 'Online payment is switched off for now: choose pay at the hotel')
     const prep = await demoPrepare(group, req)
     const { hotel } = prep.hold
     if (!demoPaymentOptions(hotel.id).online) {

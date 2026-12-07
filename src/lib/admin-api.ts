@@ -43,7 +43,7 @@ const problem = (status: number, message: string) => new ApiRequestError(status,
 const staffName = () => staffAuth.user?.name ?? 'Demo Manager'
 const round2 = (n: number) => Math.round(n * 100) / 100
 
-function demoHotelOf(room: Room) {
+export function demoHotelOf(room: Room) {
   return demoCatalog().hotels.find((h) => h.locations.includes(room.location)) ?? null
 }
 

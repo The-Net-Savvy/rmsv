@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { Link, Outlet, useNavigate } from '@tanstack/react-router'
+import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
+  Banknote, Ellipsis, Settings, UsersRound,
 } from 'lucide-react'
 import { NotificationBell } from '../../components/NotificationBell'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
@@ -19,17 +20,27 @@ const NAV = [
   { to: '/dashboard/rooms', label: 'Rooms', icon: BedDouble, exact: false },
   { to: '/dashboard/bookings', label: 'Bookings', icon: CalendarDays, exact: false },
   { to: '/dashboard/guests', label: 'Guests', icon: Users, exact: false },
+  { to: '/dashboard/earnings', label: 'Earnings', icon: Banknote, exact: false },
   { to: '/dashboard/hotels', label: 'Hotels', icon: Building2, exact: false },
   { to: '/dashboard/reviews', label: 'Reviews', icon: MessageSquareQuote, exact: false },
+  { to: '/dashboard/team', label: 'Team', icon: UsersRound, exact: false },
   { to: '/dashboard/notifications', label: 'Notifications', icon: Bell, exact: false },
   { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
+  { to: '/dashboard/settings', label: 'Settings', icon: Settings, exact: false },
 ] as const
+
+/** The phone tab bar shows these; the rest sit behind "More". */
+const MAIN_NAV = NAV.slice(0, 4)
+const MORE_NAV = NAV.slice(4)
 
 export function DashboardLayout() {
   const { user, logout } = useStaffAuth()
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [resetting, setResetting] = useState(false)
+  const [moreOpen, setMoreOpen] = useState(false)
+  const pathname = useRouterState({ select: (st) => st.location.pathname })
+  const inMore = MORE_NAV.some(({ to }) => pathname === to || pathname.startsWith(to + '/'))
 
   async function signOut() {
     await logout()
@@ -59,7 +70,7 @@ export function DashboardLayout() {
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-72 flex-col p-4 lg:flex">
         <div className="flex h-full flex-col rounded-[32px] bg-surface p-5 shadow-card">
           <Link to="/" className="px-1"><Logo /></Link>
-          <nav className="mt-10 space-y-1.5">
+          <nav className="-mx-1 mt-8 min-h-0 space-y-1.5 overflow-y-auto px-1">
             {NAV.map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
@@ -135,19 +146,54 @@ export function DashboardLayout() {
         <Outlet />
       </main>
 
-      {/* Mobile bottom bar — the concept's tab bar */}
+      {/* Mobile bottom bar — the first four sections plus "More" for the rest */}
+      {moreOpen && (
+        <div className="fixed inset-0 z-30 lg:hidden" onClick={() => setMoreOpen(false)}>
+          <div
+            id="dashboard-more"
+            className="absolute inset-x-4 bottom-24 rounded-3xl border border-border bg-surface p-2 shadow-soft"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {MORE_NAV.map(({ to, label, icon: Icon, exact }) => (
+              <Link
+                key={to}
+                to={to}
+                activeOptions={{ exact }}
+                onClick={() => setMoreOpen(false)}
+                className="flex items-center gap-3 rounded-2xl px-4 py-3 text-sm font-medium text-muted transition hover:bg-surface-2 hover:text-strong data-[status=active]:bg-primary-soft data-[status=active]:text-primary"
+              >
+                <Icon className="size-5" /> {label}
+              </Link>
+            ))}
+          </div>
+        </div>
+      )}
       <nav className="fixed inset-x-4 bottom-4 z-30 flex items-center justify-around rounded-[28px] bg-surface px-2 py-3 shadow-soft lg:hidden">
-        {NAV.map(({ to, label, icon: Icon, exact }, i) => (
+        {MAIN_NAV.map(({ to, label, icon: Icon, exact }, i) => (
           <Link
             key={to}
             to={to}
             activeOptions={{ exact }}
             aria-label={label}
+            onClick={() => setMoreOpen(false)}
             className="grid size-11 place-items-center rounded-full text-subtle transition data-[status=active]:bg-primary data-[status=active]:text-white"
           >
             {i === 0 ? <Compass className="size-5" strokeWidth={2.4} /> : <Icon className="size-5" />}
           </Link>
         ))}
+        <button
+          type="button"
+          aria-label="More sections"
+          aria-expanded={moreOpen}
+          aria-controls="dashboard-more"
+          onClick={() => setMoreOpen((o) => !o)}
+          className={cn(
+            'grid size-11 place-items-center rounded-full text-subtle transition',
+            (moreOpen || inMore) && 'bg-primary text-white',
+          )}
+        >
+          <Ellipsis className="size-5" />
+        </button>
       </nav>
     </div>
     </NotificationProvider>
