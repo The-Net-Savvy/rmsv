@@ -66,6 +66,9 @@ plain text input). Never block a page because a key is missing.
   email. Saved cards come only from verified payments (`save_payment_method`, service role); the
   browser never reads `authorization_code`/`signature` (column grants) and never types card numbers.
   An upcoming stay blocks deleting an account (`RVU01`); bookings outlive the account, unlinked.
+- Reviews (Stage 12): only the guest of a checked-out stay, once per stay (`hold_group`). New and edited
+  reviews are `pending`; staff of the hotel (`app.manages_hotel`) approve or hide them, never edit the words;
+  guests never set a status (trigger). Public reads and ratings (`hotels_full`) use approved reviews only.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

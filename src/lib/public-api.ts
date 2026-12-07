@@ -10,10 +10,11 @@ import { stayProblem } from './search'
 import { isSupabaseConfigured } from './supabase'
 import type {
   AmenityRef, HotelPage, HotelQuery, NightAvailability, Paged, PlaceSuggestion, PublicHotel, PublicRoomType, Quote, QuoteRequest,
-  Review, Room, RoomTypePage, Stay,
+  Room, RoomTypePage, Stay,
 } from './types'
 import { priceStay, type ServicePricingMode } from './pricing'
 import { demoRoomHeld } from './demo-holds'
+import { approvedDemoReviews, demoRatingSummary } from './demo-reviews'
 import { addDays, overlaps, parseISO, toISO } from './utils'
 
 export interface PublicApi {
@@ -38,23 +39,6 @@ export function fitsShare(type: Pick<PublicRoomType, 'maxAdults' | 'maxChildren'
 }
 
 /* ---------------------------------------------------------------- demo (browser) */
-
-const DEMO_REVIEWS: Record<string, Omit<Review, 'id'>[]> = {
-  'h-valletta': [
-    { rating: 5, title: 'Harbour views all day', body: 'Quiet rooms, a breakfast worth waking up for and the old town on the doorstep.', createdAt: '2026-10-02T09:00:00Z', author: 'Amara O.' },
-    { rating: 4, title: 'Lovely, a little steep', body: 'The stairs are part of the charm. Staff carried our bags without being asked.', createdAt: '2026-09-14T09:00:00Z', author: 'Luca B.' },
-  ],
-  'h-oia': [
-    { rating: 5, title: 'The sunset is not oversold', body: 'Our cave suite was cool even in August. Book the boat trip.', createdAt: '2026-08-21T09:00:00Z', author: 'Sofia M.' },
-  ],
-  'h-lagoon': [
-    { rating: 5, title: 'Fish from the bedroom floor', body: 'The glass panel never got old. Seaplane transfer was smooth.', createdAt: '2026-07-30T09:00:00Z', author: 'Kenji W.' },
-    { rating: 5, title: 'Worth every penny', body: 'Quiet, private and the spa credit went a long way.', createdAt: '2026-06-11T09:00:00Z', author: 'Elena P.' },
-  ],
-  'h-sliema': [
-    { rating: 4, title: 'Easy base for Malta', body: 'Good parking and the ferry to Valletta is a short walk.', createdAt: '2026-05-03T09:00:00Z', author: 'Noah F.' },
-  ],
-}
 
 function demoProblem(message: string, status = 400) {
   return new ApiRequestError(status, message)
@@ -88,13 +72,11 @@ function demoWorld() {
 }
 
 function demoHotel(h: DemoHotel, rooms: Room[], stay: Stay | null, amenities: AmenityRef[]): PublicHotel {
-  const reviews = DEMO_REVIEWS[h.id] ?? []
   const prices = rooms.map((r) => r.price)
   const { locations: _l, placeId: _p, isActive: _a, ...rest } = h
   const base: PublicHotel = {
     ...rest,
-    rating: reviews.length ? Math.round((reviews.reduce((s, r) => s + r.rating, 0) / reviews.length) * 10) / 10 : null,
-    reviewCount: reviews.length,
+    ...demoRatingSummary(h.id),
     minPrice: prices.length ? Math.min(...prices) : null,
     maxPrice: prices.length ? Math.max(...prices) : null,
   }
@@ -175,7 +157,7 @@ const localPublic: PublicApi = {
       roomTypes,
       services: cat.services.filter((s) => s.hotelId === h.id && s.isActive).map(({ id, name, description, price, pricing }) => ({ id, name, description, price, pricing })),
       settings: cat.settings[h.id] ?? null,
-      reviews: (DEMO_REVIEWS[h.id] ?? []).map((r, i) => ({ ...r, id: `${h.id}-review-${i}` })),
+      reviews: approvedDemoReviews(h.id),
     })
   },
 

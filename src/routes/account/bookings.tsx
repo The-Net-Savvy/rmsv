@@ -6,10 +6,12 @@ import { ToneBadge, type StatusTone } from '../../components/shared/StatusBadge'
 import { Card, ErrorNote, Img, Skeleton } from '../../components/ui'
 import { accountKey, myBookingsQuery } from '../../lib/account-api'
 import { useAuth } from '../../lib/auth'
-import type { BookingConfirmation } from '../../lib/types'
+import { myReviewsQuery } from '../../lib/reviews-api'
+import type { BookingConfirmation, MyReview } from '../../lib/types'
 import { cn, fmtDate, moneyExact, nightsBetween, todayISO } from '../../lib/utils'
 import { CancelCard } from '../public/booking'
 import { AccountHeading } from './layout'
+import { StayReview } from './StayReview'
 
 const STATUS: Record<BookingConfirmation['status'], { label: string; tone: StatusTone }> = {
   pending: { label: 'Pending', tone: 'warning' }, confirmed: { label: 'Confirmed', tone: 'success' }, completed: { label: 'Completed', tone: 'neutral' },
@@ -27,6 +29,7 @@ export function MyBookingsPage() {
   const { user } = useAuth()
   const qc = useQueryClient()
   const { data, error, isPending } = useQuery(myBookingsQuery(user?.id))
+  const { data: reviews } = useQuery(myReviewsQuery(user?.id))
   const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming')
   const upcoming = (data ?? []).filter(isUpcoming).sort((a, b) => a.checkIn.localeCompare(b.checkIn))
   const past = (data ?? []).filter((b) => !isUpcoming(b))
@@ -60,7 +63,8 @@ export function MyBookingsPage() {
           <ul className="space-y-4">
             {list.map((b) => (
               <li key={b.reference}>
-                <BookingRow booking={b} onCancelled={() => qc.invalidateQueries({ queryKey: accountKey(user?.id) })} />
+                <BookingRow booking={b} review={reviews?.find((r) => r.stayReference === b.reference || b.references.includes(r.bookingReference))}
+                  onChanged={() => qc.invalidateQueries({ queryKey: accountKey(user?.id) })} />
               </li>
             ))}
           </ul>
@@ -69,7 +73,7 @@ export function MyBookingsPage() {
   )
 }
 
-function BookingRow({ booking: b, onCancelled }: { booking: BookingConfirmation; onCancelled: () => void }) {
+function BookingRow({ booking: b, review, onChanged }: { booking: BookingConfirmation; review: MyReview | undefined; onChanged: () => void }) {
   const s = STATUS[b.status]
   const nights = nightsBetween(b.checkIn, b.checkOut)
   const refunded = (b.refunds ?? []).filter((r) => r.status === 'processed').reduce((sum, r) => sum + r.amount, 0)
@@ -104,9 +108,10 @@ function BookingRow({ booking: b, onCancelled }: { booking: BookingConfirmation;
           </div>
           {b.status === 'confirmed' && b.cancellation && (
             <div className="rounded-2xl bg-surface-2 p-4">
-              <CancelCard booking={b} email={null} inline onCancelled={onCancelled} />
+              <CancelCard booking={b} email={null} inline onCancelled={onChanged} />
             </div>
           )}
+          <StayReview booking={b} review={review} onChanged={onChanged} />
         </div>
       </div>
     </Card>

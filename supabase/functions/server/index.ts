@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.11.0'
+export const VERSION = '0.12.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -536,10 +536,10 @@ const shortName = (full: string | null | undefined) => {
   return last ? `${first} ${last[0]!.toUpperCase()}.` : first
 }
 
-/** Latest reviews of a hotel with the author's short name. */
+/** Latest approved reviews of a hotel with the author's short name (RLS would also show a signed-in author or staff their pending ones). */
 async function hotelReviews(db: SupabaseClient, hotelId: string, limit = 10) {
   const rows = must(await db.from('reviews').select('id, user_id, rating, title, body, created_at')
-    .eq('hotel_id', hotelId).order('created_at', { ascending: false }).limit(limit), 'reviews') as
+    .eq('hotel_id', hotelId).eq('status', 'approved').order('created_at', { ascending: false }).limit(limit), 'reviews') as
     { id: string; user_id: string; rating: number; title: string; body: string; created_at: string }[]
   if (!rows.length) return []
   // Guests can't read other guests' profiles (RLS), but a review shows its author's first name.
@@ -1693,6 +1693,51 @@ app.patch('/admin/bookings/:id', async (c) => {
   return c.json(keysToCamel(shaped))
 })
 
+// --- reviews ----------------------------------------------------------------------
+
+const ADMIN_REVIEW_SELECT = 'id, rating, title, body, status, moderation_note, moderated_at, created_at, updated_at, ' +
+  'hotel:hotels(id, slug, name), booking:bookings(reference, guest_name, check_in, check_out), moderator:admins(full_name)'
+
+/** Reviews of the hotels this staff member manages (RLS): ?status=pending|approved|hidden|all&hotelId=… */
+app.get('/admin/reviews', async (c) => {
+  const { db } = await requireStaff(c)
+  const status = c.req.query('status') ?? 'pending'
+  if (status !== 'all' && !REVIEW_STATUSES.includes(status as ReviewStatus)) {
+    throw new ApiError(400, `"status" must be one of: ${REVIEW_STATUSES.join(', ')}, all`)
+  }
+  const hotelId = c.req.query('hotelId')
+  if (hotelId && !UUID.test(hotelId)) throw new ApiError(400, 'hotelId must be a UUID')
+  let q = db.from('reviews').select(ADMIN_REVIEW_SELECT).order('created_at', { ascending: false }).limit(200)
+  if (status !== 'all') q = q.eq('status', status)
+  if (hotelId) q = q.eq('hotel_id', hotelId)
+  let counts = db.from('reviews').select('status')
+  if (hotelId) counts = counts.eq('hotel_id', hotelId)
+  const [rows, all] = await Promise.all([q, counts])
+  const tally = { pending: 0, approved: 0, hidden: 0 }
+  for (const r of must(all, 'reviews') as { status: ReviewStatus }[]) tally[r.status]++
+  return c.json(keysToCamel({ items: must(rows, 'reviews'), counts: tally }))
+})
+
+/** Approve, hide or reopen a review: PATCH /admin/reviews/:id { status, note? }. Staff never edit the words. */
+app.patch('/admin/reviews/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Review id must be a UUID')
+  const { db } = await requireStaff(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['status', 'note'])
+  const status = body.status as ReviewStatus
+  if (!REVIEW_STATUSES.includes(status)) throw new ApiError(400, `"status" must be one of: ${REVIEW_STATUSES.join(', ')}`)
+  let note: string | null = null
+  if (body.note !== undefined && body.note !== null) {
+    if (typeof body.note !== 'string') throw new ApiError(400, '"note" must be text')
+    note = body.note.trim() || null
+    if (note && note.length > 300) throw new ApiError(400, `"note" can be at most 300 characters (it has ${note.length})`)
+  }
+  const done = must(await db.from('reviews').update({ status, moderation_note: note }).eq('id', id).select(ADMIN_REVIEW_SELECT), 'review') as Row[]
+  if (!done.length) throw new ApiError(404, 'Review not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel(done[0]))
+})
+
 // --- guests -----------------------------------------------------------------------
 
 app.get('/admin/guests', async (c) => {
@@ -2113,6 +2158,44 @@ app.delete('/admin/amenities/:id', async (c) => {
 // merge it in with POST /me/wishlist/merge after signing in.
 // ---------------------------------------------------------------------------
 
+// --- reviews (Stage 12) ------------------------------------------------------------
+
+const REVIEW_STATUSES = ['pending', 'approved', 'hidden'] as const
+type ReviewStatus = typeof REVIEW_STATUSES[number]
+
+/** rating 1–5 (whole stars), title ≤ 120 and body ≤ 2000 characters, plain text. */
+export function reviewFields(body: Record<string, unknown>, partial: boolean) {
+  const out: { rating?: number; title?: string; body?: string } = {}
+  if (body.rating !== undefined || !partial) {
+    const r = body.rating
+    if (typeof r !== 'number' || !Number.isInteger(r) || r < 1 || r > 5) throw new ApiError(400, '"rating" must be a whole number of stars from 1 to 5')
+    out.rating = r
+  }
+  for (const [key, max] of [['title', 120], ['body', 2000]] as const) {
+    const v = body[key]
+    if (v === undefined) continue
+    if (typeof v !== 'string') throw new ApiError(400, `"${key}" must be text`)
+    const t = v.trim()
+    if (t.length > max) throw new ApiError(400, `"${key}" can be at most ${max} characters (it has ${t.length})`)
+    out[key] = t
+  }
+  if (partial && !Object.keys(out).length) throw new ApiError(400, 'Send at least one of: rating, title, body')
+  return out
+}
+
+/** The prepare_review trigger names the stay when it is already reviewed; the unique index doesn't. */
+function reviewConflict(err: PgError | null) {
+  if (err?.code === '23505') {
+    return new ApiError(409, err.message && /already reviewed/.test(err.message) ? err.message : 'You have already reviewed this stay: edit that review instead')
+  }
+  return null
+}
+
+const myReview = async (db: SupabaseClient, id: string) => {
+  const all = must(await db.rpc('my_reviews'), 'reviews') as { id: string }[]
+  return all.find((r) => r.id === id)
+}
+
 async function requireGuest(c: Context) {
   const auth = await requireUser(c)
   const role = await getUserRole(auth.user.id)
@@ -2228,6 +2311,58 @@ app.delete('/me/payment-methods/:id', async (c) => {
 app.get('/me/deletion', async (c) => {
   const { db } = await requireGuest(c)
   return c.json(keysToCamel({ blockers: must(await db.rpc('account_deletion_blockers'), 'account') }))
+})
+
+/** The guest's reviews, any status, each with the stay (My bookings reference) it belongs to. */
+app.get('/me/reviews', async (c) => {
+  const { db } = await requireGuest(c)
+  return c.json(keysToCamel({ items: must(await db.rpc('my_reviews'), 'reviews') }))
+})
+
+/** Review a completed stay: POST /me/reviews { bookingReference, rating, title?, body? }. It waits for approval. */
+app.post('/me/reviews', async (c) => {
+  const { db, user } = await requireGuest(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['bookingReference', 'rating', 'title', 'body'])
+  const ref = typeof body.bookingReference === 'string' ? body.bookingReference.trim().toUpperCase() : ''
+  if (!/^RV-[0-9A-F]{8}$/.test(ref)) throw new ApiError(400, '"bookingReference" must look like RV-1A2B3C4D')
+  const fields = reviewFields(body, false)
+  // RLS: a guest reads only bookings linked to their account.
+  const booking = must(await db.from('bookings').select('id, hotel_id, status_id, check_out').eq('reference', ref).maybeSingle(), 'booking') as
+    { id: string; hotel_id: string; status_id: number; check_out: string } | null
+  if (!booking) throw new ApiError(404, `Booking ${ref} not found on this account`)
+  if (booking.status_id === 4) throw new ApiError(409, `Booking ${ref} was cancelled, so there is no stay to review`)
+  if (booking.status_id !== 3) {
+    throw new ApiError(409, `You can review ${ref} once you have checked out${booking.check_out > todayISO() ? ` (after ${booking.check_out})` : ''}`)
+  }
+  const res = await db.from('reviews').insert({ booking_id: booking.id, hotel_id: booking.hotel_id, user_id: user.id, ...fields })
+    .select('id').single()
+  const conflict = reviewConflict(res.error)
+  if (conflict) throw conflict
+  const { id } = must(res, 'review') as { id: string }
+  return c.json(keysToCamel(await myReview(db, id)), 201)
+})
+
+/** Change your review's rating or words. It goes back to pending until staff approve it again. */
+app.patch('/me/reviews/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Review id must be a UUID')
+  const { db } = await requireGuest(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['rating', 'title', 'body'])
+  const fields = reviewFields(body, true)
+  const done = must(await db.from('reviews').update(fields).eq('id', id).select('id'), 'review') as { id: string }[]
+  if (!done.length) throw new ApiError(404, 'Review not found (it may have been deleted)')
+  return c.json(keysToCamel(await myReview(db, id)))
+})
+
+app.delete('/me/reviews/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Review id must be a UUID')
+  const { db } = await requireGuest(c)
+  const gone = must(await db.from('reviews').delete().eq('id', id).select('id'), 'review') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Review not found (it may already have been deleted)')
+  return c.json({ removed: id })
 })
 
 /**

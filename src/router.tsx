@@ -41,6 +41,7 @@ import { DesignSystemPage } from './routes/dashboard/design'
 import { HotelsPage } from './routes/dashboard/hotels'
 import { HotelDetailPage } from './routes/dashboard/hotel-detail'
 import { LookupsPage } from './routes/dashboard/lookups'
+import { ReviewsPage } from './routes/dashboard/reviews'
 import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
 export const queryClient = new QueryClient({
@@ -258,6 +259,13 @@ const lookupsRoute = createRoute({
   component: LookupsPage,
 })
 
+const reviewsRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/reviews',
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(hotelsQuery()),
+  component: ReviewsPage,
+})
+
 const designRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/design',
@@ -274,7 +282,7 @@ const routeTree = rootRoute.addChildren([
   authCallbackRoute,
   adminLoginRoute,
   dashboardRoute.addChildren([
-    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, lookupsRoute, designRoute,
+    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, reviewsRoute, lookupsRoute, designRoute,
   ]),
 ])
 
