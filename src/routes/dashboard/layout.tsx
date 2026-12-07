@@ -4,10 +4,12 @@ import { useQueryClient } from '@tanstack/react-query'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
 } from 'lucide-react'
+import { NotificationBell } from '../../components/NotificationBell'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
 import { resetDemoContent } from '../../lib/content-api'
 import { useStaffAuth } from '../../lib/auth'
+import { NotificationProvider } from '../../lib/notifications'
 import { cn } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 
@@ -18,6 +20,7 @@ const NAV = [
   { to: '/dashboard/guests', label: 'Guests', icon: Users, exact: false },
   { to: '/dashboard/hotels', label: 'Hotels', icon: Building2, exact: false },
   { to: '/dashboard/reviews', label: 'Reviews', icon: MessageSquareQuote, exact: false },
+  { to: '/dashboard/notifications', label: 'Notifications', icon: Bell, exact: false },
   { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
 ] as const
 
@@ -48,6 +51,7 @@ export function DashboardLayout() {
   }
 
   return (
+    <NotificationProvider audience="staff">
     <div className="min-h-screen lg:pl-72">
       {/* Sidebar */}
       <aside className="fixed inset-y-0 left-0 z-30 hidden w-72 flex-col p-4 lg:flex">
@@ -117,10 +121,7 @@ export function DashboardLayout() {
               className="grid size-11 shrink-0 place-items-center rounded-2xl border border-border bg-surface text-muted transition hover:border-border-strong hover:text-strong lg:hidden">
               <Palette className="size-5" />
             </Link>
-            <button aria-label="Notifications" className="relative grid size-11 place-items-center rounded-2xl border border-border bg-surface text-muted">
-              <Bell className="size-5" />
-              <span className="absolute right-3 top-3 size-2 rounded-full bg-accent ring-2 ring-surface" />
-            </button>
+            <NotificationBell allTo="/dashboard/notifications" />
             <button onClick={signOut} className="lg:hidden" aria-label="Sign out" title="Sign out">
               <Avatar name={user?.name ?? 'User'} />
             </button>
@@ -147,5 +148,6 @@ export function DashboardLayout() {
         ))}
       </nav>
     </div>
+    </NotificationProvider>
   )
 }

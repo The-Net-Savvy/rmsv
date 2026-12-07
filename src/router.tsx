@@ -42,6 +42,7 @@ import { HotelsPage } from './routes/dashboard/hotels'
 import { HotelDetailPage } from './routes/dashboard/hotel-detail'
 import { LookupsPage } from './routes/dashboard/lookups'
 import { ReviewsPage } from './routes/dashboard/reviews'
+import { StaffNotificationsPage } from './routes/dashboard/notifications'
 import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
 export const queryClient = new QueryClient({
@@ -266,6 +267,12 @@ const reviewsRoute = createRoute({
   component: ReviewsPage,
 })
 
+const staffNotificationsRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/notifications',
+  component: StaffNotificationsPage,
+})
+
 const designRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/design',
@@ -282,7 +289,7 @@ const routeTree = rootRoute.addChildren([
   authCallbackRoute,
   adminLoginRoute,
   dashboardRoute.addChildren([
-    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, reviewsRoute, lookupsRoute, designRoute,
+    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
   ]),
 ])
 

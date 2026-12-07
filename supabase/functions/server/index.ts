@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.12.0'
+export const VERSION = '0.13.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -1162,7 +1162,20 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
 interface OutboxRow { id: string; kind: string; booking_reference: string; to_email: string; payload: Record<string, unknown> }
 
 /** Send queued emails: Resend when RESEND_API_KEY is set, otherwise log them (local dev, demo projects). */
+let lastSweep = 0
+/**
+ * Holds that ran out after the guest started paying (Stage 13): nothing fires when a hold lapses, so the
+ * queue runner sweeps for them. At most once a minute per instance unless forced. Service role: the
+ * sweep is server-only.
+ */
+export async function sweepExpiredHolds(force = false): Promise<number> {
+  if (!force && Date.now() - lastSweep < 60_000) return 0
+  lastSweep = Date.now()
+  return Number(must(await admin.rpc('sweep_expired_holds', { p_limit: 100 }), 'expired holds') ?? 0)
+}
+
 export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logged: number; failed: number }> {
+  await sweepExpiredHolds().catch((e) => console.error('Hold sweep failed', e))
   // Service role: the outbox is server-only (guests and staff can read their own rows at most).
   const rows = must(await admin.rpc('claim_emails', { p_limit: limit }), 'emails') as unknown as OutboxRow[]
   const out = { sent: 0, logged: 0, failed: 0 }
@@ -1245,8 +1258,9 @@ app.post('/admin/refunds/:reference/retry', async (c) => {
 app.post('/admin/outbox/run', async (c) => {
   await requireMainAdmin(c, 'run the refund and email queues')
   const refunds = await processRefunds(50)
+  const expiredHolds = await sweepExpiredHolds(true)
   const emails = await sendQueuedEmails(50)
-  return c.json({ refunds, emails, emailMode: emailMode() })
+  return c.json({ refunds, emails, expiredHolds, emailMode: emailMode() })
 })
 
 /** Reopen a confirmation: ?reference=RV-…&email=… (email optional for the signed-in guest who booked). */
@@ -1691,6 +1705,109 @@ app.patch('/admin/bookings/:id', async (c) => {
     later(sendQueuedEmails())
   }
   return c.json(keysToCamel(shaped))
+})
+
+// --- notifications (Stage 13) -------------------------------------------------------
+// Rows are written only by database triggers (and the hold sweep). Each person reads, marks read and
+// clears their own (RLS), as guest or staff, through their own token. New ones arrive live through
+// Supabase Realtime; these endpoints are the inbox and the fallback.
+
+export const NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
+  'refund_processed', 'refund_failed', 'review_pending', 'review_published', 'review_hidden'] as const
+export const STAFF_NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
+  'refund_processed', 'refund_failed', 'review_pending'] as const
+type StaffKind = typeof STAFF_NOTIFICATION_KINDS[number]
+
+const NOTIFICATION_SELECT = 'id, recipient, kind, hotel_id, booking_reference, title, body, link, source, metadata, read_at, created_at'
+
+async function unreadCount(db: SupabaseClient, userId: string) {
+  const res = await db.from('notifications').select('id', { count: 'exact', head: true }).eq('user_id', userId).is('read_at', null)
+  if (res.error) throw fromDb(res.error, 'notifications')
+  return res.count ?? 0
+}
+
+/** The caller's inbox, newest first: ?limit=1..100 (default 30), ?unread=true for unread only. */
+app.get('/notifications', async (c) => {
+  const { token, user } = await requireUser(c)
+  const db = clientFor(token)
+  const limit = intParam(c, 'limit', 30, 1, 100)
+  const unread = c.req.query('unread')
+  if (unread !== undefined && unread !== 'true' && unread !== 'false') throw new ApiError(400, '"unread" must be true or false')
+  let q = db.from('notifications').select(NOTIFICATION_SELECT).eq('user_id', user.id).order('created_at', { ascending: false }).limit(limit)
+  if (unread === 'true') q = q.is('read_at', null)
+  const [rows, count] = await Promise.all([q, unreadCount(db, user.id)])
+  later(sweepExpiredHolds())
+  return c.json(keysToCamel({ items: must(rows, 'notifications'), unread_count: count }))
+})
+
+/** Mark read: { ids: [...] } (up to 100), or {} for all of them. */
+app.post('/notifications/read', async (c) => {
+  const { token, user } = await requireUser(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['ids'])
+  let ids: string[] | null = null
+  if (body.ids !== undefined) {
+    if (!Array.isArray(body.ids) || body.ids.length > 100 || !body.ids.every((x) => typeof x === 'string' && UUID.test(x))) {
+      throw new ApiError(400, '"ids" must be a list of up to 100 notification ids')
+    }
+    ids = body.ids as string[]
+  }
+  const db = clientFor(token)
+  let q = db.from('notifications').update({ read_at: new Date().toISOString() }).eq('user_id', user.id).is('read_at', null)
+  if (ids) q = q.in('id', ids)
+  const done = must(await q.select('id'), 'notifications') as { id: string }[]
+  return c.json(keysToCamel({ updated: done.length, unread_count: await unreadCount(db, user.id) }))
+})
+
+app.delete('/notifications/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Notification id must be a UUID')
+  const { token, user } = await requireUser(c)
+  const db = clientFor(token)
+  const gone = must(await db.from('notifications').delete().eq('id', id).select('id'), 'notification') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Notification not found (it may already have been cleared)')
+  return c.json(keysToCamel({ removed: id, unread_count: await unreadCount(db, user.id) }))
+})
+
+interface StaffRow { id: string; email: string; full_name: string; role: Role; hotels: { hotel: { id: string; name: string } | null }[] }
+
+async function staffSettings(db: SupabaseClient, onlyId?: string) {
+  let q = db.from('admins').select('id, email, full_name, role, hotels:admin_hotels(hotel:hotels(id, name))').order('role').order('full_name')
+  if (onlyId) q = q.eq('id', onlyId)
+  const [staff, settings] = await Promise.all([q, db.from('staff_notification_settings').select('admin_id, kind, enabled')])
+  const rows = must(settings, 'notification settings') as { admin_id: string; kind: StaffKind; enabled: boolean }[]
+  return (must(staff, 'staff') as unknown as StaffRow[]).map((a) => ({
+    ...keysToCamel({ id: a.id, email: a.email, full_name: a.full_name, role: a.role,
+      hotels: a.role === 'main_admin' ? null : a.hotels.flatMap((h) => (h.hotel ? [h.hotel] : [])) }) as Record<string, unknown>,
+    // keyed by event name (not camelCased: these are values elsewhere); no row = on
+    events: Object.fromEntries(STAFF_NOTIFICATION_KINDS.map((k) => [k, rows.find((r) => r.admin_id === a.id && r.kind === k)?.enabled ?? true])),
+  }))
+}
+
+/** Which events notify which staff. The main admin sees everyone; a hotel admin sees their own row. */
+app.get('/admin/notification-settings', async (c) => {
+  const { db, role, user } = await requireStaff(c)
+  const staff = await staffSettings(db, role === 'main_admin' ? undefined : user.id)
+  return c.json({ kinds: STAFF_NOTIFICATION_KINDS, canEdit: role === 'main_admin', staff })
+})
+
+/** Switch one event on or off for one staff member: { adminId, kind, enabled }. Main admin only. */
+app.put('/admin/notification-settings', async (c) => {
+  const { db, user } = await requireMainAdmin(c, 'change who gets notified')
+  const body = await jsonBody(c)
+  onlyFields(body, ['adminId', 'kind', 'enabled'])
+  if (typeof body.adminId !== 'string' || !UUID.test(body.adminId)) throw new ApiError(400, '"adminId" must be a staff member\'s id')
+  if (!STAFF_NOTIFICATION_KINDS.includes(body.kind as StaffKind)) {
+    throw new ApiError(400, `"kind" must be one of: ${STAFF_NOTIFICATION_KINDS.join(', ')}`)
+  }
+  if (typeof body.enabled !== 'boolean') throw new ApiError(400, '"enabled" must be true or false')
+  const target = must(await db.from('admins').select('id').eq('id', body.adminId).maybeSingle(), 'staff member')
+  if (!target) throw new ApiError(404, 'Staff member not found')
+  must(await db.from('staff_notification_settings').upsert(
+    { admin_id: body.adminId, kind: body.kind, enabled: body.enabled, updated_by: user.id }, { onConflict: 'admin_id,kind' },
+  ), 'notification settings')
+  const [row] = await staffSettings(db, body.adminId)
+  return c.json(row)
 })
 
 // --- reviews ----------------------------------------------------------------------

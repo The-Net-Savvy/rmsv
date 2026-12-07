@@ -1160,6 +1160,127 @@ x12 = await keep12('authenticated', U.alice, `delete from reviews where id = $1`
 check('the author can delete their review', x12.ok && x12.affected === 1)
 await db.exec('rollback to savepoint reviews12')
 
+// --- Stage 13: notifications ----------------------------------------------------------------------
+await db.exec('savepoint notify13')
+await db.exec('delete from notifications') // earlier sections raised some; start from an empty inbox
+const inbox13 = async (uid, kind) => (await db.query(`select * from notifications where user_id = $1 and ($2::text is null or kind = $2) order by created_at`,
+  [uid, kind ?? null])).rows
+const g13 = { name: 'Alice Guest', email: 'alice@example.com', phone: '+1 415 555 0100' }
+const paid13 = async (from, to, rooms, client, sub = U.alice) => {
+  const h = (await hold8(from, to, rooms, rooms, [], client, sub)).v
+  const p = (await pay10(h.hold_group, client, g13, [], sub)).v
+  return { h, p }
+}
+
+// confirmed
+let n13 = await paid13(1000, 1002, 2, 'notify-browser-1')
+await confirm10(n13.p.reference, n13.p.amount_subunit)
+const ref13 = n13.h.references[0]
+let mine13 = await inbox13(U.alice, 'booking_confirmed')
+check('a confirmed booking notifies the guest once for all its rooms', mine13.length === 1 && mine13[0].recipient === 'guest'
+  && mine13[0].link === `/booking/${mine13[0].booking_reference}` && n13.h.references.includes(mine13[0].booking_reference), JSON.stringify(mine13.map((x) => x.booking_reference)))
+check('… tagged with its source, and no toast (the checkout page already says so)', mine13[0]?.source === 'db:bookings.confirmed' && mine13[0]?.metadata?.suppress_toast === true)
+let staff13 = await inbox13(U.main, 'booking_confirmed')
+check('… and the main admin', staff13.length === 1 && staff13[0].recipient === 'staff' && /Alice Guest booked 2 rooms/.test(staff13[0].body) && !staff13[0].metadata.suppress_toast, staff13[0]?.body)
+check("… but not a hotel admin of another hotel", (await inbox13(U.ekoAdmin)).length === 0)
+
+// reading and marking read
+let x13 = await attempt('authenticated', U.alice, `select id, kind from notifications`)
+check('a guest reads their own notifications', x13.ok && x13.rows.length === 1)
+x13 = await attempt('authenticated', U.bob, `select id from notifications`)
+check("… nobody else's", x13.ok && x13.rows.length === 0)
+x13 = await attempt('anon', null, `select id from notifications`)
+check('anon cannot read notifications', !x13.ok && x13.code === '42501', x13.code)
+x13 = await keep12('authenticated', U.alice, `update notifications set read_at = now() where id = $1`, [mine13[0].id])
+check('a guest marks their notification read', x13.ok && x13.affected === 1)
+x13 = await attempt('authenticated', U.alice, `update notifications set title = 'Hacked' where id = $1`, [mine13[0].id])
+check('… but cannot change what it says (42501)', !x13.ok && x13.code === '42501', x13.code)
+x13 = await attempt('authenticated', U.bob, `update notifications set read_at = now() where id = $1`, [mine13[0].id])
+check("… or mark someone else's", x13.ok && x13.affected === 0)
+x13 = await attempt('authenticated', U.alice, `insert into notifications (user_id, recipient, kind, title, source, dedupe_key) values ($1, 'guest', 'booking_confirmed', 'Fake', 'db:x.y', 'fake')`, [U.alice])
+check('nobody writes notifications from the browser (42501)', !x13.ok && x13.code === '42501', x13.code)
+
+// cancelled by the guest: they get it without a toast (they did it), staff get it with one
+await rpc8(`select cancel_booking($1, null)`, [ref13], U.alice)
+mine13 = await inbox13(U.alice, 'booking_cancelled')
+check('a cancellation notifies the guest, without a toast when they cancelled it themselves', mine13.length === 1 && mine13[0].metadata.suppress_toast === true
+  && mine13[0].actor_id === U.alice && /cancelled by you/.test(mine13[0].body), JSON.stringify(mine13[0]?.metadata))
+staff13 = await inbox13(U.main, 'booking_cancelled')
+check('… and staff, with a toast', staff13.length === 1 && !staff13[0].metadata.suppress_toast && /cancelled by the guest/.test(staff13[0].body), staff13[0]?.body)
+
+// refund processed
+const f13 = (await rpc8(`select coalesce(jsonb_agg(c), '[]') from claim_refunds(10) c`)).v
+for (const f of f13) await rpc8(`select update_refund($1, 'processed', 'rf_13')`, [f.reference])
+const refunds13 = (await db.query(`select count(*)::int n from refunds where booking_reference = any($1)`, [n13.h.references])).rows[0].n
+check('each processed refund notifies the guest and staff', refunds13 > 0 && (await inbox13(U.alice, 'refund_processed')).length === refunds13
+  && (await inbox13(U.main, 'refund_processed')).length === refunds13, `${refunds13} ${f13.length}`)
+
+// payment failed, and abandoned (no notice)
+n13 = await paid13(1010, 1011, 1, 'notify-browser-2')
+await rpc8(`select fail_payment($1, 'failed', 'Declined by the bank')`, [n13.p.reference])
+mine13 = await inbox13(U.alice, 'payment_failed')
+check('a declined payment notifies the guest (no toast: the page shows it) and staff', mine13.length === 1 && mine13[0].metadata.suppress_toast === true
+  && /Declined by the bank/.test(mine13[0].body) && (await inbox13(U.main, 'payment_failed')).length === 1, mine13[0]?.body)
+const ab13 = (await pay10(n13.h.hold_group, 'notify-browser-2', g13, [], U.alice)).v
+await rpc8(`select fail_payment($1, 'abandoned')`, [ab13.reference])
+check('… closing the payment window is not a failure', (await inbox13(U.alice, 'payment_failed')).length === 1)
+
+// holds that run out after the guest started paying
+x13 = await attempt('authenticated', U.alice, `select sweep_expired_holds()`)
+check('only the server runs the hold sweep', !x13.ok && x13.code === '42501', x13.code)
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [n13.h.hold_group])
+const quiet13 = (await hold8(1020, 1021, 1, 1, [], 'notify-browser-3', U.alice)).v // never paid
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [quiet13.hold_group])
+const rel13 = await paid13(1030, 1031, 1, 'notify-browser-4')
+await rpc8(`select release_hold($1, $2)`, [rel13.h.hold_group, 'notify-browser-4'], U.alice)
+await db.query(`update bookings set hold_expires_at = now() - interval '1 minute' where hold_group = $1`, [rel13.h.hold_group])
+x13 = await rpc8(`select sweep_expired_holds()`)
+mine13 = await inbox13(U.alice, 'hold_expired')
+check('an expired hold the guest had started paying for is notified once', x13.ok && x13.v === 1 && mine13.length === 1
+  && mine13[0].booking_reference === n13.h.references[0] && mine13[0].source === 'job:holds.sweep', `${x13.v} ${x13.message ?? ''} ${JSON.stringify(mine13.map((m) => m.booking_reference))}`)
+check('… holds never paid for, or released by the guest, stay silent', !mine13.some((m) => [quiet13.references[0], rel13.h.references[0]].includes(m.booking_reference)))
+check('… staff hear about it too', (await inbox13(U.main, 'hold_expired')).length === 1)
+check('… and a second sweep adds nothing', (await rpc8(`select sweep_expired_holds()`)).v === 0)
+
+// staff settings: the main admin decides; a hotel admin only reads their own row
+x13 = await keep12('authenticated', U.ekoAdmin, `insert into staff_notification_settings (admin_id, kind, enabled) values ($1, 'review_pending', false)`, [U.ekoAdmin])
+check('a hotel admin cannot change notification settings (42501)', !x13.ok && x13.code === '42501', x13.code)
+x13 = await keep12('authenticated', U.main, `insert into staff_notification_settings (admin_id, kind, enabled, updated_by) values ($1, 'review_pending', false, $2)`, [U.ekoAdmin, U.main])
+check('the main admin switches an event off for a hotel admin', x13.ok && x13.affected === 1, x13.message)
+x13 = await attempt('authenticated', U.ekoAdmin, `select kind, enabled from staff_notification_settings`)
+check('… who sees their own settings', x13.ok && x13.rows.length === 1 && x13.rows[0].enabled === false)
+x13 = await keep12('authenticated', U.main, `insert into staff_notification_settings (admin_id, kind, enabled) values ($1, 'review_published', true)`, [U.ekoAdmin])
+check('guest-only events are not staff settings (23514)', !x13.ok && x13.code === '23514', x13.code)
+
+// reviews: waiting → staff (as their settings say); published → the guest
+const stay13 = (await db.query(`insert into bookings (hotel_id, room_id, user_id, guest_name, guest_email, check_in, check_out, status_id, hold_group)
+  values ($1, $2, $3, 'Alice Guest', 'alice@example.com', current_date - 30, current_date - 28, 3, gen_random_uuid()) returning id`, [ekoRoom.hotel_id, ekoRoom.id, U.alice])).rows[0]
+x13 = await keep12('authenticated', U.alice, `insert into reviews (booking_id, hotel_id, user_id, rating, title) values ($1, $2, $3, 4, 'Nice') returning id`, [stay13.id, eko.id, U.alice])
+const rev13 = x13.rows?.[0]?.id
+check('a new review notifies staff who have it switched on', (await inbox13(U.main, 'review_pending')).length === 1
+  && (await inbox13(U.ekoAdmin, 'review_pending')).length === 0, x13.message)
+await keep12('authenticated', U.main, `update staff_notification_settings set enabled = true where admin_id = $1 and kind = 'review_pending'`, [U.ekoAdmin])
+await keep12('authenticated', U.alice, `update reviews set body = 'Better than I said' where id = $1`, [rev13])
+staff13 = await inbox13(U.ekoAdmin, 'review_pending')
+check('… switched back on, an edit reaches the hotel admin', staff13.length === 1 && staff13[0].title === 'Edited review to check', JSON.stringify(staff13.map((x) => x.title)))
+await keep12('authenticated', U.ekoAdmin, `update reviews set status = 'approved', moderation_note = 'Thank you!' where id = $1`, [rev13])
+mine13 = await inbox13(U.alice, 'review_published')
+check('publishing a review tells its author, with the note and a link to the hotel', mine13.length === 1 && /Thank you!/.test(mine13[0].body)
+  && mine13[0].link === '/hotels/eko-bay-suites' && mine13[0].actor_id === U.ekoAdmin, JSON.stringify(mine13[0]))
+
+// bookings without an account notify no guest
+const before13 = (await db.query(`select count(*)::int n from notifications where recipient = 'guest'`)).rows[0].n
+const anon13 = (await hold8(1040, 1041, 1, 1, [], 'notify-browser-5')).v
+const anonPay13 = (await pay10(anon13.hold_group, 'notify-browser-5', { name: 'Walk In', email: 'walkin@example.com', phone: '+1 415 555 0199' })).v
+await confirm10(anonPay13.reference, anonPay13.amount_subunit)
+check('a booking made without signing in notifies staff only', (await db.query(`select count(*)::int n from notifications where recipient = 'guest'`)).rows[0].n === before13
+  && (await db.query(`select count(*)::int n from notifications where user_id = $2 and booking_reference = $1`, [anon13.references[0], U.main])).rows[0].n === 1)
+
+const pub13 = await one(`select exists (select 1 from pg_publication where pubname = 'supabase_realtime') p,
+  exists (select 1 from pg_publication_tables where pubname = 'supabase_realtime' and tablename = 'notifications') t`)
+check('notifications are published to Realtime (when Realtime exists)', !pub13.p || pub13.t)
+await db.exec('rollback to savepoint notify13')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

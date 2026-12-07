@@ -8,6 +8,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { latency, staffToken } from './api'
 import { customerAuth, staffAuth } from './auth'
 import { demoCatalog } from './content-api'
+import { demoNotifyGuest, demoNotifyStaff } from './demo-notifications'
 import { readDemoReviews, shortName, writeDemoReviews, type DemoReview } from './demo-reviews'
 import { demoMyBookings } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
@@ -75,6 +76,22 @@ const toStaff = (r: DemoReview & { guestName?: string }): StaffReview => ({
   moderator: r.moderatedBy ? { fullName: staffAuth.user?.id === r.moderatedBy ? staffAuth.user.name : 'Staff' } : null,
 })
 
+/** As the reviews trigger: staff hear about new and edited reviews; the author hears when it is published or hidden. */
+function demoReviewNotices(r: DemoReview, event: 'new' | 'edited' | 'moderated') {
+  const hotel = hotelRef(r.hotelId)
+  if (event !== 'moderated') {
+    demoNotifyStaff({ kind: 'review_pending', hotelId: r.hotelId, bookingReference: r.stayReference || null, link: '/dashboard/reviews',
+      title: event === 'new' ? 'New review to check' : 'Edited review to check', source: 'db:reviews.pending', dedupeKey: `review_pending:${r.id}:${r.updatedAt}`,
+      body: `${r.rating} star${r.rating === 1 ? '' : 's'} for ${hotel.name}${r.title ? `: "${r.title.slice(0, 80)}"` : ''}.` })
+  } else if (r.status !== 'pending') {
+    const published = r.status === 'approved'
+    demoNotifyGuest(r.userId, { kind: published ? 'review_published' : 'review_hidden', hotelId: r.hotelId, bookingReference: r.stayReference || null,
+      title: published ? 'Your review is live' : 'Your review was hidden', link: published ? `/hotels/${hotel.slug}` : '/account/bookings',
+      source: 'db:reviews.moderated', dedupeKey: `review_${r.status}:${r.id}:${r.moderatedAt}`,
+      body: `${published ? `Your review of ${hotel.name} is on its page.` : `The hotel hid your review of ${hotel.name}.`}${r.moderationNote ? ` Note from the hotel: ${r.moderationNote}` : ''}` })
+  }
+}
+
 function ownDemoReview(id: string) {
   const user = guest()
   const all = readDemoReviews()
@@ -117,6 +134,7 @@ const localReviews: ReviewsApi = {
       ...clean(draft), status: 'pending', moderationNote: null, moderatedAt: null, moderatedBy: null, createdAt: now, updatedAt: now,
     }
     writeDemoReviews([row, ...all])
+    demoReviewNotices(row, 'new')
     return latency(toMine(row))
   },
   async update(id, draft) {
@@ -126,6 +144,7 @@ const localReviews: ReviewsApi = {
     const r = { ...all[i]!, ...clean(draft), status: 'pending' as const, moderationNote: null, moderatedAt: null, moderatedBy: null, updatedAt: new Date().toISOString() }
     all[i] = r
     writeDemoReviews(all)
+    demoReviewNotices(r, 'edited')
     return latency(toMine(r))
   },
   async remove(id) {
@@ -152,6 +171,7 @@ const localReviews: ReviewsApi = {
     const r = { ...all[i]!, status, moderationNote: text, moderatedAt: new Date().toISOString(), moderatedBy: staffAuth.user!.id }
     all[i] = r
     writeDemoReviews(all)
+    demoReviewNotices(r, 'moderated')
     return latency(toStaff(r))
   },
 }

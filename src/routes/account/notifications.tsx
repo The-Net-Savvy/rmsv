@@ -1,12 +1,15 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Bell, CalendarCheck, CalendarX, RotateCcw, type LucideIcon } from 'lucide-react'
+import { Bell, CalendarCheck, CalendarX, CheckCheck, RotateCcw, type LucideIcon } from 'lucide-react'
+import { NotificationItem } from '../../components/NotificationBell'
 import { ToneBadge, type StatusTone } from '../../components/shared/StatusBadge'
-import { Card, ErrorNote, Skeleton } from '../../components/ui'
+import { Button, Card, ErrorNote, Skeleton } from '../../components/ui'
 import { myNotificationsQuery } from '../../lib/account-api'
 import { useAuth } from '../../lib/auth'
+import { useNotifications } from '../../lib/notifications'
 import type { SentEmail, SentEmailKind } from '../../lib/types'
-import { moneyExact } from '../../lib/utils'
+import { cn, moneyExact } from '../../lib/utils'
 import { AccountHeading } from './layout'
 
 const KIND: Record<SentEmailKind, { title: string; icon: LucideIcon; tone: string }> = {
@@ -20,16 +23,60 @@ const STATUS: Record<SentEmail['status'], { label: string; tone: StatusTone }> =
 }
 const when = (iso: string) => new Date(iso).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
 
-/** Account → Notifications: the emails we've sent about this account's bookings. */
+/** Account → Notifications: live updates (Stage 13) and the emails we've sent about this account's bookings. */
 export function NotificationsPage() {
+  const [tab, setTab] = useState<'updates' | 'emails'>('updates')
+  const { unreadCount } = useNotifications()
+  return (
+    <>
+      <AccountHeading title="Notifications" subtitle="Updates about your bookings, payments and reviews, newest first.">
+        <Link to="/account/settings" className="text-sm font-semibold text-primary hover:underline">Email preferences</Link>
+      </AccountHeading>
+      <div role="tablist" aria-label="Notifications" className="mb-5 inline-flex rounded-2xl bg-surface-2 p-1">
+        {(['updates', 'emails'] as const).map((t) => (
+          <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}
+            className={cn('rounded-xl px-4 py-2 text-sm font-semibold transition', tab === t ? 'bg-surface text-strong shadow-sm' : 'text-muted hover:text-text')}>
+            {t === 'updates' ? 'Updates' : 'Emails'}{t === 'updates' && unreadCount > 0 && <span className="ml-1 text-primary">{unreadCount}</span>}
+          </button>
+        ))}
+      </div>
+      {tab === 'updates' ? <Updates /> : <Emails />}
+    </>
+  )
+}
+
+function Updates() {
+  const { items, unreadCount, loading, error, markRead, remove, open } = useNotifications()
+  if (error) return <ErrorNote>{error.message}</ErrorNote>
+  if (loading) return <Skeleton className="h-64 rounded-3xl" />
+  if (!items.length) {
+    return (
+      <Card className="p-10 text-center">
+        <Bell className="mx-auto size-9 text-primary" />
+        <p className="mt-3 font-semibold text-strong">No updates yet</p>
+        <p className="mt-1 text-sm text-muted">Confirmations, cancellations, refunds and news about your reviews appear here as they happen.</p>
+      </Card>
+    )
+  }
+  return (
+    <Card className="p-2">
+      <div className="flex items-center justify-between px-3 py-2">
+        <p className="text-sm text-muted">{unreadCount ? `${unreadCount} unread` : 'All read'}</p>
+        <Button size="sm" variant="ghost" disabled={!unreadCount} onClick={() => markRead()}><CheckCheck className="size-4" />Mark all read</Button>
+      </div>
+      <div className="space-y-1">
+        {items.map((n) => <NotificationItem key={n.id} n={n} onOpen={() => open(n)} onRemove={() => remove(n.id)} />)}
+      </div>
+    </Card>
+  )
+}
+
+function Emails() {
   const { user } = useAuth()
   const { data, error, isPending } = useQuery(myNotificationsQuery(user?.id))
 
   return (
     <>
-      <AccountHeading title="Notifications" subtitle="Emails about your bookings, newest first.">
-        <Link to="/account/settings" className="text-sm font-semibold text-primary hover:underline">Email preferences</Link>
-      </AccountHeading>
       {data?.emailMode === 'log' && (
         <p className="mb-4 rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">
           Email sending isn't set up on this server yet, so these messages were recorded but not delivered.

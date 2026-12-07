@@ -695,3 +695,44 @@ export type PaymentOutcome = 'success' | 'failed' | 'closed'
 export type PaymentResult =
   | { status: 'paid'; booking: BookingConfirmation; alreadyConfirmed: boolean }
   | { status: 'pending' }
+
+/* ---------------------------------------------------------------- notifications (Stage 13) */
+
+export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
+  | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden'
+/** The events staff can be notified about (the main admin switches them per staff member). */
+export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden'>
+export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
+  'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending',
+]
+
+/** One in-app notification. Written only by the server (database triggers) or the demo backend. */
+export interface AppNotification {
+  id: string
+  recipient: 'guest' | 'staff'
+  kind: NotificationKind
+  hotelId: string | null
+  bookingReference: string | null
+  title: string
+  body: string
+  /** An app path to open, e.g. /booking/RV-1A2B3C4D. */
+  link: string | null
+  /** What raised it, e.g. db:bookings.confirmed or job:holds.sweep. */
+  source: string
+  /** suppressToast: the recipient caused it or is on the page that already says so. */
+  metadata: { suppressToast?: boolean } & Record<string, unknown>
+  readAt: string | null
+  createdAt: string
+}
+export interface NotificationInbox { items: AppNotification[]; unreadCount: number }
+
+export interface StaffNotificationRow {
+  id: string
+  email: string
+  fullName: string
+  role: Role
+  /** null = every hotel (main admin). */
+  hotels: { id: string; name: string }[] | null
+  events: Record<StaffNotificationKind, boolean>
+}
+export interface StaffNotificationSettings { kinds: StaffNotificationKind[]; canEdit: boolean; staff: StaffNotificationRow[] }

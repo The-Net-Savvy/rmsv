@@ -69,6 +69,10 @@ plain text input). Never block a page because a key is missing.
 - Reviews (Stage 12): only the guest of a checked-out stay, once per stay (`hold_group`). New and edited
   reviews are `pending`; staff of the hotel (`app.manages_hotel`) approve or hide them, never edit the words;
   guests never set a status (trigger). Public reads and ratings (`hotels_full`) use approved reviews only.
+- Notifications (Stage 13): create them in Postgres with `app.notify` / `app.notify_staff` (dedupe key, a
+  `source` tag like `db:bookings.confirmed` or `job:holds.sweep`); never insert them from the client. Staff
+  get only events for hotels they manage that `staff_notification_settings` leaves on. Pages that already
+  told the person rely on `suppress_toast`; the client delivers through `NotificationProvider` (`lib/notifications.tsx`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

@@ -3,6 +3,8 @@ import { Link, Outlet } from '@tanstack/react-router'
 import { Heart, Hotel, Rows3, Sparkles, UserRound, X } from 'lucide-react'
 import { Logo, ThemeToggle } from '../ui'
 import { useAuth } from '../../lib/auth'
+import { NotificationProvider } from '../../lib/notifications'
+import { NotificationBell } from '../NotificationBell'
 import { useCompare } from '../../lib/compare'
 import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
@@ -34,7 +36,7 @@ function Count({ n }: { n: number }) {
   return <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-bold leading-5 text-white">{n}</span>
 }
 
-const navLink = 'inline-flex items-center gap-2 rounded-2xl px-3 py-2.5 text-sm font-medium text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
+const navLink = 'inline-flex items-center gap-2 rounded-2xl px-2 py-2.5 sm:px-3 text-sm font-medium text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
 
 export function PublicLayout() {
   const { user } = useAuth()
@@ -42,10 +44,11 @@ export function PublicLayout() {
   const { ids: comparing } = useCompare()
 
   return (
+    <NotificationProvider audience="customer">
     <div className="flex min-h-screen flex-col">
       <PromoBanner />
       <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
-        <div className="mx-auto flex max-w-7xl items-center gap-2 px-4 py-3 sm:px-8">
+        <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto"><Logo /></Link>
           <nav aria-label="Main" className="flex items-center gap-1">
             <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>
@@ -56,7 +59,9 @@ export function PublicLayout() {
               <Heart className="size-4" /><span className="hidden sm:inline">Wishlist</span><Count n={saved.length} />
             </Link>
           </nav>
-          <ThemeToggle />
+          {/* On phones a signed-in guest has the bell instead; the theme is also under Account → Settings. */}
+          <ThemeToggle className={user ? 'max-sm:hidden' : undefined} />
+          {user && <NotificationBell allTo="/account/notifications" />}
           {user ? (
             <Link to="/account" aria-label="Your account" className="inline-flex h-11 items-center gap-2 rounded-2xl border border-border bg-surface px-3 text-sm font-semibold text-text hover:border-border-strong">
               <UserRound className="size-4" /><span className="hidden max-w-28 truncate md:inline">{user.name.split(' ')[0]}</span>
@@ -74,6 +79,7 @@ export function PublicLayout() {
       </main>
       <Footer />
     </div>
+    </NotificationProvider>
   )
 }
 
