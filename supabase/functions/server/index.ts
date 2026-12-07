@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.10.0'
+export const VERSION = '0.10.1'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -104,6 +104,10 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVP01':
     case 'RVP02':
     case 'RVC01': return new ApiError(409, err.message ?? 'That payment option is not available')
+    // Cancellations (Stage 10b): already checked in, too late online, or reopening a refunded booking.
+    case 'RVB01':
+    case 'RVB02':
+    case 'RVB03': return new ApiError(409, err.message ?? 'This booking can no longer be changed')
     case 'RVH03':
     case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
     // Our availability functions raise these with a message meant for people.
@@ -485,7 +489,7 @@ async function findHotel(db: SupabaseClient, idOrSlug: string) {
 
 const SETTINGS_SELECT = 'check_in_time, check_out_time, infant_max_age, child_max_age, min_check_in_age, ' +
   'cancellation_policy, house_rules, pets_allowed, smoking_allowed, infant_fee, child_fee, teen_fee, tax_rate, tax_label, ' +
-  'accept_pay_at_hotel, accept_online_payment, extra, updated_at'
+  'accept_pay_at_hotel, accept_online_payment, free_cancellation_hours, late_cancellation_refund_percent, extra, updated_at'
 
 /** Times come back as "15:00:00"; the API speaks "15:00". */
 function shapeSettings(row: Row | null) {
@@ -752,6 +756,7 @@ app.post('/holds/:group/checkout', async (c) => {
   const clientId = clientIdFrom(body.clientId, !auth)
   const res = await clientFor(auth?.token).rpc('complete_checkout', { p_group: group, p_client_id: clientId, ...checkoutArgs(body) })
   const booking = must(res, 'hold') as Row
+  later(sendQueuedEmails())
   return c.json(keysToCamel(booking), booking.already_confirmed ? 200 : 201)
 })
 
@@ -906,7 +911,10 @@ async function confirmPaid(reference: string, amountSubunit: number | null, curr
   const res = await admin.rpc('confirm_paid_hold', {
     p_reference: reference, p_amount_subunit: amountSubunit, p_currency: currency, p_provider_reference: providerRef,
   })
-  return must(res, 'payment') as unknown as ConfirmResult
+  const result = must(res, 'payment') as unknown as ConfirmResult
+  // Paid but not booked queues a full refund; a confirmation queues an email.
+  later(result.outcome === 'needs_refund' ? processRefunds().then(() => sendQueuedEmails()) : sendQueuedEmails())
+  return result
 }
 
 function paidAnswer(c: Context, r: ConfirmResult, reference: string) {
@@ -976,6 +984,9 @@ app.post('/webhooks/paystack', async (c) => {
   } catch {
     throw new ApiError(400, 'Webhook body must be JSON')
   }
+  if (event.event === 'refund.processed' || event.event === 'refund.failed') {
+    return c.json({ received: true, ...(await refundEvent(event.event, event.data as RefundEventData)) })
+  }
   const ref = event.data?.reference?.toUpperCase() ?? ''
   if (event.event !== 'charge.success' || !PAYMENT_REF.test(ref)) return c.json({ received: true, handled: false })
   try {
@@ -986,6 +997,226 @@ app.post('/webhooks/paystack', async (c) => {
     if (e instanceof ApiError && e.status === 404) return c.json({ received: true, handled: false })
     throw e
   }
+})
+
+// --- cancellations, refunds and emails (Stage 10b) ----------------------------------------------
+//
+// Postgres decides everything: cancel_booking (or a desk status change) cancels and queues refunds and
+// emails. This server only carries them out: refunds go to Paystack (or are simulated for simulated
+// payments), emails go to Resend (or are logged when RESEND_API_KEY is missing). Both queues are
+// claimed with SKIP LOCKED, so overlapping runs never send twice.
+
+const REFUND_REF = /^RVR-[0-9A-F]{20}$/
+const BOOKING_REF = /^RV-[0-9A-F]{8}$/
+
+/** Run work after the response when the runtime allows it; errors are logged, never thrown at the guest. */
+function later(work: Promise<unknown>) {
+  const guarded = work.catch((e) => console.error('Background work failed', e))
+  const rt = (globalThis as { EdgeRuntime?: { waitUntil(p: Promise<unknown>): void } }).EdgeRuntime
+  rt?.waitUntil(guarded)
+}
+
+interface ClaimedRefund {
+  reference: string; amount: number; amount_subunit: number; currency: string; provider: 'paystack' | 'simulated'
+  payment_reference: string; payment_provider_reference: string | null; reason: string
+}
+
+/**
+ * Send queued refunds. Service role: guests and staff can't move a refund on themselves; this server
+ * does it after Paystack answers. Simulated payments get simulated refunds (no money ever moved).
+ */
+export async function processRefunds(limit = 10): Promise<{ processed: number; sent: number; failed: number }> {
+  const claimed = must(await admin.rpc('claim_refunds', { p_limit: limit }), 'refunds') as unknown as ClaimedRefund[]
+  const out = { processed: 0, sent: 0, failed: 0 }
+  for (const r of claimed ?? []) {
+    let status: 'processed' | 'processing' | 'failed' = 'failed'
+    let providerRef: string | null = null
+    let reason: string | null = null
+    if (r.provider === 'simulated') {
+      status = 'processed'
+      providerRef = `sim_${r.reference}`
+    } else if (!PAYSTACK_SECRET()) {
+      reason = 'PAYSTACK_SECRET_KEY is missing, so the refund could not be sent: retry once it is set'
+    } else {
+      try {
+        const res = await paystack<{ id?: number; status?: string }>('/refund', {
+          method: 'POST',
+          body: JSON.stringify({
+            transaction: r.payment_provider_reference ?? r.payment_reference, amount: Number(r.amount_subunit),
+            currency: r.currency, merchant_note: r.reason.slice(0, 200),
+          }),
+        })
+        providerRef = res.id ? String(res.id) : null
+        status = res.status === 'processed' ? 'processed' : 'processing'
+      } catch (e) {
+        reason = e instanceof Error ? e.message : 'Paystack refused the refund'
+      }
+    }
+    must(await admin.rpc('update_refund', { p_reference: r.reference, p_status: status, p_provider_reference: providerRef, p_reason: reason }), 'refund')
+    out[status === 'processing' ? 'sent' : status]++
+  }
+  return out
+}
+
+interface RefundEventData { id?: number; status?: string; transaction_reference?: string; refund_reference?: string; amount?: number }
+
+/** Paystack's refund.processed / refund.failed: match the refund by the id Paystack gave when it was sent. */
+async function refundEvent(kind: string, data: RefundEventData | undefined) {
+  if (!data?.id) return { handled: false }
+  // Service role: the webhook has no user; it was authenticated by its signature.
+  const row = must(await admin.from('refunds').select('reference, status').eq('provider_reference', String(data.id)).maybeSingle(), 'refund') as
+    { reference: string; status: string } | null
+  if (!row) return { handled: false }
+  const status = kind === 'refund.processed' ? 'processed' : 'failed'
+  must(await admin.rpc('update_refund', { p_reference: row.reference, p_status: status, p_reason: status === 'failed' ? 'Paystack could not complete the refund' : null }), 'refund')
+  later(sendQueuedEmails())
+  return { handled: true, refund: row.reference, status }
+}
+
+// Emails ------------------------------------------------------------------------------------------
+
+const SITE_URL = () => (env('PUBLIC_SITE_URL') ?? 'http://localhost:5173').replace(/\/$/, '')
+const EMAIL_FROM = () => env('EMAIL_FROM') ?? 'Roomsville <onboarding@resend.dev>'
+export function emailMode(): 'resend' | 'log' {
+  return env('RESEND_API_KEY') ? 'resend' : 'log'
+}
+
+const esc = (s: unknown) => String(s ?? '').replace(/[&<>"']/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]!)
+function fmtMoney(amount: unknown, currency: string) {
+  try {
+    return new Intl.NumberFormat('en', { style: 'currency', currency, currencyDisplay: 'narrowSymbol' }).format(Number(amount))
+  } catch {
+    return `${currency} ${Number(amount).toFixed(2)}`
+  }
+}
+const fmtDay = (d: unknown) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
+
+export interface EmailBooking {
+  reference: string; references: string[]; status: string; payment_status: string; payment_method: string | null
+  hotel: { name: string; check_in_time: string | null }; room_type: { name: string }
+  check_in: string; check_out: string; rooms: number; total: number; currency: string
+  guest: { name: string }; cancellation?: { free_until?: string; late_refund_percent?: number }
+}
+
+/** Subject, HTML and text for one outbox email. The link never carries the guest's email. */
+export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = SITE_URL()) {
+  const link = `${siteUrl}/booking/${encodeURIComponent(b.reference)}`
+  const refs = b.references?.length ? b.references.join(', ') : b.reference
+  const stay = `${fmtDay(b.check_in)} to ${fmtDay(b.check_out)} · ${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}`
+  let subject: string
+  let lines: string[]
+  if (kind === 'booking_confirmed') {
+    subject = `Booking confirmed: ${b.reference} at ${b.hotel.name}`
+    const paid = b.payment_status === 'paid'
+      ? `Paid online: ${fmtMoney(b.total, b.currency)}.`
+      : `Total ${fmtMoney(b.total, b.currency)}, paid at the hotel.`
+    const free = b.cancellation?.free_until ? `Free cancellation until ${new Date(b.cancellation.free_until).toUTCString()}.` : ''
+    lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, paid, free]
+  } else if (kind === 'booking_cancelled') {
+    subject = `Booking cancelled: ${b.reference} at ${b.hotel.name}`
+    const who = payload.cancelled_by === 'guest' ? 'as you asked' : 'by the hotel'
+    const money = b.payment_method === 'online' ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.'
+    lines = [`Hi ${b.guest.name},`, `Booking ${refs} at ${b.hotel.name} was cancelled ${who}.`, stay, money]
+  } else {
+    subject = `Refund of ${fmtMoney(payload.amount, String(payload.currency ?? b.currency))} for ${b.reference}`
+    lines = [`Hi ${b.guest.name},`, `We have refunded ${fmtMoney(payload.amount, String(payload.currency ?? b.currency))} for booking ${refs} at ${b.hotel.name}.`,
+      `Refund reference: ${payload.refund_reference ?? ''}`, 'Your bank may take a few days to show it.']
+  }
+  lines = lines.filter(Boolean)
+  const text = [...lines, '', `Open your booking: ${link}`, '(you will be asked for this email address)'].join('\n')
+  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
+    `<p><a href="${esc(link)}">Open your booking</a> (you will be asked for this email address)</p></div>`
+  return { subject, text, html }
+}
+
+interface OutboxRow { id: string; kind: string; booking_reference: string; to_email: string; payload: Record<string, unknown> }
+
+/** Send queued emails: Resend when RESEND_API_KEY is set, otherwise log them (local dev, demo projects). */
+export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logged: number; failed: number }> {
+  // Service role: the outbox is server-only (guests and staff can read their own rows at most).
+  const rows = must(await admin.rpc('claim_emails', { p_limit: limit }), 'emails') as unknown as OutboxRow[]
+  const out = { sent: 0, logged: 0, failed: 0 }
+  for (const row of rows ?? []) {
+    let status: 'sent' | 'logged' | 'failed' = 'failed'
+    let providerId: string | null = null
+    let error: string | null = null
+    try {
+      const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
+      if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
+      const mail = renderEmail(row.kind, booking, row.payload ?? {})
+      const key = env('RESEND_API_KEY')
+      if (!key) {
+        console.log(`[email:logged] to=${row.to_email} subject="${mail.subject}"\n${mail.text}`)
+        status = 'logged'
+      } else {
+        const res = await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'Idempotency-Key': row.id },
+          body: JSON.stringify({ from: EMAIL_FROM(), to: [row.to_email], subject: mail.subject, html: mail.html, text: mail.text }),
+          signal: AbortSignal.timeout(15_000),
+        })
+        const body = await res.json().catch(() => ({})) as { id?: string; message?: string }
+        if (!res.ok) throw new Error(`Resend answered ${res.status}: ${body.message ?? 'no message'}`)
+        providerId = body.id ?? null
+        status = 'sent'
+      }
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e)
+    }
+    must(await admin.rpc('finish_email', { p_id: row.id, p_status: status, p_provider_id: providerId, p_error: error }), 'email')
+    out[status]++
+  }
+  return out
+}
+
+/**
+ * The guest cancels: POST { email? } (email optional for the signed-in guest who booked). Every room
+ * booked together is cancelled; a paid booking is refunded by the hotel's policy (full inside the free
+ * window, the late percentage after it). 200 with the confirmation, now showing refunds; a repeat
+ * answers alreadyCancelled. Checked in or past check-in time → 409 naming why.
+ */
+app.post('/bookings/:reference/cancel', async (c) => {
+  const reference = c.req.param('reference').toUpperCase()
+  if (!BOOKING_REF.test(reference)) throw new ApiError(400, 'Booking references look like RV-1A2B3C4D')
+  const body = await jsonBody(c)
+  onlyFields(body, ['email'])
+  const email = MAX_TEXT(body.email, 'email', 254)?.trim() || null
+  const auth = await verifyUserToken(c)
+  if (!email && !auth) throw new ApiError(400, 'Enter the email address the booking was made with')
+  const db = clientFor(auth?.token)
+  const res = must(await db.rpc('cancel_booking', { p_reference: reference, p_email: email }), 'booking') as Row
+  // Send the refunds now, so the answer can say whether they went through; emails can follow.
+  await processRefunds().catch((e) => console.error('Refunds failed', e))
+  later(sendQueuedEmails())
+  const fresh = must(await db.rpc('find_booking', { p_reference: reference, p_email: email }), 'booking') as Row
+  return c.json(keysToCamel({ ...fresh, already_cancelled: res.already_cancelled, refund_percent: res.refund_percent ?? null }))
+})
+
+/** Staff: put a failed (or stuck) refund back in the queue and try it now. */
+app.post('/admin/refunds/:reference/retry', async (c) => {
+  const reference = c.req.param('reference').toUpperCase()
+  if (!REFUND_REF.test(reference)) throw new ApiError(400, 'Refund references look like RVR- followed by 20 letters and digits')
+  const { db } = await requireStaff(c)
+  // RLS: a hotel admin only sees their own hotels' refunds.
+  const row = must(await db.from('refunds').select('reference, status').eq('reference', reference).maybeSingle(), 'refund') as { status: string } | null
+  if (!row) throw new ApiError(404, 'Refund not found (or it belongs to a hotel you do not manage)')
+  if (row.status === 'processed') throw new ApiError(409, `Refund ${reference} was already processed`)
+  if (row.status !== 'pending') {
+    // Service role: refunds are written only by this server (staff can read, not change them).
+    must(await admin.rpc('update_refund', { p_reference: reference, p_status: 'pending' }), 'refund')
+  }
+  const run = await processRefunds()
+  later(sendQueuedEmails())
+  const after = must(await db.from('refunds').select('reference, status, amount, currency, failure_reason, provider_reference').eq('reference', reference).single(), 'refund') as Row
+  return c.json(keysToCamel({ ...after, run }))
+})
+
+/** Main admin: run both queues now (refunds, then emails) → counts. Also what the tests use. */
+app.post('/admin/outbox/run', async (c) => {
+  await requireMainAdmin(c, 'run the refund and email queues')
+  const refunds = await processRefunds(50)
+  const emails = await sendQueuedEmails(50)
+  return c.json({ refunds, emails, emailMode: emailMode() })
 })
 
 /** Reopen a confirmation: ?reference=RV-…&email=… (email optional for the signed-in guest who booked). */
@@ -1006,7 +1237,7 @@ app.get('/bookings/lookup', async (c) => {
 app.get('/config', async (c) => {
   const rows = must(await clientFor().from('app_config').select('key, value').in('key', ['hold_minutes']), 'settings') as { key: string; value: unknown }[]
   const get = (k: string) => rows.find((r) => r.key === k)?.value
-  return c.json({ holdMinutes: Number(get('hold_minutes') ?? 15), onlinePayment: paymentMode() })
+  return c.json({ holdMinutes: Number(get('hold_minutes') ?? 15), onlinePayment: paymentMode(), email: emailMode() })
 })
 
 app.patch('/admin/config', async (c) => {
@@ -1392,7 +1623,13 @@ app.patch('/admin/bookings/:id', async (c) => {
     db.from('bookings').update(patch).eq('id', id).select(BOOKING_SELECT).single(),
     hotelRatings(db),
   ])
-  return c.json(keysToCamel(shapeBooking(must(updated, 'booking') as unknown as RawBooking, ratings)))
+  const shaped = shapeBooking(must(updated, 'booking') as unknown as RawBooking, ratings)
+  if (to === 'cancelled' && from !== 'cancelled') {
+    // A paid online booking cancelled at the desk is refunded in full (queued by the bookings trigger).
+    await processRefunds().catch((e) => console.error('Refunds failed', e))
+    later(sendQueuedEmails())
+  }
+  return c.json(keysToCamel(shaped))
 })
 
 // --- guests -----------------------------------------------------------------------
@@ -1554,6 +1791,8 @@ app.patch('/admin/hotels/:id/settings', async (c) => {
     taxLabel: { kind: 'text', max: 60, min: 1 },
     acceptPayAtHotel: { kind: 'bool' },
     acceptOnlinePayment: { kind: 'bool' },
+    freeCancellationHours: { kind: 'int', min: 0, max: 720 },
+    lateCancellationRefundPercent: { kind: 'int', min: 0, max: 100 },
     extra: { kind: 'object' },
   })
   for (const k of ['infantFee', 'childFee', 'teenFee', 'taxRate'] as const) {

@@ -68,7 +68,7 @@ const settings = (p: Partial<HotelSettings>): HotelSettings => ({
   checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
   cancellationPolicy: 'Free cancellation up to 7 days before arrival.', houseRules: 'Quiet hours 22:00–07:00. No parties or events.',
   petsAllowed: false, smokingAllowed: false,
-  infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', acceptPayAtHotel: true, acceptOnlinePayment: true, extra: {}, ...p,
+  infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', acceptPayAtHotel: true, acceptOnlinePayment: true, freeCancellationHours: 24, lateCancellationRefundPercent: 0, extra: {}, ...p,
 })
 const PRICING_KEYS = ['infantFee', 'childFee', 'teenFee', 'taxRate', 'taxLabel'] as const
 
@@ -166,7 +166,10 @@ function loadContent(): ContentDb {
       if (db.hotels.some((h) => !h.currency) || !db.hotels.some((h) => h.id === 'h-eko')) {
         const fresh = freshContent()
         for (const h of db.hotels) h.currency ??= 'USD'
-        for (const s of Object.values(db.settings)) { s.acceptPayAtHotel ??= true; s.acceptOnlinePayment ??= true }
+        for (const s of Object.values(db.settings)) {
+          s.acceptPayAtHotel ??= true; s.acceptOnlinePayment ??= true
+          s.freeCancellationHours ??= 24; s.lateCancellationRefundPercent ??= 0
+        }
         for (const h of fresh.hotels.filter((x) => !db.hotels.some((y) => y.id === x.id))) {
           db.hotels.push(h)
           db.settings[h.id] = fresh.settings[h.id] ?? settings({})
@@ -308,6 +311,12 @@ const localContent: ContentApi = {
     if (!next.acceptPayAtHotel && !next.acceptOnlinePayment) throw new Error('Keep at least one way to pay: pay at the hotel or online.')
     if (!next.acceptPayAtHotel && !(PAYSTACK_CURRENCIES as readonly string[]).includes(h.currency)) {
       throw new Error(`Online payment isn't available in ${h.currency} (Paystack charges NGN, GHS, ZAR, KES and USD): keep pay at the hotel on.`)
+    }
+    if (!Number.isInteger(next.freeCancellationHours) || next.freeCancellationHours < 0 || next.freeCancellationHours > 720) {
+      throw new Error('Free cancellation must be a whole number of hours from 0 to 720.')
+    }
+    if (!Number.isInteger(next.lateCancellationRefundPercent) || next.lateCancellationRefundPercent < 0 || next.lateCancellationRefundPercent > 100) {
+      throw new Error('The late refund must be a whole percentage from 0 to 100.')
     }
     if (!(next.taxRate >= 0 && next.taxRate <= 50)) throw new Error('Tax must be from 0% to 50%.')
     if (!next.taxLabel.trim()) throw new Error('Give the tax a name guests will recognise, e.g. VAT.')

@@ -138,6 +138,11 @@ const localApi: Api = {
     const db = load()
     const b = db.bookings.find((x) => x.id === id)
     if (!b) throw new Error('Booking not found')
+    if (b.status === 'cancelled' && status !== 'cancelled' && b.paymentStatus?.includes('refunded')) {
+      throw new Error(`Booking ${b.reference} was refunded when it was cancelled, so it can't be reopened: make a new booking`)
+    }
+    // As in the database: cancelling a paid online booking at the desk refunds it in full (simulated here).
+    if (status === 'cancelled' && b.status !== 'cancelled' && b.paymentMethod === 'online' && b.paymentStatus === 'paid') b.paymentStatus = 'refunded'
     b.status = status; save(db)
     return latency(b)
   },

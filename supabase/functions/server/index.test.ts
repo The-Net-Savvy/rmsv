@@ -291,3 +291,57 @@ Deno.test('the Paystack webhook only accepts messages signed with the secret key
   assertEquals(await res.json(), { received: true, handled: false })
   Deno.env.delete('PAYSTACK_SECRET_KEY')
 })
+
+Deno.test('emails: Resend with a key, logged without; templates name the booking and never put the email in the link', async () => {
+  const { emailMode, renderEmail } = await import('./index.ts')
+  Deno.env.delete('RESEND_API_KEY')
+  assertEquals(emailMode(), 'log')
+  Deno.env.set('RESEND_API_KEY', 're_test_unit')
+  assertEquals(emailMode(), 'resend')
+  Deno.env.delete('RESEND_API_KEY')
+
+  const booking = {
+    reference: 'RV-1A2B3C4D', references: ['RV-1A2B3C4D', 'RV-5E6F7A8B'], status: 'confirmed', payment_status: 'paid', payment_method: 'online',
+    hotel: { name: 'Eko <Bay>', check_in_time: '14:00' }, room_type: { name: 'Business Room' }, check_in: '2027-02-10', check_out: '2027-02-12',
+    rooms: 2, total: 555000, currency: 'NGN', guest: { name: '<script>x</script>' }, cancellation: { free_until: '2027-02-09T14:00:00Z' },
+  }
+  const ok = renderEmail('booking_confirmed', booking, {}, 'https://rooms.test')
+  assertEquals(ok.subject, 'Booking confirmed: RV-1A2B3C4D at Eko <Bay>')
+  if (!ok.text.includes('https://rooms.test/booking/RV-1A2B3C4D') || ok.text.includes('@')) throw new Error(`link: ${ok.text}`)
+  if (!ok.text.includes('₦555,000.00') || !ok.text.includes('RV-1A2B3C4D, RV-5E6F7A8B')) throw new Error(`amount/refs: ${ok.text}`)
+  if (ok.html.includes('<script>') || !ok.html.includes('&lt;script&gt;')) throw new Error('html is escaped')
+  const gone = renderEmail('booking_cancelled', booking, { cancelled_by: 'staff' })
+  if (!gone.subject.startsWith('Booking cancelled: RV-1A2B3C4D') || !gone.text.includes('by the hotel')) throw new Error(gone.text)
+  const back = renderEmail('refund_processed', booking, { amount: 277500, currency: 'NGN', refund_reference: 'RVR-0123456789ABCDEF0123' })
+  assertEquals(back.subject, 'Refund of ₦277,500.00 for RV-1A2B3C4D')
+})
+
+Deno.test('cancel, refund retry and the queue runner validate before any database call', async () => {
+  const post = (path: string, body: unknown) => req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  let res = await post('/bookings/RV-123/cancel', { email: 'a@b.co' })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Booking references look like RV-1A2B3C4D' })
+  res = await post('/bookings/RV-1A2B3C4D/cancel', {})
+  assertEquals(res.status, 400, 'no email and not signed in')
+  assertEquals(await res.json(), { error: 'Enter the email address the booking was made with' })
+  res = await post('/bookings/RV-1A2B3C4D/cancel', { email: 'a@b.co', refund: 100 })
+  assertEquals(res.status, 400, 'unknown fields are refused (a guest cannot choose their refund)')
+  res = await post('/admin/refunds/RVR-1/retry', {})
+  assertEquals(res.status, 400)
+  res = await post('/admin/refunds/RVR-0123456789ABCDEF0123/retry', {})
+  assertEquals(res.status, 401, 'staff only')
+  res = await post('/admin/outbox/run', {})
+  assertEquals(res.status, 401, 'main admin only')
+})
+
+Deno.test('the webhook acknowledges refund events it cannot match', async () => {
+  const { paystackSignature } = await import('./index.ts')
+  Deno.env.set('PAYSTACK_SECRET_KEY', 'sk_test_webhook_unit')
+  const event = JSON.stringify({ event: 'refund.processed', data: { status: 'processed', transaction_reference: 'RVP-0123456789ABCDEF0123' } })
+  const res = await req('/webhooks/paystack', {
+    method: 'POST', headers: { 'content-type': 'application/json', 'x-paystack-signature': await paystackSignature('sk_test_webhook_unit', event) }, body: event,
+  })
+  assertEquals(res.status, 200)
+  assertEquals(await res.json(), { received: true, handled: false })
+  Deno.env.delete('PAYSTACK_SECRET_KEY')
+})

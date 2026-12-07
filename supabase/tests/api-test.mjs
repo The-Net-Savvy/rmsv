@@ -710,6 +710,68 @@ check('a bad currency code → 400', isErr(r, 400, /currency/), show(r))
 r = await call('/webhooks/paystack', { method: 'POST', body: '{}', headers: { 'x-paystack-signature': 'x', 'content-type': 'application/json' } })
 check('the webhook refuses unsigned or unverifiable messages', payMode === 'paystack' ? isErr(r, 401) : isErr(r, 503, /PAYSTACK_SECRET_KEY/), show(r))
 
+// --- Stage 10b: cancellations, refunds, emails -------------------------------------------------
+r = await call('/config')
+check('GET /config says how emails go out (logged without RESEND_API_KEY)', r.status === 200 && ['log', 'resend'].includes(r.json.email), show(r))
+r = await call('/bookings/RV-00000000/cancel', { method: 'POST', json: { email: 'api.tester@example.com' } })
+check('cancelling an unknown booking → 404', isErr(r, 404, /No booking matches/), show(r))
+r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { freeCancellationHours: 800 } })
+check('free cancellation is at most 720 hours → 400', isErr(r, 400, /freeCancellationHours/), show(r))
+r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { freeCancellationHours: 48, lateCancellationRefundPercent: 25 } })
+check('staff set the refund policy', r.status === 200 && r.json.freeCancellationHours === 48 && r.json.lateCancellationRefundPercent === 25, show(r))
+await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { freeCancellationHours: 24, lateCancellationRefundPercent: 0 } })
+
+const lookup10 = (ref) => call(`/bookings/lookup?reference=${ref}&email=api.tester@example.com`)
+if (payMode === 'simulated') {
+  const paidStay = async (from, to, client) => {
+    const h = (await call('/holds', { method: 'POST', json: holdBody(from, to, 1, client) })).json
+    const p = (await call(`/holds/${h.holdGroup}/payments`, { method: 'POST', json: { clientId: client, guest: guestBody } })).json
+    return (await call(`/payments/${p.reference}/verify`, { method: 'POST', json: { clientId: client, outcome: 'success' } })).json.booking
+  }
+  const c1 = await paidStay(340, 342, 'apitest-cancel-1')
+  r = await lookup10(c1.reference)
+  check('the confirmation says what cancelling would mean (free window: all back)', r.status === 200 && r.json.cancellation?.canCancel === true
+    && r.json.cancellation.refundPercentNow === 100 && Number(r.json.cancellation.refundAmountNow) === Number(c1.total) && r.json.refunds?.length === 0, show(r))
+  r = await call(`/bookings/${c1.reference}/cancel`, { method: 'POST', json: { email: 'someone@else.com' } })
+  check('cancelling needs the booking\'s email → 404', isErr(r, 404, /No booking matches/), show(r))
+  r = await call(`/bookings/${c1.reference}/cancel`, { method: 'POST', json: { email: 'api.tester@example.com' } })
+  check('POST /bookings/:ref/cancel → cancelled, simulated refund processed in full', r.status === 200 && r.json.status === 'cancelled' && r.json.alreadyCancelled === false
+    && r.json.refunds?.length === 1 && r.json.refunds[0].status === 'processed' && Number(r.json.refunds[0].amount) === Number(c1.total)
+    && r.json.paymentStatus === 'refunded' && r.json.cancelledBy === 'guest', show(r))
+  r = await call(`/bookings/${c1.reference}/cancel`, { method: 'POST', json: { email: 'api.tester@example.com' } })
+  check('cancelling again → 200 alreadyCancelled, no second refund', r.status === 200 && r.json.alreadyCancelled === true && r.json.refunds.length === 1, show(r))
+  r = await call(`/admin/refunds/${'RVR-0123456789ABCDEF0123'}/retry`, { method: 'POST', token: adminToken, json: {} })
+  check('retrying an unknown refund → 404', isErr(r, 404, /Refund not found/), show(r))
+  const desk10 = (await call('/admin/bookings', { token: adminToken })).json.items?.find((b) => b.reference === c1.reference)
+  r = await call(`/admin/bookings/${desk10?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'confirmed' } })
+  check('a refunded booking can\'t be reopened at the desk → 409', isErr(r, 409, /refunded/), show(r))
+
+  const c2 = await paidStay(350, 351, 'apitest-cancel-2')
+  const desk2 = (await call('/admin/bookings', { token: adminToken })).json.items?.find((b) => b.reference === c2.reference)
+  r = await call(`/admin/bookings/${desk2?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'cancelled' } })
+  check('the desk cancels a paid booking', r.status === 200 && r.json.status === 'cancelled', show(r))
+  r = await lookup10(c2.reference)
+  check('… and it is refunded in full, cancelled by the hotel', r.status === 200 && r.json.cancelledBy === 'staff' && r.json.refunds?.[0]?.status === 'processed'
+    && Number(r.json.refunds[0].amount) === Number(c2.total) && r.json.paymentStatus === 'refunded', show(r))
+
+  r = await call('/holds', { method: 'POST', json: holdBody(360, 361, 1, 'apitest-cancel-3') })
+  r = await call(`/holds/${r.json.holdGroup}/checkout`, { method: 'POST', json: { clientId: 'apitest-cancel-3', guest: guestBody } })
+  const c3 = r.json
+  r = await call(`/bookings/${c3.reference}/cancel`, { method: 'POST', json: { email: 'api.tester@example.com' } })
+  check('cancelling a pay-at-hotel booking refunds nothing', r.status === 200 && r.json.status === 'cancelled' && r.json.refunds.length === 0 && r.json.paymentStatus === 'unpaid', show(r))
+
+  r = await call('/admin/outbox/run', { method: 'POST', token: adminToken, json: {} })
+  check('POST /admin/outbox/run (main admin) runs both queues', r.status === 200 && typeof r.json.emails?.logged === 'number', show(r))
+  r = await call('/admin/outbox/run', { method: 'POST', token: guestToken, json: {} })
+  check('… guests can\'t run it → 403', isErr(r, 403), show(r))
+  if (SERVICE_KEY) {
+    const mails = await (await rest(`email_outbox?booking_reference=in.(${c1.reference},${c3.reference})&select=kind,status,to_email`)).json()
+    const kinds = (mails ?? []).map((m) => m.kind).sort().join(',')
+    check('emails were queued and sent (or logged): confirmed, cancelled, refunded', kinds === 'booking_cancelled,booking_cancelled,booking_confirmed,booking_confirmed,refund_processed'
+      && mails.every((m) => ['sent', 'logged'].includes(m.status) && m.to_email === 'api.tester@example.com'), JSON.stringify(mails))
+  }
+}
+
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so
 // test payments are removed through the local database container with triggers skipped.
 try {
@@ -717,7 +779,9 @@ try {
   if (db) {
     execSync(`docker exec -i ${db} psql -U postgres -d postgres -q -v ON_ERROR_STOP=1`, { input: `begin; set local session_replication_role = replica;
       delete from public.payment_transactions where attempt_id in (select id from public.payment_attempts where client_id like 'apitest-%');
-      delete from public.payment_attempts where client_id like 'apitest-%'; commit;`, stdio: ['pipe', 'ignore', 'inherit'] })
+      delete from public.refunds where attempt_id in (select id from public.payment_attempts where client_id like 'apitest-%');
+      delete from public.payment_attempts where client_id like 'apitest-%';
+      delete from public.email_outbox where booking_reference in (select reference from public.bookings where client_id like 'apitest-%') or booking_reference = '${gref}'; commit;`, stdio: ['pipe', 'ignore', 'inherit'] })
   }
 } catch (e) {
   console.log(`! could not remove test payments: ${e.message}`)

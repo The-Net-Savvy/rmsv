@@ -171,11 +171,12 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
   const [s, setS] = useState<HotelSettings>(() => settings ?? {
     checkInTime: '15:00', checkOutTime: '11:00', infantMaxAge: 2, childMaxAge: 12, minCheckInAge: 18,
     cancellationPolicy: '', houseRules: '', petsAllowed: false, smokingAllowed: false,
-    infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', acceptPayAtHotel: true, acceptOnlinePayment: true, extra: {},
+    infantFee: 0, childFee: 0, teenFee: 0, taxRate: 0, taxLabel: 'Taxes and fees', acceptPayAtHotel: true, acceptOnlinePayment: true,
+    freeCancellationHours: 24, lateCancellationRefundPercent: 0, extra: {},
   })
   const paystackCurrency = (PAYSTACK_CURRENCIES as readonly string[]).includes(currency)
   const [problem, setProblem] = useState<string | null>(null)
-  const num = (k: 'infantMaxAge' | 'childMaxAge' | 'minCheckInAge' | 'infantFee' | 'childFee' | 'teenFee' | 'taxRate') => (e: ChangeEvent<HTMLInputElement>) =>
+  const num = (k: 'infantMaxAge' | 'childMaxAge' | 'minCheckInAge' | 'infantFee' | 'childFee' | 'teenFee' | 'taxRate' | 'freeCancellationHours' | 'lateCancellationRefundPercent') => (e: ChangeEvent<HTMLInputElement>) =>
     setS((x) => ({ ...x, [k]: e.target.value === '' ? NaN : Number(e.target.value) }))
 
   function save(e: FormEvent) {
@@ -188,6 +189,8 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
     if (!s.acceptPayAtHotel && !s.acceptOnlinePayment) return setProblem('Keep at least one way to pay: at the hotel or online.')
     if (!s.acceptPayAtHotel && !paystackCurrency) return setProblem(`Paystack can't charge ${currency}, so pay at the hotel has to stay on.`)
     if (!(s.taxRate >= 0 && s.taxRate <= 50) || !twoDp(s.taxRate)) return setProblem('Tax must be a percentage from 0 to 50 with at most 2 decimals.')
+    if (!Number.isInteger(s.freeCancellationHours) || s.freeCancellationHours < 0 || s.freeCancellationHours > 720) return setProblem('Free cancellation must be a whole number of hours from 0 to 720 (30 days).')
+    if (!Number.isInteger(s.lateCancellationRefundPercent) || s.lateCancellationRefundPercent < 0 || s.lateCancellationRefundPercent > 100) return setProblem('The late refund must be a whole percentage from 0 to 100.')
     if (!s.taxLabel.trim()) return setProblem('Name the tax the way guests will see it, e.g. VAT.')
     const { updatedAt: _u, ...patch } = s
     update.mutate({ hotelId, patch }, { onSuccess: () => toast.success('Check-in rules, prices and policies saved') })
@@ -226,6 +229,18 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
           <Switch label="Pay online now (Paystack)"
             hint={paystackCurrency ? 'Card payment when booking; the booking is confirmed once Paystack says it is paid.' : `Paystack can't charge ${currency}, so guests can't pay online here even when this is on.`}
             checked={s.acceptOnlinePayment} onChange={(v) => setS({ ...s, acceptOnlinePayment: v })} />
+        </fieldset>
+        <fieldset className="space-y-3 rounded-2xl border border-border p-4">
+          <legend className="px-1 text-sm font-semibold text-strong">Cancellation refunds</legend>
+          <p className="text-xs text-muted">For bookings paid online. Guests cancel from their confirmation until check-in time (counted in UTC); bookings cancelled at the desk are refunded in full. Pay-at-hotel bookings are never charged.</p>
+          <div className="grid gap-4 sm:grid-cols-2">
+            <Field label="Free cancellation until" hint="hours before check-in, 0–720">
+              <Input type="number" min={0} max={720} step={1} value={Number.isNaN(s.freeCancellationHours) ? '' : s.freeCancellationHours} onChange={num('freeCancellationHours')} />
+            </Field>
+            <Field label="Refund after that" hint="% of the total, 0–100">
+              <Input type="number" min={0} max={100} step={1} value={Number.isNaN(s.lateCancellationRefundPercent) ? '' : s.lateCancellationRefundPercent} onChange={num('lateCancellationRefundPercent')} />
+            </Field>
+          </div>
         </fieldset>
         <Field label="Cancellation policy">
           {presets.length > 0 && (

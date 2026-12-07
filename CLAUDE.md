@@ -33,6 +33,11 @@ plain text input). Never block a page because a key is missing.
   single-property schema for reference only; nothing runs it.
 - Every new table ships, in the same migration, with: RLS enabled, at least one
   policy, and explicit `GRANT`s for `anon`, `authenticated` and `service_role`.
+- Every new `public` function is an API endpoint (PostgREST exposes it). Grant `execute` explicitly
+  to the roles that may call it; server-only functions get `service_role` only. Since Stage 10b new
+  public functions are not executable by `anon`/`authenticated` by default, and `db:test` fails if a
+  function outside its guest list is (`GUEST_FUNCTIONS`). Run `db:test -- --url …` against the local
+  stack too: it has Supabase's real default privileges.
 - Business rules that must hold under concurrency (no overlapping bookings, holds,
   availability, totals) live in Postgres: constraints, RPCs, triggers. The client
   never computes availability from a stored counter.
@@ -53,6 +58,10 @@ plain text input). Never block a page because a key is missing.
   → `confirm_paid_hold` (service role only, from verify or the webhook); never confirm a payment from
   the client's word, except simulated attempts while the server itself is in simulated mode.
   `payment_transactions` is append-only: correct it with a new row (refund), never an update.
+- Cancelling goes through `cancel_booking` (guest) or the desk status change; the bookings trigger
+  queues refunds (`refunds`, never more than was paid) and emails (`email_outbox`). Only the Edge
+  Function moves them on (`claim_refunds`/`update_refund`, `claim_emails`/`finish_email`); a guest
+  never chooses their refund. Email links never carry the guest's email.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

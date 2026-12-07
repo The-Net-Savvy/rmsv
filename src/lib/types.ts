@@ -231,6 +231,10 @@ export interface HotelSettings {
   /** How guests may pay (at least one stays on). Online also needs a currency Paystack charges. */
   acceptPayAtHotel: boolean
   acceptOnlinePayment: boolean
+  /** Full refund until this many hours before check-in (0–720). */
+  freeCancellationHours: number
+  /** Percent refunded after the free window, until check-in (0–100). */
+  lateCancellationRefundPercent: number
   extra: Record<string, unknown>
   updatedAt?: string
 }
@@ -534,11 +538,39 @@ export interface BookingConfirmation {
   currency: string
   /** true when this was a repeated submit of a booking that was already confirmed. */
   alreadyConfirmed?: boolean
+  cancelledAt?: string | null
+  cancelledBy?: 'guest' | 'staff' | null
+  /** What cancelling now would mean, from the hotel's policy (times in UTC). */
+  cancellation?: CancellationTerms
+  refunds?: RefundLine[]
+  /** Answer to a repeated cancel. */
+  alreadyCancelled?: boolean
+}
+
+export interface CancellationTerms {
+  checkInAt: string
+  freeUntil: string
+  freeCancellationHours: number
+  lateRefundPercent: number
+  canCancel: boolean
+  /** Share refunded if cancelled now; null once check-in time has passed. */
+  refundPercentNow: number | null
+  /** What a paid-online booking would get back now (0 when nothing was paid). */
+  refundAmountNow: number
+}
+
+export interface RefundLine {
+  reference: string
+  bookingReference: string
+  amount: number
+  currency: string
+  status: 'pending' | 'processing' | 'processed' | 'failed'
+  processedAt: string | null
 }
 
 /* ---------------------------------------------------------------- payments (Stage 10) */
 
-export type PaymentStatus = 'unpaid' | 'paid' | 'refunded'
+export type PaymentStatus = 'unpaid' | 'paid' | 'partially_refunded' | 'refunded'
 export type PaymentMethod = 'pay_at_hotel' | 'online'
 /** How this backend takes online payment: real Paystack, a simulated popup, or not at all. */
 export type OnlinePaymentMode = 'paystack' | 'simulated' | null

@@ -57,6 +57,8 @@ async function connect() {
     grant execute on function auth.uid() to anon, authenticated, service_role;
     -- Supabase hands new public tables to these roles by default; the migration must revoke that.
     alter default privileges in schema public grant all on tables to anon, authenticated, service_role;
+    -- … and new public functions too (revoking from PUBLIC does not undo it).
+    alter default privileges in schema public grant execute on functions to anon, authenticated, service_role;
   `)
   for (const f of readdirSync(join(root, 'migrations')).filter((f) => f.endsWith('.sql')).sort()) {
     await lite.exec(readFileSync(join(root, 'migrations', f), 'utf8'))
@@ -826,6 +828,132 @@ check('a currency Paystack can\'t charge offers pay at the hotel only (RVP01)', 
   && !r10.ok && r10.code === 'RVP01' && /EUR/.test(r10.message), r10.message ?? osuHold.message)
 await db.exec('rollback to savepoint pay10')
 
+// --- Stage 10b: cancellations, refunds, emails ------------------------------------------------
+await db.exec('savepoint can10')
+const g10b = { name: 'Grace Hopper', email: 'grace@example.com', phone: '+1 555 0100' }
+const paid10b = async (from, to, rooms, client) => {
+  const h = (await hold8(from, to, rooms, rooms, [], client)).v
+  const p = (await pay10(h.hold_group, client, g10b)).v
+  const c = (await confirm10(p.reference, p.amount_subunit)).v
+  return { group: h.hold_group, ref: c.booking.reference, total: Number(c.booking.total), payment: p.reference }
+}
+const cancel10 = async (ref, email) => { const r = await rpc8(`select cancel_booking($1, $2)`, [ref, email]); return { ...r, rows: [{ b: r.v }] } }
+const refunds10 = async (group) => (await db.query(`select f.* from refunds f join bookings b on b.id = f.booking_id where b.hold_group = $1 order by f.created_at`, [group])).rows
+const mails10 = async (ref) => (await db.query(`select kind, to_email from email_outbox where booking_reference = $1 order by created_at`, [ref])).rows
+
+let b10 = await paid10b(900, 902, 2, 'cancel-browser-1')
+let j10 = (await one(`select app.booking_json($1) j`, [b10.ref])).j
+check('a confirmation says what cancelling now would mean (free window: everything back)', j10.cancellation.can_cancel === true
+  && j10.cancellation.refund_percent_now === 100 && Number(j10.cancellation.refund_amount_now) === b10.total && j10.refunds.length === 0, JSON.stringify(j10.cancellation))
+check('confirming queues one confirmation email for the rooms booked together', (await mails10(b10.ref)).filter((m) => m.kind === 'booking_confirmed').length === 1)
+let x10 = await cancel10(b10.ref, 'someone@else.com')
+check('cancelling needs the booking\'s email (P0002)', !x10.ok && x10.code === 'P0002', x10.code)
+x10 = await attempt('anon', null, `select cancel_booking($1, $2) b`, [b10.ref, g10b.email])
+check('anon may cancel with the booking email (rolled back here)', x10.ok && x10.rows[0].b.status === 'cancelled', x10.message)
+x10 = await cancel10(b10.ref, g10b.email.toUpperCase())
+check('the guest cancels every room booked together', x10.ok && x10.rows[0].b.status === 'cancelled' && x10.rows[0].b.already_cancelled === false
+  && x10.rows[0].b.refund_percent === 100, x10.message ?? JSON.stringify(x10.rows?.[0]?.b).slice(0, 200))
+let f10 = await refunds10(b10.group)
+check('… and a full refund is queued for each room, in the payment\'s currency', f10.length === 2 && f10.every((f) => f.status === 'pending' && f.requested_by === 'guest' && f.currency === 'USD')
+  && Math.abs(f10.reduce((s, f) => s + Number(f.amount), 0) - b10.total) < 0.01, JSON.stringify(f10.map((f) => [f.amount, f.status])))
+check('… the bookings say who cancelled and when', (await one(`select bool_and(status_id = 4 and cancelled_by = 'guest' and cancelled_at is not null and refund_percent = 100) ok from bookings where hold_group = $1`, [b10.group])).ok === true)
+check('… one cancellation email', (await mails10(b10.ref)).filter((m) => m.kind === 'booking_cancelled').length === 1)
+x10 = await cancel10(b10.ref, g10b.email)
+check('cancelling again changes nothing (already_cancelled)', x10.ok && x10.rows[0].b.already_cancelled === true && (await refunds10(b10.group)).length === 2)
+
+x10 = await attempt('anon', null, `select * from refunds`)
+check('anon cannot read refunds (no grant)', !x10.ok && x10.code === '42501', x10.code)
+x10 = await attempt('authenticated', U.alice, `select claim_refunds(5)`)
+check('guests cannot move refunds on (42501)', !x10.ok && x10.code === '42501', x10.code)
+x10 = await attempt('authenticated', U.main, `select update_refund('${f10[0].reference}', 'processed')`)
+check('not even the main admin can mark a refund processed (42501)', !x10.ok && x10.code === '42501', x10.code)
+x10 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from refunds where id = '${f10[0].id}'`)
+check('a hotel admin cannot see another hotel\'s refunds', x10.ok && x10.rows[0].n === 0)
+x10 = await attempt('authenticated', U.main, `select count(*)::int n from refunds where id = '${f10[0].id}'`)
+check('the main admin sees refunds', x10.ok && x10.rows[0].n === 1)
+
+const claimed10 = (await rpc8(`select coalesce(jsonb_agg(c), '[]') from claim_refunds(10) c`)).v
+check('the server claims queued refunds (pending → processing), with the payment to refund', claimed10.length >= 2
+  && claimed10.some((c) => c.reference === f10[0].reference && c.payment_reference === b10.payment && c.amount_subunit === Math.round(Number(f10[0].amount) * 100)), JSON.stringify(claimed10).slice(0, 200))
+check('… and nothing is claimed twice', (await rpc8(`select count(*)::int from claim_refunds(10)`)).v === 0)
+for (const f of f10) await rpc8(`select update_refund($1, 'processed', 'rf_test')`, [f.reference])
+const led10b = (await db.query(`select t.kind, t.amount from payment_transactions t join payment_attempts a on a.id = t.attempt_id where a.reference = $1`, [b10.payment])).rows
+check('processed refunds are negative ledger rows; the booking nets to zero', led10b.length === 3 && led10b.filter((t) => t.kind === 'refund').length === 2
+  && Math.abs(led10b.reduce((s, t) => s + Number(t.amount), 0)) < 0.001, JSON.stringify(led10b))
+check('… the bookings are marked refunded', (await one(`select bool_and(payment_status = 'refunded') ok from bookings where hold_group = $1`, [b10.group])).ok === true)
+check('… with a refund email each', (await mails10(b10.ref)).filter((m) => m.kind === 'refund_processed').length + (await db.query(`select 1 from email_outbox where kind = 'refund_processed' and booking_reference = $1`, [f10[1].booking_reference])).rows.length >= 2)
+x10 = await rpc8(`select update_refund($1, 'failed', null, 'late')`, [f10[0].reference])
+check('a processed refund never changes again', x10.ok && x10.v.status === 'processed')
+x10 = await rpc8(`insert into refunds (reference, attempt_id, hotel_id, booking_reference, guest_email, amount, currency, provider, requested_by, reason)
+  select 'RVR-00000000000000000001', id, hotel_id, booking_reference, guest_email, 1, currency, provider, 'staff', 'extra' from payment_attempts where reference = $1`, [b10.payment])
+check('refunds can never add up to more than was paid (23514)', !x10.ok && x10.code === '23514', x10.code)
+const firstRoom10 = await one(`select id from bookings where hold_group = $1 limit 1`, [b10.group])
+x10 = await attempt('authenticated', U.main, `update bookings set status_id = 2 where id = '${firstRoom10.id}'`)
+check('a refunded booking cannot be reopened at the desk (RVB03)', !x10.ok && x10.code === 'RVB03', x10.code)
+
+// after the free window: the late percentage
+await db.query(`update hotel_settings set free_cancellation_hours = 720, late_cancellation_refund_percent = 40 where hotel_id = $1`, [valletta.id])
+b10 = await paid10b(10, 11, 1, 'cancel-browser-2')
+j10 = (await one(`select app.booking_json($1) j`, [b10.ref])).j
+check('inside the late window the confirmation shows the late percentage', j10.cancellation.refund_percent_now === 40
+  && Number(j10.cancellation.refund_amount_now) === Math.round(b10.total * 40) / 100, JSON.stringify(j10.cancellation))
+x10 = await cancel10(b10.ref, g10b.email)
+f10 = await refunds10(b10.group)
+check('a late cancellation refunds the late percentage', x10.ok && f10.length === 1 && Number(f10[0].amount) === Math.round(b10.total * 40) / 100, JSON.stringify(f10.map((f) => f.amount)))
+await db.query(`update hotel_settings set late_cancellation_refund_percent = 0 where hotel_id = $1`, [valletta.id])
+b10 = await paid10b(12, 13, 1, 'cancel-browser-3')
+x10 = await cancel10(b10.ref, g10b.email)
+check('a 0% late refund cancels without queuing a refund', x10.ok && x10.rows[0].b.status === 'cancelled' && (await refunds10(b10.group)).length === 0)
+await db.query(`update hotel_settings set free_cancellation_hours = 24 where hotel_id = $1`, [valletta.id])
+
+// the desk cancels a paid booking: full refund
+b10 = await paid10b(920, 921, 1, 'cancel-browser-4')
+const room10 = await one(`select id from bookings where hold_group = $1`, [b10.group])
+x10 = await rpc8(`update bookings set status_id = 4 where id = $1`, [room10.id])
+f10 = await refunds10(b10.group)
+check('a desk cancellation of a paid booking refunds it in full', x10.ok && f10.length === 1 && f10[0].requested_by === 'staff' && Number(f10[0].amount) === b10.total, x10.message ?? JSON.stringify(f10))
+
+// pay at the hotel: nothing to refund
+let h10b = (await hold8(930, 931, 1, 1, [], 'cancel-browser-5')).v
+let cc10 = await rpc8(`select complete_checkout($1, $2, $3, $4, $5)`, [h10b.hold_group, 'cancel-browser-5', g10b.name, g10b.email, g10b.phone])
+x10 = await cancel10(cc10.v.reference, g10b.email)
+check('cancelling a pay-at-hotel booking refunds nothing and still emails', x10.ok && x10.rows[0].b.status === 'cancelled' && (await refunds10(h10b.hold_group)).length === 0
+  && (await mails10(cc10.v.reference)).some((m) => m.kind === 'booking_cancelled'), x10.message)
+
+// check-in time has passed / checked in
+await db.query(`update hotel_settings set check_in_time = '00:00' where hotel_id = $1`, [valletta.id])
+h10b = (await hold8(0, 1, 1, 1, [], 'cancel-browser-6')).v
+cc10 = await rpc8(`select complete_checkout($1, $2, $3, $4, $5)`, [h10b?.hold_group, 'cancel-browser-6', g10b.name, g10b.email, g10b.phone])
+x10 = await cancel10(cc10.v?.reference, g10b.email)
+check('after check-in time it can\'t be cancelled online (RVB02)', cc10.ok && !x10.ok && x10.code === 'RVB02' && /contact the hotel/.test(x10.message), x10.message ?? cc10.message)
+await db.query(`update hotel_settings set check_in_time = '15:00' where hotel_id = $1`, [valletta.id])
+await db.query(`update bookings set checked_in_at = now() where hold_group = $1`, [h10b.hold_group])
+x10 = await cancel10(cc10.v.reference, g10b.email)
+check('a checked-in stay can\'t be cancelled online (RVB01)', !x10.ok && x10.code === 'RVB01', x10.code)
+
+// paid but never booked: refunded in full automatically
+h10b = (await hold8(940, 941, 1, 1, [], 'cancel-browser-7')).v
+const p10b = (await pay10(h10b.hold_group, 'cancel-browser-7', g10b)).v
+await confirm10(p10b.reference, p10b.amount_subunit - 100)
+const sys10 = (await db.query(`select f.* from refunds f join payment_attempts a on a.id = f.attempt_id where a.reference = $1`, [p10b.reference])).rows
+check('a payment that could not be booked is refunded in full (requested by the system)', sys10.length === 1 && sys10[0].requested_by === 'system'
+  && sys10[0].booking_id === null && Number(sys10[0].amount) === Number(p10b.amount), JSON.stringify(sys10))
+
+// the email outbox
+x10 = await attempt('authenticated', U.alice, `select * from claim_emails(5)`)
+check('guests cannot send queued emails (42501)', !x10.ok && x10.code === '42501', x10.code)
+const em10 = (await rpc8(`select coalesce(jsonb_agg(e), '[]') from claim_emails(50) e`)).v
+check('the server claims queued emails (pending → sending)', em10.length > 0 && em10.every((e) => e.status === 'sending' && e.attempts === 1))
+x10 = await rpc8(`select finish_email($1, 'logged')`, [em10[0].id])
+check('an email is finished as sent, logged or failed', x10.ok && (await one(`select status, sent_at from email_outbox where id = $1`, [em10[0].id])).status === 'logged')
+x10 = await rpc8(`select booking_for_email($1)`, [em10[0].booking_reference])
+check('the server reads the booking for the template', x10.ok && x10.v.reference !== undefined)
+x10 = await attempt('anon', null, `select booking_for_email('${em10[0].booking_reference}')`)
+check('anon cannot read bookings through the email function (42501)', !x10.ok && x10.code === '42501', x10.code)
+x10 = await attempt('authenticated', U.main, `update hotel_settings set late_cancellation_refund_percent = 101 where hotel_id = '${valletta.id}'`)
+check('the late refund is a percentage (23514)', !x10.ok && x10.code === '23514', x10.code)
+await db.exec('rollback to savepoint can10')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -833,6 +961,14 @@ const tables = (await db.query(`
   where n.nspname = 'public' and c.relkind = 'r' order by 1`)).rows
 const bad = tables.filter((t) => !t.relrowsecurity || t.policies === 0)
 check(`all ${tables.length} public tables have RLS enabled and a policy`, bad.length === 0, bad.map((t) => t.relname).join(', '))
+// Guests reach the database through PostgREST, so every public function they can execute is an API.
+const GUEST_FUNCTIONS = ['cancel_booking', 'complete_checkout', 'create_hold', 'find_booking', 'get_payment', 'get_payment_hold',
+  'quote_stay', 'release_hold', 'room_type_availability', 'room_type_calendar', 'start_payment']
+const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+  where n.nspname = 'public' and p.prokind = 'f'
+    and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) order by 1`)).rows.map((x) => x.proname)
+const exposed = callable.filter((f) => !GUEST_FUNCTIONS.includes(f))
+check('only guest-facing functions are executable by anon/authenticated (server-only ones are revoked)', exposed.length === 0, exposed.join(', '))
 const view = await one(`select reloptions from pg_class where relname = 'hotels_full'`)
 check('hotels_full is security_invoker', (view.reloptions ?? []).includes('security_invoker=true'), JSON.stringify(view))
 
