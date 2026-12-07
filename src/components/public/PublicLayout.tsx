@@ -1,6 +1,7 @@
 import { useState } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet } from '@tanstack/react-router'
-import { Heart, Hotel, Rows3, Sparkles, UserRound, X } from 'lucide-react'
+import { Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
 import { Logo, ThemeToggle } from '../ui'
 import { useAuth } from '../../lib/auth'
 import { NotificationProvider } from '../../lib/notifications'
@@ -8,6 +9,7 @@ import { NotificationBell } from '../NotificationBell'
 import { useCompare } from '../../lib/compare'
 import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
+import { contactQuery } from '../../lib/public-queries'
 
 const PROMO_KEY = 'roomsville:promo:dismissed:v1'
 
@@ -86,6 +88,8 @@ export function PublicLayout() {
 function Footer() {
   const col = 'space-y-2 text-sm'
   const a = 'text-muted hover:text-strong'
+  const { data: contact } = useQuery(contactQuery())
+  const hasContact = !!(contact && (contact.email || contact.phone || contact.address))
   return (
     <footer className="mt-16 border-t border-border bg-surface">
       <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:grid-cols-2 sm:px-8 lg:grid-cols-4">
@@ -107,7 +111,10 @@ function Footer() {
           <p><Link to="/account" className={a}>Profile</Link></p>
         </div>
         <div className={col}>
-          <p className="font-semibold text-strong">Hotel partners</p>
+          <p className="font-semibold text-strong">{hasContact ? 'Contact' : 'Hotel partners'}</p>
+          {contact?.email && <p><a href={`mailto:${contact.email}`} className={cn(a, 'inline-flex items-center gap-2')}><Mail className="size-4" />{contact.email}</a></p>}
+          {contact?.phone && <p><a href={`tel:${contact.phone.replace(/[^+\d]/g, '')}`} className={cn(a, 'inline-flex items-center gap-2')}><Phone className="size-4" />{contact.phone}</a></p>}
+          {contact?.address && <p className="inline-flex items-start gap-2 text-muted"><MapPin className="mt-0.5 size-4 shrink-0" />{contact.address}</p>}
           <p><Link to="/admin/login" className={a}>Staff sign-in</Link></p>
         </div>
       </div>

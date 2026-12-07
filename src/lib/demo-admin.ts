@@ -1,13 +1,16 @@
 /**
  * Demo-mode storage for the admin operations (Stage 14a): the booking status log, money taken at the
- * desk and room blocks. Kept apart from api.ts / hold.ts so both can write the log without a cycle.
+ * desk and room blocks; and (Stage 14b) the team and platform settings. Kept apart from api.ts /
+ * hold.ts so both can use them without an import cycle.
  */
-import type { ActorKind, DeskPaymentMethod, DeskStatus, RoomBlock } from './types'
+import type { ActorKind, ContactSettings, DeskPaymentMethod, DeskStatus, RoomBlock, StaffMember } from './types'
 import { uid } from './utils'
 
 const LOG_KEY = 'roomsville:demo-status-log'
 const PAYMENTS_KEY = 'roomsville:demo-desk-payments'
 const BLOCKS_KEY = 'roomsville:demo-room-blocks'
+const STAFF_KEY = 'roomsville:demo-staff'
+const SETTINGS_KEY = 'roomsville:demo-settings'
 
 export interface DemoLogRow { id: string; bookingId: string; fromStatus: DeskStatus | null; toStatus: DeskStatus; actorKind: ActorKind; actorName: string | null; createdAt: string }
 export interface DemoDeskPayment { id: string; bookingId: string; amount: number; currency: string; method: DeskPaymentMethod; recordedByName: string | null; createdAt: string }
@@ -27,6 +30,7 @@ export function logDemoStatus(bookingId: string, fromStatus: DeskStatus | null, 
   write(LOG_KEY, [...read<DemoLogRow>(LOG_KEY), { id: uid(), bookingId, fromStatus, toStatus, actorKind, actorName, createdAt: new Date().toISOString() }])
 }
 
+export const readAllDemoDeskPayments = () => read<DemoDeskPayment>(PAYMENTS_KEY)
 export const readDemoDeskPayments = (bookingId: string) => read<DemoDeskPayment>(PAYMENTS_KEY).filter((p) => p.bookingId === bookingId)
 export function addDemoDeskPayment(p: Omit<DemoDeskPayment, 'id' | 'createdAt'>) {
   const row = { ...p, id: uid(), createdAt: new Date().toISOString() }
@@ -40,7 +44,44 @@ export function writeDemoBlocks(rows: DemoBlock[]) { write(BLOCKS_KEY, rows) }
 export const demoRoomBlocked = (roomId: string, from: string, to: string) =>
   readDemoBlocks(roomId).some((b) => b.startsOn < to && from < b.endsOn)
 
-/** "Reset demo data": the status log, desk payments and blocks go back to empty with the bookings. */
+/* ---------------------------------------------------------------- team (Stage 14b) */
+
+/** Demo staff (the signed-in demo manager is added as the main admin on first read). */
+export type DemoStaff = Omit<StaffMember, 'isMe'>
+const DEMO_TEAM: DemoStaff[] = [
+  { id: 'st-valletta', email: 'maria.vella@roomsville.test', fullName: 'Maria Vella', role: 'hotel_admin', hotelIds: ['h-valletta'],
+    createdAt: '2026-02-03T09:00:00.000Z', lastSignInAt: '2026-12-06T08:12:00.000Z', invitePending: false },
+  { id: 'st-eko', email: 'tunde.bakare@roomsville.test', fullName: 'Tunde Bakare', role: 'hotel_admin', hotelIds: ['h-eko'],
+    createdAt: '2026-04-21T09:00:00.000Z', lastSignInAt: '2026-12-05T17:40:00.000Z', invitePending: false },
+]
+export function readDemoStaff(me: { email: string; name: string }): DemoStaff[] {
+  const raw = localStorage.getItem(STAFF_KEY)
+  let rows: DemoStaff[] = raw ? read<DemoStaff>(STAFF_KEY) : DEMO_TEAM
+  if (!rows.some((r) => r.email.toLowerCase() === me.email.toLowerCase())) {
+    rows = [{ id: 'st-me', email: me.email, fullName: me.name, role: 'main_admin', hotelIds: [], createdAt: '2026-01-09T23:00:00.000Z',
+      lastSignInAt: new Date().toISOString(), invitePending: false }, ...rows]
+    write(STAFF_KEY, rows)
+  }
+  return rows
+}
+export const writeDemoStaff = (rows: DemoStaff[]) => write(STAFF_KEY, rows)
+
+/* ---------------------------------------------------------------- platform settings (Stage 14b) */
+
+export interface DemoSettings { onlinePayments: 'on' | 'off'; contact: ContactSettings }
+const DEFAULT_SETTINGS: DemoSettings = { onlinePayments: 'on', contact: { email: 'hello@roomsville.test', phone: '+356 2100 0000', address: '' } }
+export function readDemoSettings(): DemoSettings {
+  try {
+    const v = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<DemoSettings>
+    return { onlinePayments: v.onlinePayments === 'off' ? 'off' : 'on', contact: { ...DEFAULT_SETTINGS.contact, ...v.contact } }
+  } catch { return DEFAULT_SETTINGS }
+}
+export function writeDemoSettings(v: DemoSettings) {
+  try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(v)) } catch { /* storage unavailable */ }
+}
+
+/** "Reset demo data": the status log, desk payments, blocks, team and settings go back to the start. */
 export function resetDemoAdmin() {
-  try { for (const key of [LOG_KEY, PAYMENTS_KEY, BLOCKS_KEY]) localStorage.removeItem(key) } catch { /* storage unavailable */ }
+  // 'roomsville:demo-config' holds the demo hold minutes (lib/demo-holds.ts), set on the Settings page.
+  try { for (const key of [LOG_KEY, PAYMENTS_KEY, BLOCKS_KEY, STAFF_KEY, SETTINGS_KEY, 'roomsville:demo-config']) localStorage.removeItem(key) } catch { /* storage unavailable */ }
 }

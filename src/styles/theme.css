@@ -48,7 +48,7 @@
 
   --chart-1: #3aa0e6;
   --chart-2: #f0b232;
-  --chart-3: #2cc595;
+  --chart-3: #22b386; /* dark: deepened to stay in the lightness band next to chart-1 (Stage 14b) */
   --chart-4: #e08fbd;
   --chart-5: #8ccff3;
 

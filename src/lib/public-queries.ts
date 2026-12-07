@@ -1,7 +1,10 @@
 import { keepPreviousData, queryOptions } from '@tanstack/react-query'
+import { readDemoSettings } from './demo-admin'
 import { holdApi } from './hold'
+import { fetchAPI } from './http'
 import { publicApi } from './public-api'
-import type { HotelQuery, QuoteRequest, Stay } from './types'
+import { isSupabaseConfigured } from './supabase'
+import type { ContactSettings, HotelQuery, QuoteRequest, Stay } from './types'
 
 const stayKey = (stay: Stay | null | undefined) =>
   stay ? [stay.checkIn, stay.checkOut, stay.rooms, stay.adults, stay.children] : null
@@ -86,4 +89,13 @@ export const bookingQuery = (reference: string, email: string | null) => queryOp
   queryKey: ['booking', reference.toUpperCase(), email],
   queryFn: () => holdApi.findBooking(reference, email),
   retry: false,
+})
+
+/** Roomsville's contact details (Settings, Stage 14b), for the footer. */
+export const contactQuery = () => queryOptions({
+  queryKey: ['config', 'contact'],
+  queryFn: async (): Promise<ContactSettings> => isSupabaseConfigured
+    ? (await fetchAPI<{ contact?: ContactSettings }>('/config')).contact ?? { email: '', phone: '', address: '' }
+    : readDemoSettings().contact,
+  staleTime: 5 * 60_000,
 })

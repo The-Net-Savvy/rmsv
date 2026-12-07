@@ -432,3 +432,24 @@ Deno.test('admin operations: every endpoint needs a staff session; ids are check
     assertEquals(await res.json(), { error })
   }
 })
+
+Deno.test('team, earnings and settings: every endpoint needs a staff session; ids and dates are checked first', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['GET', '/admin/staff'], ['POST', '/admin/staff'], ['PATCH', `/admin/staff/${id}`], ['DELETE', `/admin/staff/${id}`],
+    ['POST', `/admin/staff/${id}/invite`], ['GET', '/admin/earnings'], ['GET', '/admin/transactions'], ['GET', '/admin/settings'],
+    ['PATCH', '/admin/config']] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+  for (const [method, path, error] of [['PATCH', '/admin/staff/nope', 'Staff id must be a UUID'],
+    ['DELETE', '/admin/staff/nope', 'Staff id must be a UUID'],
+    ['GET', '/admin/earnings?from=2027-02-01&to=2027-01-01', '"to" can\'t be before "from"'],
+    ['GET', '/admin/earnings?from=2027-01-01&to=2028-06-01', 'Ask for at most a year at a time'],
+    ['GET', '/admin/transactions?from=yesterday', '"from" must be a date like 2027-01-31'],
+    ['GET', '/admin/transactions?hotelId=nope', '"hotelId" must be a UUID']] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'PATCH' ? '{}' : undefined })
+    assertEquals(res.status, 400, `${method} ${path}`)
+    assertEquals(await res.json(), { error })
+  }
+})

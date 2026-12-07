@@ -1,7 +1,10 @@
-import { useSuspenseQuery } from '@tanstack/react-query'
+import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, BedDouble, DoorOpen, LogIn, LogOut, TrendingUp, type LucideIcon } from 'lucide-react'
 import { RoomRow } from '../../components/RoomCard'
+import { EarningsChart } from '../../components/admin/EarningsChart'
+import { LoadingSpinner } from '../../components/shared/LoadingSpinner'
+import { earningsQuery } from '../../lib/team-queries'
 import { Avatar, Button, Card, StatusBadge } from '../../components/ui'
 import { BannerButtonInner, PageBanner, bannerButtonClass } from '../../components/PageBanner'
 import { IMG } from '../../lib/seed'
@@ -65,6 +68,8 @@ export function OverviewPage() {
         <Stat icon={DoorOpen} label="In house" value={inHouse.length} hint={`${departures.length} departing today`} tone="accent" />
         <Stat icon={TrendingUp} label="Revenue this month" value={revenue} hint="by check-in date" tone="violet" />
       </div>
+
+      <RevenueCard />
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Card className="p-6">
@@ -133,6 +138,44 @@ export function OverviewPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+/** Last 30 days of booked value and money collected, from the same source as the Earnings page. */
+function RevenueCard() {
+  const to = todayISO()
+  const from = toISO(addDays(new Date(), -29))
+  const { data, error, isPending } = useQuery(earningsQuery({ from, to }))
+  const totals = data?.totals[0]
+  return (
+    <Card className="p-6">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-lg font-semibold text-strong">Revenue</h2>
+          <p className="text-xs text-subtle">Last 30 days, by confirmation date{data && data.totals.length > 1 ? ` · ${totals?.currency} shown, other currencies on Earnings` : ''}</p>
+        </div>
+        <Link to="/dashboard/earnings" className="flex items-center gap-1.5 text-sm font-medium text-accent">Earnings <ArrowRight className="size-4" /></Link>
+      </div>
+      {isPending ? (
+        <div className="grid h-40 place-items-center"><LoadingSpinner /></div>
+      ) : error ? (
+        <p className="mt-4 rounded-2xl bg-danger-soft p-4 text-sm text-danger">Couldn't load revenue: {error.message}</p>
+      ) : !totals ? (
+        <p className="mt-4 rounded-2xl bg-surface-2 p-4 text-sm text-muted">No confirmed bookings in the last 30 days.</p>
+      ) : (
+        <>
+          <dl className="mt-4 grid grid-cols-3 gap-3">
+            {([['Booked', totals.booked], ['Collected', totals.net], ['To collect', totals.toCollect]] as const).map(([label, v]) => (
+              <div key={label} className="rounded-2xl bg-surface-2 p-3">
+                <dt className="text-xs text-muted">{label}</dt>
+                <dd className="mt-1 truncate text-base font-semibold text-strong sm:text-lg">{money(v, totals.currency)}</dd>
+              </div>
+            ))}
+          </dl>
+          <div className="mt-4"><EarningsChart daily={data.daily} currency={totals.currency} from={from} to={to} /></div>
+        </>
+      )}
+    </Card>
   )
 }
 
