@@ -24,6 +24,12 @@ export interface Room {
   /** Supabase mode: the hotel and door number this physical room belongs to. */
   hotelName?: string
   roomNumber?: string
+  /** The room type and hotel this unit belongs to (demo mode: the room is its own type). */
+  roomTypeId?: string
+  hotelId?: string
+  floor?: number | null
+  /** false = switched off: not offered to guests or the desk. Missing = on. */
+  isActive?: boolean
   /** Free-text bed layout, e.g. "1 king bed". Null → derived from capacity. */
   beds: string | null
   /** "HH:MM" (24h). Null → house default. */
@@ -53,6 +59,11 @@ export interface Guest {
   createdAt: string
   /** false = contact details from a booking made without an account. */
   registered?: boolean
+  addressLine?: string | null
+  city?: string | null
+  state?: string | null
+  postalCode?: string | null
+  country?: string | null
 }
 
 export interface Booking {
@@ -71,6 +82,8 @@ export interface Booking {
   createdAt: string
   /** Human-friendly reference, e.g. RV-1A2B3C4D (Supabase mode). */
   reference?: string
+  /** Demo mode only: the price parts quoted when the booking was made (desk bookings). */
+  priceParts?: { nightlyRate: number; roomTotal: number; childFees: number; servicesTotal: number; taxTotal: number; adults: number; childAges: number[] }
 }
 
 export interface BookingWithRelations extends Booking {
@@ -231,7 +244,7 @@ export interface AdminRoom {
   }
   roomType: {
     id: string; name: string; description: string; basePrice: number; maxAdults: number; maxChildren: number
-    beds: string | null; sizeSqm: number | null; images: string[]; amenities: string[]
+    beds: string | null; sizeSqm: number | null; images: string[]; amenities: string[]; isActive?: boolean
   }
 }
 export interface AdminGuest {
@@ -242,6 +255,11 @@ export interface AdminGuest {
   tier: GuestTier
   createdAt: string
   registered: boolean
+  addressLine?: string | null
+  city?: string | null
+  state?: string | null
+  postalCode?: string | null
+  country?: string | null
 }
 export interface AdminBooking {
   id: string
@@ -344,6 +362,12 @@ export interface ContentRoomType {
   roomCount: number
   images: string[]
   photos: RoomPhoto[]
+  description?: string
+  maxAdults?: number
+  maxChildren?: number
+  beds?: string | null
+  sizeSqm?: number | null
+  isActive?: boolean
 }
 
 export interface HotelService {
@@ -736,3 +760,80 @@ export interface StaffNotificationRow {
   events: Record<StaffNotificationKind, boolean>
 }
 export interface StaffNotificationSettings { kinds: StaffNotificationKind[]; canEdit: boolean; staff: StaffNotificationRow[] }
+
+/* ------------------------------------------------------------ admin operations (Stage 14a) */
+
+/** The desk's five states, plus checkouts that failed at payment or expired before it. */
+export type DeskStatus = BookingStatus | 'failed' | 'expired'
+export type ActorKind = 'staff' | 'guest' | 'system'
+export interface StatusLogEntry {
+  id: string | number
+  /** null: the booking was made */
+  fromStatus: DeskStatus | null
+  toStatus: DeskStatus
+  actorKind: ActorKind
+  actorName: string | null
+  createdAt: string
+}
+export type DeskPaymentMethod = 'cash' | 'card' | 'transfer'
+export interface LedgerEntry {
+  id: string
+  kind: 'payment' | 'refund'
+  amount: number
+  currency: string
+  provider: 'paystack' | 'simulated' | 'desk'
+  method: DeskPaymentMethod | null
+  recordedByName: string | null
+  createdAt: string
+}
+export interface BookingRefundRow { reference: string; amount: number; currency: string; status: string; reason: string; createdAt: string }
+export interface BookingDetail extends BookingWithRelations {
+  checkedInAt?: string | null
+  checkedOutAt?: string | null
+  specialRequests?: string | null
+  adults?: number
+  children?: number
+  childAges: number[]
+  nightlyRate: number | null
+  roomTotal: number | null
+  childFees: number | null
+  servicesTotal: number | null
+  taxTotal: number | null
+  services: { id: string; quantity: number; unitPrice: number; total: number; service: { name: string } | null }[]
+  payments: LedgerEntry[]
+  refunds: BookingRefundRow[]
+  history: StatusLogEntry[]
+  /** Net money held for the booking (payments minus refunds) and what is still to collect. */
+  paid: number
+  owed: number
+}
+export interface DeskBookingInput {
+  roomId: string
+  checkIn: string
+  checkOut: string
+  adults: number
+  childAges: number[]
+  guestName: string
+  guestEmail: string
+  guestPhone?: string | null
+  /** A registered guest's account, so the booking shows in their account. */
+  userId?: string | null
+  specialRequests?: string | null
+}
+export type NightState = 'free' | 'booked' | 'held' | 'blocked' | 'maintenance' | 'off'
+export interface RoomNight { date: string; state: NightState; reference?: string; bookingId?: string; guestName?: string | null; blockId?: string; reason?: string }
+export interface RoomBlock { id: string; startsOn: string; endsOn: string; reason: string; createdAt: string }
+export interface RoomCalendar { from: string; to: string; nights: RoomNight[]; blocks: RoomBlock[] }
+export interface RoomTypeInput {
+  name: string
+  description: string
+  basePrice: number
+  maxAdults: number
+  maxChildren: number
+  beds: string | null
+  sizeSqm: number | null
+  isActive: boolean
+}
+export interface UnitInput { roomNumber: string; floor: number | null }
+export interface UnitPatch { roomNumber?: string; floor?: number | null; isActive?: boolean }
+export type GuestPatch = Partial<Pick<Guest, 'fullName' | 'phone' | 'addressLine' | 'city' | 'state' | 'postalCode' | 'country'>>

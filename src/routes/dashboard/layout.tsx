@@ -8,6 +8,7 @@ import { NotificationBell } from '../../components/NotificationBell'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
 import { resetDemoContent } from '../../lib/content-api'
+import { resetDemoAdmin } from '../../lib/demo-admin'
 import { useStaffAuth } from '../../lib/auth'
 import { NotificationProvider } from '../../lib/notifications'
 import { cn } from '../../lib/utils'
@@ -41,6 +42,7 @@ export function DashboardLayout() {
     try {
       await api.resetDemoData()
       resetDemoContent()
+      resetDemoAdmin()
       await qc.invalidateQueries()
       toast.info('Demo data reset', { description: 'Rooms, guests, bookings and hotel content are back to the starting set.' })
     } catch (err) {

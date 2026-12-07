@@ -191,6 +191,26 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > the actor). Demo mode keeps them in localStorage (`roomsville:demo-notifications`,
 > `roomsville:demo-notify-settings`) and delivers them across tabs.
 
+> **Desk operations (since Stage 14a):** staff book walk-ins and phone bookings at the desk
+> (`admin_create_booking`): the room must be a unit of a hotel they manage, switched on, out of
+> maintenance and free (no booking, live hold or block; same advisory lock as holds). The price comes
+> from the same Postgres pricing as the public site; the booking is pay-at-hotel and fires the usual
+> confirmation email and notifications. Money taken at the desk is recorded with `admin_record_payment`
+> (cash, card at the desk or bank transfer; never more than is still owed) as a new
+> `payment_transactions` row (`provider = 'desk'`, `method`, `recorded_by`); when nothing is left to
+> collect the booking becomes `paid`. Refunds are still only queued for online payments: money taken
+> at the desk on a cancelled booking is settled by hand. Every status change is written to
+> `booking_status_logs` by a trigger (from → to, staff / guest / system, who), shown as History in the
+> booking panel. Room blocks (`room_blocks`) take a unit out for some nights; a block over a live
+> booking or hold is refused (`RVR02`). Staff edit room types and units (room number, floor, switched
+> on/off) and registered guests' name, phone and address (`admin_update_guest`; a hotel admin only for
+> guests who booked one of their hotels; the email is the guest's sign-in and stays theirs).
+> `created_by` / `updated_by` are stamped by the `app.stamp_audit` trigger on hotels, settings, room
+> types, units, services, amenities, lookup items, bookings, users, blocks and room photos. Demo mode
+> keeps desk payments, the status log and blocks in localStorage (`roomsville:demo-desk-payments`,
+> `roomsville:demo-status-log`, `roomsville:demo-room-blocks`; "Reset demo data" clears them) and a
+> demo room is one room type with one unit.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -208,7 +228,13 @@ RLS decides what each caller sees.
 | GET | `/me` | user | Signed-in user, role (`main_admin` / `hotel_admin` / `user`), profile |
 | PATCH | `/me` | guest | Update own profile: `fullName`, `phone` (≥ 7 digits), `addressLine`, `city`, `state`, `postalCode`, `country` |
 | GET | `/admin/rooms`, `/admin/rooms/:id` | staff | Physical rooms with room type and hotel (RLS: a hotel admin sees only their hotels) |
-| PATCH | `/admin/rooms/:id` | staff | `{ status, reopensOn? }`; a reopen date needs maintenance and must be after today; making a room available clears it |
+| PATCH | `/admin/rooms/:id` | staff | `{ status, reopensOn? }` (a reopen date needs maintenance and must be after today; making a room available clears it), `roomNumber` (unique per hotel, 409), `floor`, `isActive`; other fields are a 400 |
+| GET | `/admin/rooms/:id/calendar` | staff | `?from&to` (default today + 60 nights, at most a year) → `{ nights, blocks }`; each night is `free`, `booked`, `held`, `blocked`, `maintenance` or `off`, with the booking reference and guest or the block |
+| POST | `/admin/rooms/:id/blocks` | staff | `{ startsOn, endsOn, reason? }` → 201; 409 (`RVR02`) when a booking or live hold is on those nights |
+| DELETE | `/admin/room-blocks/:id` | staff | Remove a block |
+| POST | `/admin/hotels/:id/room-types` | staff | `{ name, description, basePrice, maxAdults, maxChildren, beds, sizeSqm, isActive }` → 201 |
+| PATCH | `/admin/room-types/:id` | staff | Any of the room type fields above |
+| POST | `/admin/room-types/:id/rooms` | staff | `{ roomNumber, floor? }` → 201 (a new unit); a room number already in the hotel is a 409 |
 | GET | `/admin/hotels`, `/admin/hotels/:id` | staff | Hotels the caller manages (main admin: all, inactive too) with settings and unit counts; detail adds room types with photos, services, amenities |
 | PATCH | `/admin/hotels/:id` | staff | Details, address, `latitude`+`longitude`, `placeId`, `formattedAddress`; `isActive` / `isFeatured` / `currency` main admin only (deactivating also unfeatures; currency is locked while bookings or holds exist, 409) |
 | PATCH | `/admin/hotels/:id/settings` | staff | `checkInTime`, `checkOutTime` (HH:MM), `infantMaxAge` < `childMaxAge`, `minCheckInAge`, `cancellationPolicy`, `houseRules`, `petsAllowed`, `smokingAllowed`, `acceptPayAtHotel`, `acceptOnlinePayment` (at least one; online needs a Paystack currency), `freeCancellationHours` (0–720), `lateCancellationRefundPercent` (0–100), `extra` |
@@ -220,7 +246,11 @@ RLS decides what each caller sees.
 | POST / PATCH / DELETE | `/admin/amenities`, `/admin/amenities/:id` | main admin | Amenities (code derived from the name) |
 | GET | `/admin/bookings` | staff | Bookings (live online holds included, as "Online hold" when no details yet; released holds left out) with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
 | PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
+| GET | `/admin/bookings/:id` | staff | One booking with price parts (nightly rate, room, child fees, extras, tax), extras, payments and refunds (with who recorded them), status history, `paid` and `owed` |
+| POST | `/admin/bookings` | staff | Desk booking `{ roomId, checkIn, checkOut, adults, childAges, guestName, guestEmail, guestPhone?, userId?, specialRequests? }` → 201 booking detail; 409 when the room is taken, blocked, switched off or under maintenance |
+| POST | `/admin/bookings/:id/payments` | staff | `{ amount, method: cash\|card\|transfer }` → booking detail; more than is owed is a 400, a cancelled or unconfirmed booking a 409 |
 | GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
+| PATCH | `/admin/guests/:id` | staff | `{ fullName, phone, addressLine, city, state, postalCode, country }` for a registered guest (main admin, or staff of a hotel the guest booked); `contact:` guests are a 400 |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
 | GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice` (in `currency`, default USD: a price filter only lists hotels in that currency), `minStars`, `minRating`, `amenities` (codes, all required), `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50). With a stay (below) only hotels with enough free rooms for the party, each with `availableRooms` |
 | GET | `/hotels/:idOrSlug` | optional | Hotel + amenities + room types (room count, `images` and `photos`) + services + `settings` + `reviews`. With a stay, each room type has `availableRooms` and `fitsParty` |
@@ -340,11 +370,11 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/admin/login` | Staff sign-in (demo manager) |
 | `/dashboard` | Overview: occupancy, arrivals/departures with check-in/out, 14-day forecast, recent bookings |
 | `/dashboard/rooms` | Room inventory with category filters, search, add room |
-| `/dashboard/rooms/$roomId` | Room details, gallery, facilities, schedule calendar (booked nights blocked), booking form, maintenance with an optional reopen date |
-| `/dashboard/bookings` | All bookings by status, inline status changes |
-| `/dashboard/guests` | Guest directory with stays and lifetime spend, add guest |
+| `/dashboard/rooms/$roomId` | Room details, gallery, facilities, unit (room number, floor, offered), desk booking with a calendar that greys booked, held, blocked and closed nights, blocked nights (add, remove), maintenance with an optional reopen date |
+| `/dashboard/bookings` | All bookings by status with search, hotel and date filters, inline status changes; a row opens the booking panel (guest, stay, price, payments with "Record a payment", history); New booking books at the desk |
+| `/dashboard/guests` | Guest directory with stays and lifetime spend, add guest, edit a registered guest's name, phone and address |
 | `/dashboard/hotels` | Hotels with active / featured switches (main admin), rooms, check-in time, price from; booking hold minutes (main admin) |
-| `/dashboard/hotels/$hotelId` | Hotel details and address (Google Places when `VITE_GOOGLE_PLACES_KEY` is set), check-in rules and policies, services, room photos (upload, reorder, cover, delete) |
+| `/dashboard/hotels/$hotelId` | Hotel details and address (Google Places when `VITE_GOOGLE_PLACES_KEY` is set), check-in rules and policies, services, room types and units (add, edit, add unit), room photos (upload, reorder, cover, delete) |
 | `/dashboard/reviews` | Review moderation: waiting / published / hidden tabs, hotel filter, publish or hide with a note to the guest |
 | `/dashboard/notifications` | Staff inbox (unread filter, mark all read) and "Who gets what": the staff × event grid (main admin edits) |
 | `/dashboard/reference` | Lookup lists and amenities (main admin edits; others read) |

@@ -413,3 +413,22 @@ Deno.test('notifications: staff settings cover staff events only', async () => {
     if ((STAFF_NOTIFICATION_KINDS as readonly string[]).includes(k)) throw new Error(`${k} is for guests only`)
   }
 })
+
+Deno.test('admin operations: every endpoint needs a staff session; ids are checked first', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['POST', '/admin/bookings'], ['GET', `/admin/bookings/${id}`], ['POST', `/admin/bookings/${id}/payments`],
+    ['POST', `/admin/hotels/${id}/room-types`], ['PATCH', `/admin/room-types/${id}`], ['POST', `/admin/room-types/${id}/rooms`],
+    ['GET', `/admin/rooms/${id}/calendar`], ['POST', `/admin/rooms/${id}/blocks`], ['DELETE', `/admin/room-blocks/${id}`],
+    ['PATCH', `/admin/guests/${id}`]] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+  for (const [method, path, error] of [['GET', '/admin/bookings/nope', 'Booking id must be a UUID'],
+    ['DELETE', '/admin/room-blocks/nope', 'Block id must be a UUID'],
+    ['PATCH', '/admin/guests/contact:a@example.com', 'This guest booked without an account: their details live on each booking']] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'PATCH' ? '{}' : undefined })
+    assertEquals(res.status, 400, `${method} ${path}`)
+    assertEquals(await res.json(), { error })
+  }
+})

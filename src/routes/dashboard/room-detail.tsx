@@ -1,17 +1,17 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useState, type FormEvent } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import {
-  ArrowRight, BedDouble, BedSingle, Bookmark, CircleCheck, ChevronLeft, Ellipsis, LogIn, LogOut, MapPin, Pencil, Star, UserPlus, Users, Wrench, X,
+  Ban, BedDouble, BedSingle, ChevronLeft, DoorOpen, Hash, Layers, LogIn, LogOut, MapPin, Pencil, Star, Trash2, Users, Wrench,
 } from 'lucide-react'
-import { Calendar } from '../../components/Calendar'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
-import { CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT } from '../../lib/types'
-import { Avatar, Button, Card, ErrorNote, FacilityIcon, Field, Img, Input, Modal, Select, StatusBadge, TierBadge } from '../../components/ui'
+import { CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT, type Room } from '../../lib/types'
+import { Avatar, Button, Card, ConfirmModal, ErrorNote, FacilityIcon, Field, Img, Input, Modal, StatusBadge, Switch } from '../../components/ui'
 import { api } from '../../lib/api'
-import { bookingsQuery, guestsQuery, roomQuery, useCreateBooking, useUpdateRoom } from '../../lib/queries'
-import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween, parseISO, toISO, todayISO, addDays } from '../../lib/utils'
-import { AddGuestModal } from './guests'
+import { bookingsQuery, roomQuery, useUpdateRoom } from '../../lib/queries'
+import { roomCalendarQuery, useAddBlock, useRemoveBlock, useUpdateUnit } from '../../lib/admin-queries'
+import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
+import { cn, fmtDate, fmtRange, fmtTime, money, toISO, todayISO, addDays } from '../../lib/utils'
 import { RoomFormModal } from './rooms'
 import { toast } from '../../lib/toast'
 import { Breadcrumb } from '../../components/shared'
@@ -31,62 +31,15 @@ export function RoomDetailPage() {
   const { roomId } = routeApi.useParams()
   const { data: room } = useSuspenseQuery(roomQuery(roomId))
   const { data: bookings } = useSuspenseQuery(bookingsQuery())
-  const { data: guests } = useSuspenseQuery(guestsQuery())
-  const create = useCreateBooking()
   const updateRoom = useUpdateRoom()
 
   const [active, setActive] = useState(0)
-  const [month, setMonth] = useState(() => new Date())
-  const [start, setStart] = useState<string>()
-  const [end, setEnd] = useState<string>()
-  const [guestId, setGuestId] = useState(() => guests.find((g) => g.tier === 'superstar')?.id ?? guests[0]?.id ?? '')
-  const [addingGuest, setAddingGuest] = useState(false)
   const [editing, setEditing] = useState(false)
+  const [editingUnit, setEditingUnit] = useState(false)
   const [pausing, setPausing] = useState(false)
-  const [success, setSuccess] = useState<string | null>(null)
 
   const roomBookings = bookings.filter((b) => b.roomId === room.id)
-  const blocking = roomBookings.filter((b) => b.status !== 'cancelled' && b.status !== 'checked_out')
-
-  const blocked = useMemo(() => {
-    const s = new Set<string>()
-    for (const b of blocking) {
-      for (let d = parseISO(b.checkIn); toISO(d) < b.checkOut; d = addDays(d, 1)) s.add(toISO(d))
-    }
-    return s
-  }, [blocking])
-
-  // While choosing a check-out date, the first booked night after check-in is the latest possible check-out.
-  const limit = start && !end ? [...blocked].filter((d) => d > start).sort()[0] : undefined
-  const isDisabled = (iso: string) => {
-    if (start && !end && iso > start) return limit ? iso > limit : false
-    return blocked.has(iso)
-  }
-
-  function select(iso: string) {
-    setSuccess(null)
-    create.reset()
-    if (!start || end) { setStart(iso); setEnd(undefined) }
-    else if (iso <= start) setStart(iso)
-    else setEnd(iso)
-  }
-  function clear() { setStart(undefined); setEnd(undefined); create.reset() }
-
-  const guest = guests.find((g) => g.id === guestId)
-  const nights = start && end ? nightsBetween(start, end) : 0
   const maintenance = room.status === 'maintenance'
-
-  async function book() {
-    if (!start || !end || !guestId) return
-    try {
-      await create.mutateAsync({ roomId: room.id, guestId: guestId, checkIn: start, checkOut: end })
-    } catch {
-      return // shown inline from create.error
-    }
-    toast.success('Booking created', { description: `${guest?.fullName} · ${fmtRange(start, end)}` })
-    setSuccess(`Booked ${room.name} for ${guest?.fullName}, ${fmtRange(start, end)}.`)
-    clear()
-  }
 
   const gallery = room.gallery.length ? room.gallery : [room.image]
   const upcoming = roomBookings.filter((b) => b.checkOut >= todayISO() && b.status !== 'cancelled').sort((a, b) => a.checkIn.localeCompare(b.checkIn))
@@ -107,8 +60,8 @@ export function RoomDetailPage() {
             className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
             <ChevronLeft className="size-5" />
           </Link>
-          {api.supports.editRooms && (
-            <button type="button" onClick={() => setEditing(true)} aria-label="Edit room" title="Edit room"
+          {(
+            <button type="button" onClick={() => (api.supports.editRooms ? setEditing(true) : setEditingUnit(true))} aria-label="Edit room" title="Edit room"
               className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
               <Pencil className="size-4" />
             </button>
@@ -152,6 +105,11 @@ export function RoomDetailPage() {
       {/* Details column */}
       <div className="space-y-6">
         <Card className="p-6">
+          {!api.supports.editRooms && room.hotelId && (
+            <p className="mb-4 rounded-2xl bg-surface-2 px-4 py-3 text-sm text-muted">
+              Name, price, guests and beds belong to the room type: edit them on the <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: room.hotelId }} className="font-medium text-primary hover:underline">hotel page</Link>.
+            </p>
+          )}
           {maintenance && (
             <p className="mb-4 flex items-center gap-2 rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">
               <Wrench className="size-4" /> This room is under maintenance and hidden from occupancy
@@ -165,6 +123,7 @@ export function RoomDetailPage() {
                 {maintenance ? 'Maintenance' : 'Available'}
               </span>
               {api.supports.editRooms && <Button variant="outline" size="sm" onClick={() => setEditing(true)}><Pencil className="size-3.5" /> Edit</Button>}
+              <Button variant="outline" size="sm" onClick={() => setEditingUnit(true)}><DoorOpen className="size-3.5" /> Unit</Button>
             </div>
           </div>
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
@@ -175,6 +134,9 @@ export function RoomDetailPage() {
               { icon: LogIn, label: 'Check-in', value: `From ${fmtTime(room.checkInTime ?? DEFAULT_CHECK_IN)}` },
               { icon: LogOut, label: 'Check-out', value: `By ${fmtTime(room.checkOutTime ?? DEFAULT_CHECK_OUT)}` },
               { icon: MapPin, label: 'Location', value: room.location },
+              { icon: Hash, label: 'Room number', value: room.roomNumber ?? '—' },
+              { icon: Layers, label: 'Floor', value: room.floor ?? '—' },
+              { icon: Ban, label: 'Offered', value: room.isActive === false ? 'Switched off' : 'Yes' },
             ].map(({ icon: Icon, label, value }) => (
               <div key={label} className="flex items-start gap-3 rounded-2xl bg-surface-2 p-3.5">
                 <span className="grid size-9 shrink-0 place-items-center rounded-xl bg-surface text-primary shadow-sm"><Icon className="size-4" /></span>
@@ -199,94 +161,16 @@ export function RoomDetailPage() {
       {/* Booking column */}
       <div className="space-y-6">
         <Card className="p-5 sm:p-6">
-          <div className="flex items-center justify-between">
-            <span className="grid size-11 place-items-center rounded-2xl border border-border text-muted"><Bookmark className="size-4 fill-current" /></span>
-            <h2 className="text-lg font-medium text-text">Schedule</h2>
-            <span className="grid size-11 place-items-center rounded-2xl border border-border text-muted"><Ellipsis className="size-4" /></span>
+          <div className="mb-4 flex items-center justify-between">
+            <h2 className="text-lg font-medium text-text">Book at the desk</h2>
+            <span className="text-sm font-semibold text-primary">{money(room.price, room.currency ?? 'USD')} <span className="text-xs font-normal text-subtle">/night</span></span>
           </div>
-          <div className="mt-5 flex items-center justify-between gap-3 rounded-2xl bg-surface-2/80 px-4 py-3">
-            <div className="min-w-0">
-              <p className="truncate font-medium text-text">{room.name}</p>
-              <p className="truncate text-xs text-subtle">{room.location}</p>
-            </div>
-            <p className="shrink-0 text-lg font-bold text-primary">{money(room.price, room.currency ?? 'USD')} <span className="text-xs font-normal text-subtle">/night</span></p>
-          </div>
-          <Calendar
-            className="mt-4"
-            month={month}
-            onMonthChange={setMonth}
-            start={start}
-            end={end}
-            onSelect={maintenance ? undefined : select}
-            isDisabled={isDisabled}
-          />
-          <p className="mt-3 text-center text-xs text-subtle">
-            {maintenance ? 'Bookings are paused while under maintenance.'
-              : !start ? 'Pick a check-in date' : !end ? 'Now pick a check-out date' : `${fmtRange(start, end)} · ${nights} night${nights === 1 ? '' : 's'}`}
-          </p>
+          {room.isActive === false
+            ? <p className="rounded-2xl bg-surface-2 px-4 py-3 text-sm text-muted">This room is switched off. Switch it on to book it.</p>
+            : <DeskBookingForm room={room} />}
         </Card>
 
-        {!api.supports.createBookings ? (
-          <Card className="p-5 sm:p-6">
-            <h2 className="text-lg font-medium text-text">Order details</h2>
-            <p className="mt-3 rounded-2xl bg-surface-2 px-4 py-3 text-sm leading-relaxed text-muted">
-              Guests book this room on the public site. Front-desk bookings, room edits and new guests arrive with the admin panel;
-              for now you can check guests in and out and pause the room for maintenance.
-            </p>
-          </Card>
-        ) : (
-        <Card className="p-5 sm:p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-medium text-text">Order details</h2>
-            <button onClick={() => setAddingGuest(true)} className="flex items-center gap-1.5 text-sm font-medium text-accent"><UserPlus className="size-4" /> New guest</button>
-          </div>
-
-          <div className="mt-4 rounded-3xl border border-border/80 p-4">
-            {guest ? (
-              <div className="flex items-start gap-3">
-                <Avatar name={guest.fullName} className="size-14" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-text">{guest.fullName}</p>
-                  <p className="truncate text-xs text-subtle">{guest.email}</p>
-                  <div className="mt-2"><TierBadge tier={guest.tier} /></div>
-                </div>
-              </div>
-            ) : (
-              <p className="text-sm text-subtle">No guests yet — add one to start booking.</p>
-            )}
-            <Select wrapperClassName="mt-4" value={guestId} onChange={(e) => setGuestId(e.target.value)} aria-label="Guest">
-              {guests.map((g) => <option key={g.id} value={g.id}>{g.fullName} — {g.email}</option>)}
-            </Select>
-          </div>
-
-          {nights > 0 ? (
-            <div className="mt-4 space-y-2 rounded-2xl bg-surface-2 px-4 py-3 text-sm">
-              <div className="flex justify-between text-muted"><span>{money(room.price, room.currency ?? 'USD')} × {nights} night{nights === 1 ? '' : 's'}</span><span>{money(room.price * nights, room.currency ?? 'USD')}</span></div>
-              <div className="flex justify-between font-semibold text-strong"><span>Total</span><span>{money(room.price * nights, room.currency ?? 'USD')}</span></div>
-            </div>
-          ) : (
-            <p className="mt-4 rounded-2xl bg-danger-soft px-4 py-3 text-sm leading-relaxed text-danger">
-              By using this account you can book a place according to the dates you have provided.
-            </p>
-          )}
-
-          {create.error && <div className="mt-4"><ErrorNote>{create.error.message}</ErrorNote></div>}
-          {success && (
-            <p className="mt-4 flex items-start gap-2 rounded-2xl bg-success-soft px-4 py-3 text-sm text-success">
-              <CircleCheck className="mt-0.5 size-4 shrink-0" /> {success}
-            </p>
-          )}
-
-          <div className="mt-5 flex gap-3">
-            <button onClick={clear} aria-label="Clear dates" className="grid size-14 shrink-0 place-items-center rounded-2xl border border-border text-muted transition hover:border-border-strong hover:text-text">
-              <X className="size-5" />
-            </button>
-            <Button variant="success" size="lg" className="flex-1" disabled={!nights || !guest || maintenance} loading={create.isPending} onClick={book}>
-              Booking Now <ArrowRight className="size-5" />
-            </Button>
-          </div>
-        </Card>
-        )}
+        <BlocksCard roomId={room.id} roomName={room.name} />
 
         <Card className="p-5 sm:p-6">
           <h2 className="text-lg font-medium text-text">Upcoming stays</h2>
@@ -311,7 +195,7 @@ export function RoomDetailPage() {
 
       <RoomFormModal open={editing} onClose={() => setEditing(false)} room={room} />
       <MaintenanceModal open={pausing} onClose={() => setPausing(false)} roomId={room.id} roomName={room.name} />
-      <AddGuestModal open={addingGuest} onClose={() => setAddingGuest(false)} onCreated={(g) => setGuestId(g.id)} />
+      {editingUnit && <UnitModal room={room} onClose={() => setEditingUnit(false)} />}
     </div>
     </div>
   )
@@ -349,6 +233,88 @@ function MaintenanceModal({ open, onClose, roomId, roomName }: { open: boolean; 
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
           <Button type="submit" loading={updateRoom.isPending}><Wrench className="size-4" /> Pause room</Button>
+        </div>
+      </form>
+    </Modal>
+  )
+}
+
+/** Nights taken out of service on purpose (painting, a private event). Booked or held nights can't be blocked. */
+function BlocksCard({ roomId, roomName }: { roomId: string; roomName: string }) {
+  const today = todayISO()
+  const { data } = useSuspenseQuery(roomCalendarQuery(roomId, today, toISO(addDays(new Date(), 1))))
+  const add = useAddBlock()
+  const remove = useRemoveBlock()
+  const [startsOn, setStartsOn] = useState('')
+  const [endsOn, setEndsOn] = useState('')
+  const [reason, setReason] = useState('')
+  const [removing, setRemoving] = useState<string | null>(null)
+
+  function submit(e: FormEvent) {
+    e.preventDefault()
+    add.mutate({ roomId, startsOn, endsOn, reason }, {
+      onSuccess: () => {
+        toast.success(`Blocked ${roomName}, ${fmtRange(startsOn, endsOn)}`)
+        setStartsOn(''); setEndsOn(''); setReason('')
+      },
+    })
+  }
+
+  return (
+    <Card className="p-5 sm:p-6">
+      <h2 className="text-lg font-medium text-text">Blocked nights</h2>
+      <p className="mt-1 text-sm text-muted">Take the room out of service for some nights. Guests and the desk can't book them.</p>
+      {data.blocks.length > 0 && (
+        <ul className="mt-4 divide-y divide-border rounded-2xl border border-border">
+          {data.blocks.map((b) => (
+            <li key={b.id} className="flex items-center justify-between gap-3 px-4 py-2.5 text-sm">
+              <span className="min-w-0">
+                <span className="block font-medium text-text">{fmtRange(b.startsOn, b.endsOn)}</span>
+                {b.reason && <span className="block truncate text-xs text-subtle">{b.reason}</span>}
+              </span>
+              <Button size="sm" variant="ghost" aria-label={`Remove the block ${fmtRange(b.startsOn, b.endsOn)}`} onClick={() => setRemoving(b.id)}><Trash2 className="size-4" /></Button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <form onSubmit={submit} className="mt-4 grid gap-3 sm:grid-cols-2">
+        <Field label="From night"><Input type="date" min={today} value={startsOn} onChange={(e) => setStartsOn(e.target.value)} required /></Field>
+        <Field label="Until (morning of)"><Input type="date" min={startsOn || today} value={endsOn} onChange={(e) => setEndsOn(e.target.value)} required /></Field>
+        <div className="sm:col-span-2"><Field label="Reason (optional)"><Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={200} placeholder="Painting, private event…" /></Field></div>
+        {add.error && <div className="sm:col-span-2"><ErrorNote>{add.error.message}</ErrorNote></div>}
+        <div className="sm:col-span-2"><Button type="submit" variant="outline" loading={add.isPending}><Ban className="size-4" /> Block these nights</Button></div>
+      </form>
+      <ConfirmModal open={!!removing} title="Remove this block?" message="Those nights can be booked again straight away." confirmLabel="Remove"
+        loading={remove.isPending} onClose={() => setRemoving(null)}
+        onConfirm={() => remove.mutate(removing!, { onSuccess: () => { toast.success('Block removed'); setRemoving(null) }, onError: (err) => toast.fromError(err, 'Could not remove the block') })} />
+    </Card>
+  )
+}
+
+/** The physical room: its number, floor and whether it is offered at all. */
+function UnitModal({ room, onClose }: { room: Room; onClose: () => void }) {
+  const update = useUpdateUnit()
+  const [roomNumber, setRoomNumber] = useState(room.roomNumber ?? '')
+  const [floor, setFloor] = useState(room.floor == null ? '' : String(room.floor))
+  const [isActive, setIsActive] = useState(room.isActive !== false)
+  function save(e: FormEvent) {
+    e.preventDefault()
+    update.mutate({ roomId: room.id, patch: { roomNumber, floor: floor === '' ? null : Number(floor), isActive } }, {
+      onSuccess: () => { toast.success(`Saved room ${roomNumber}`); onClose() },
+    })
+  }
+  return (
+    <Modal open onClose={onClose} title="Edit unit">
+      <form onSubmit={save} className="space-y-4">
+        <div className="grid grid-cols-2 gap-3">
+          <Field label="Room number"><Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} required maxLength={20} /></Field>
+          <Field label="Floor (optional)"><Input type="number" min={-5} max={200} value={floor} onChange={(e) => setFloor(e.target.value)} /></Field>
+        </div>
+        <Switch checked={isActive} onChange={setIsActive} label="Offered to guests and the desk" hint="Switched off, it can't be booked; stays already booked are kept." />
+        {update.error && <ErrorNote>{update.error.message}</ErrorNote>}
+        <div className="flex justify-end gap-2">
+          <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
+          <Button type="submit" loading={update.isPending}>Save</Button>
         </div>
       </form>
     </Modal>

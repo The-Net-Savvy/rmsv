@@ -1,3 +1,4 @@
+import { logDemoStatus } from './demo-admin'
 import { staffAuth } from './auth'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
@@ -132,6 +133,7 @@ const localApi: Api = {
       createdAt: new Date().toISOString(),
     }
     db.bookings.push(booking); save(db)
+    logDemoStatus(booking.id, null, 'confirmed', 'staff', staffAuth.user?.name ?? 'Demo Manager')
     return latency(booking)
   },
   async updateBookingStatus(id, status) {
@@ -144,6 +146,7 @@ const localApi: Api = {
     // As in the database: cancelling a paid online booking at the desk refunds it in full (simulated here).
     if (status === 'cancelled' && b.status !== 'cancelled' && b.paymentMethod === 'online' && b.paymentStatus === 'paid') b.paymentStatus = 'refunded'
     const cancelling = status === 'cancelled' && b.status !== 'cancelled'
+    logDemoStatus(b.id, b.status, status, 'staff', staffAuth.user?.name ?? 'Demo Manager')
     b.status = status; save(db)
     // Online bookings: the guest and staff are notified, as the bookings trigger does (Stage 13).
     if (cancelling && b.reference) await import('./hold').then((m) => m.demoDeskCancelled(b.reference!))
@@ -177,7 +180,7 @@ function categoryOf(typeName: string): RoomCategory {
   return 'standard'
 }
 
-function toRoom(r: AdminRoom): Room {
+export function toRoom(r: AdminRoom): Room {
   const t = r.roomType
   return {
     id: r.id,
@@ -196,6 +199,10 @@ function toRoom(r: AdminRoom): Room {
     reopensOn: r.reopensOn,
     hotelName: r.hotel.name,
     roomNumber: r.roomNumber,
+    roomTypeId: t.id,
+    hotelId: r.hotel.id,
+    floor: r.floor,
+    isActive: r.isActive && t.isActive !== false,
     beds: t.beds,
     checkInTime: r.hotel.settings?.checkInTime ?? null,
     checkOutTime: r.hotel.settings?.checkOutTime ?? null,
@@ -205,9 +212,10 @@ function toRoom(r: AdminRoom): Room {
 
 const toGuest = (g: AdminGuest): Guest => ({
   id: g.id, fullName: g.fullName, email: g.email, phone: g.phone, tier: g.tier, createdAt: g.createdAt, registered: g.registered,
+  addressLine: g.addressLine ?? null, city: g.city ?? null, state: g.state ?? null, postalCode: g.postalCode ?? null, country: g.country ?? null,
 })
 
-function toBooking(b: AdminBooking): BookingWithRelations {
+export function toBooking(b: AdminBooking): BookingWithRelations {
   return {
     id: b.id, reference: b.reference, roomId: b.roomId, guestId: b.guestId, checkIn: b.checkIn, checkOut: b.checkOut,
     status: b.status, total: Number(b.total), currency: b.currency, paymentStatus: b.paymentStatus, paymentMethod: b.paymentMethod,

@@ -48,6 +48,14 @@ Grants: **anon**: SELECT · **authenticated**: SELECT
 
 Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
+## booking_status_logs
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff read their hotels' status logs | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## bookings
 
 | Policy | Command | Roles |

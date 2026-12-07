@@ -209,8 +209,10 @@ function parsePhotoId(id: string) {
 }
 const toPhotos = (r: Room): RoomPhoto[] =>
   r.gallery.map((url, i) => ({ id: photoId(r.id, i), url, alt: r.name, sortOrder: i, stored: url.startsWith('data:') }))
-const toRoomType = (r: Room): ContentRoomType =>
-  ({ id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: toPhotos(r) })
+const toRoomType = (r: Room): ContentRoomType => ({
+  id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: toPhotos(r), description: r.description,
+  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false,
+})
 
 function demoHotel(db: ContentDb, h: DemoHotel): ContentHotel {
   const rooms = localDb.load().rooms.filter((r) => h.locations.includes(r.location))
