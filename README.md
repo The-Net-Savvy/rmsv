@@ -152,6 +152,21 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > Links in emails never carry the guest's email. Demo mode simulates all of it and keeps logged
 > emails in localStorage (`roomsville:demo-emails`).
 
+> **The guest's own area (since Stage 11):** `/account` has Profile, My bookings, Transactions,
+> Wishlist, Payment methods, Notifications, Settings and Delete profile. Only bookings made while
+> signed in belong to the account (`my_bookings`, `my_transactions`, `my_emails`); nothing is matched
+> by email. A card is saved in `payment_methods` when a signed-in guest pays online with a reusable
+> card (`save_payment_method`, service role, called after the payment is verified; simulated payments
+> save a test Visa •••• 4081). Guests see brand, last 4, expiry and bank only: Paystack's
+> authorization code and signature are not granted to `authenticated`. The default card is
+> `users.default_payment_method_id` (a trigger refuses someone else's card; removing the default
+> promotes the most recently used remaining card). Settings live in `users.settings` (`theme`,
+> `marketing_emails`, `trip_reminders`; anything else is refused) and the theme is applied at
+> sign-in. Deleting the account (`DELETE /me`, the guest types their email) removes the login,
+> profile, wishlist and cards; bookings stay with the hotels, unlinked. It is refused while a stay
+> is upcoming or under way (`RVU01`, also enforced by a trigger). Demo mode keeps cards per account
+> in localStorage (`roomsville:demo-cards:<user>`).
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -206,6 +221,14 @@ RLS decides what each caller sees.
 | GET | `/me/wishlist` | guest | Saved hotels with details (staff get a 403) |
 | PUT / DELETE | `/me/wishlist/:hotelId` | guest | Save or remove a hotel (inactive hotels are a 404) |
 | POST | `/me/wishlist/merge` | guest | `{ hotelIds }` from the visitor's browser list → `{ merged, skipped, items }` |
+| GET | `/me/bookings` | guest | The account's bookings (one entry per group of rooms, with cancellation terms and refunds) |
+| GET | `/me/transactions` | guest | Payments and refunds for those bookings, newest first |
+| GET | `/me/notifications` | guest | `{ emails, emailMode }`: emails sent or queued about those bookings |
+| GET | `/me/payment-methods` | guest | `{ items, defaultId }`: saved cards (no authorization codes) |
+| DELETE | `/me/payment-methods/:id` | guest | Remove a card → `{ removed, defaultId }` |
+| PATCH | `/me` | guest | Profile fields, `settings: { theme, marketingEmails, tripReminders }` (merged) and `defaultPaymentMethodId` (404 if not your card) |
+| GET | `/me/deletion` | guest | `{ blockers }`: upcoming or current stays that stop the account being deleted |
+| DELETE | `/me` | guest | `{ confirmEmail }` → `{ deleted: true }`; 400 wrong email, 409 upcoming stay |
 | GET | `/amenities` | none | Amenity list, `scope` = `hotel`, `room` or `all` |
 
 A **stay** is `checkIn` + `checkOut` (both or neither, `YYYY-MM-DD`) with optional `rooms` (1–9),
@@ -220,7 +243,7 @@ Send the anon key as `apikey`, and `Authorization: Bearer <user access token>` w
 cp supabase/functions/.env.example supabase/functions/.env   # once; enables /seed and sets PUBLIC_SUPABASE_URL
 supabase start
 supabase functions serve --env-file supabase/functions/.env  # hot reload; leave running
-npm run api:test          # 237 end-to-end checks against the local stack
+npm run api:test          # 262 end-to-end checks against the local stack
 npm run pricing:test      # the client's pricing rules against the worked examples (no stack needed)
 npm run functions:test    # unit tests (case conversion, CORS, error shape) — no stack needed
 npm run functions:check   # deno check + lint
@@ -272,7 +295,14 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/register` | Guest registration: name, email, phone, password, address |
 | `/forgot-password`, `/reset-password` | Request a reset link; choose a new password |
 | `/auth/callback` | Finishes email-link and OAuth sign-ins, then goes to `next` or `/account` |
-| `/account` | Guest profile (view and edit) |
+| `/account` | Guest profile: name, phone, address (Google Places fills city, state, postal code, country when a key is set) |
+| `/account/bookings` | Upcoming and past stays, each with what cancelling now would refund, and Cancel |
+| `/account/transactions` | Online payments and refunds for the account's bookings |
+| `/account/wishlist` | Saved hotels |
+| `/account/payment-methods` | Saved cards: set default (kept on the account), remove |
+| `/account/notifications` | Emails sent about the account's bookings |
+| `/account/settings` | Theme, trip reminders, offers and news; change password |
+| `/account/delete` | Delete the account (refused while a stay is upcoming) |
 | `/admin/login` | Staff sign-in (demo manager) |
 | `/dashboard` | Overview: occupancy, arrivals/departures with check-in/out, 14-day forecast, recent bookings |
 | `/dashboard/rooms` | Room inventory with category filters, search, add room |

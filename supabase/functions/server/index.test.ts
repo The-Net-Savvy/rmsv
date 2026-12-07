@@ -345,3 +345,21 @@ Deno.test('the webhook acknowledges refund events it cannot match', async () => 
   assertEquals(await res.json(), { received: true, handled: false })
   Deno.env.delete('PAYSTACK_SECRET_KEY')
 })
+
+Deno.test('the guest area needs a signed-in guest and validates first', async () => {
+  for (const [method, path] of [['GET', '/me/bookings'], ['GET', '/me/transactions'], ['GET', '/me/notifications'], ['GET', '/me/payment-methods'],
+    ['DELETE', '/me/payment-methods/00000000-0000-4000-8000-000000000001'], ['GET', '/me/deletion'], ['DELETE', '/me']] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'DELETE' ? '{}' : undefined })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    assertEquals(await res.json(), { error: 'Sign in to continue' })
+  }
+  const res = await req('/me/payment-methods/not-a-uuid', { method: 'DELETE' })
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'Card id must be a UUID' })
+})
+
+Deno.test('the simulated card is a reusable test card with no real details', async () => {
+  const { SIMULATED_CARD } = await import('./index.ts')
+  assertEquals([SIMULATED_CARD.last4, SIMULATED_CARD.reusable, SIMULATED_CARD.channel], ['4081', true, 'card'])
+  if (!/simulated/i.test(SIMULATED_CARD.authorization_code ?? '')) throw new Error('the simulated authorization code must say it is simulated')
+})

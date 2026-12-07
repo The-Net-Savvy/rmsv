@@ -11,10 +11,17 @@ import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { keysToSnake } from './case'
 import { ApiRequestError, fetchAPI } from './http'
 import { DEMO_GUEST, DEMO_STAFF, isSupabaseConfigured, supabase, supabaseStaff, supabaseUrl, anonKey } from './supabase'
+import { theme } from './theme'
 import { toast } from './toast'
 import {
-  isStaffRole, type MeResponse, type Profile, type ProfilePatch, type RegisterInput, type Role, type SessionUser,
+  isStaffRole, type MeResponse, type Profile, type ProfilePatch, type RegisterInput, type Role, type SessionUser, type UserSettings,
 } from './types'
+
+/** A guest's saved theme follows them to any browser they sign in on (Stage 11). */
+function applySavedTheme(profile: Profile | null | undefined) {
+  const t = profile?.settings?.theme
+  if (t) theme.choose(t)
+}
 
 export type Audience = 'customer' | 'staff'
 
@@ -88,6 +95,11 @@ const accounts = {
   save(a: LocalAccount) { store.set(ACCOUNTS_KEY, { ...accounts.all(), [a.email.toLowerCase()]: a }) },
 }
 
+/** Keep a demo-mode profile change. The one-click demo guest has no stored account until its first change. */
+function saveLocalProfile(email: string, profile: Profile) {
+  accounts.save({ ...(accounts.find(email) ?? { email, passwordHash: '', role: 'user' as Role }), profile })
+}
+
 const DEMO_GUEST_PROFILE: Profile = {
   fullName: 'Demo Guest', email: DEMO_GUEST.email, phone: '+234 800 555 0100', addressLine: '18 Adeola Odeku Street',
   city: 'Lagos', state: 'Lagos', postalCode: '101241', country: 'Nigeria', tier: 'member',
@@ -154,8 +166,10 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
       throw new Error(wrongAudienceMessage)
     }
     set({ user, accessToken: session.access_token })
+    if (audience === 'customer' && hydratedFor !== user.id) { hydratedFor = user.id; applySavedTheme(user.profile) }
     return user
   }
+  let hydratedFor: string | null = null
 
   function init() {
     if (sb) {
@@ -195,6 +209,7 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
 
   function localSignIn(a: LocalAccount, isDemo: boolean) {
     const user = localUser(a, isDemo)
+    if (audience === 'customer') applySavedTheme(user.profile)
     store.set(sessionKey(audience), user)
     set({ user })
     return user
@@ -410,12 +425,54 @@ export const customerAuth = Object.assign(customerStore, {
     }
     const clean = Object.fromEntries(Object.entries(patch).map(([k, v]) => [k, typeof v === 'string' ? v.trim() || null : v]))
     const profile = { ...(user.profile as Profile), ...clean } as Profile
-    const account = accounts.find(user.email)
-    if (account) accounts.save({ ...account, profile })
+    saveLocalProfile(user.email, profile)
     const next = { ...user, profile, name: profile.fullName }
     store.set(sessionKey('customer'), next)
     set({ user: next })
     return profile
+  },
+
+  /**
+   * Stage 11: save settings and/or the default card on the account. Settings merge with what is saved;
+   * a new theme applies at once. (Demo mode keeps the default card with the demo cards instead.)
+   */
+  async updateAccount(change: { settings?: UserSettings; defaultPaymentMethodId?: string | null }) {
+    const { sb, state, set } = customerStore._internal
+    const user = state.user
+    if (!user?.profile) throw new Error('Your session has ended. Sign in again to change your settings.')
+    let profile: Profile
+    if (sb) {
+      const token = await customerStore.token()
+      if (!token) throw new Error('Your session has expired. Sign in again.')
+      profile = (await fetchAPI<{ profile: Profile }>('/me', { method: 'PATCH', token, body: change })).profile
+    } else {
+      profile = { ...user.profile, settings: { ...user.profile.settings, ...change.settings } }
+      saveLocalProfile(user.email, profile)
+      store.set(sessionKey('customer'), { ...user, profile })
+    }
+    set({ user: { ...user, profile } })
+    if (change.settings?.theme) theme.choose(change.settings.theme)
+    return profile
+  },
+
+  /**
+   * Stage 11: delete the guest's account. With Supabase the server checks the typed email and refuses while a stay
+   * is upcoming; demo mode's checks run in account-api. Either way the session ends here.
+   */
+  async deleteAccount(confirmEmail: string) {
+    const { sb, state } = customerStore._internal
+    const user = state.user
+    if (!user) throw new Error('Your session has ended. Sign in again to delete your account.')
+    if (sb) {
+      const token = await customerStore.token()
+      if (!token) throw new Error('Your session has expired. Sign in again.')
+      await fetchAPI('/me', { method: 'DELETE', token, body: { confirmEmail } })
+    } else {
+      const all = accounts.all()
+      delete all[user.email.toLowerCase()]
+      store.set(ACCOUNTS_KEY, all)
+    }
+    await customerStore.logout()
   },
 })
 

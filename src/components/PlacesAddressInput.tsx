@@ -13,6 +13,9 @@ export interface PickedPlace {
   latitude: number
   longitude: number
   city: string | null
+  /** State / province / region (administrative_area_level_1). */
+  state: string | null
+  postalCode: string | null
   country: string | null
   /** Street address line (number + route) when Google has one. */
   address: string | null
@@ -85,7 +88,8 @@ export function PlacesAddressInput({ value, onChange, onPick, placeholder, id }:
       onChange(street || p.formattedAddress)
       onPick({
         placeId: p.id, formattedAddress: p.formattedAddress, latitude: p.location.latitude, longitude: p.location.longitude,
-        city: part('locality') ?? part('postal_town') ?? part('administrative_area_level_2'), country: part('country'), address: street || null,
+        city: part('locality') ?? part('postal_town') ?? part('administrative_area_level_2'), state: part('administrative_area_level_1'),
+        postalCode: part('postal_code'), country: part('country'), address: street || null,
       })
       setError(null)
     } catch (err) {

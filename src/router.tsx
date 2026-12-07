@@ -21,7 +21,14 @@ import { ForgotPasswordPage } from './routes/auth/forgot-password'
 import { ResetPasswordPage } from './routes/auth/reset-password'
 import { AuthCallbackPage, safeNext } from './routes/auth/callback'
 import { AdminLoginPage } from './routes/auth/admin-login'
-import { AccountPage } from './routes/account/account'
+import { UserLayout } from './routes/account/layout'
+import { ProfilePage } from './routes/account/profile'
+import { MyBookingsPage } from './routes/account/bookings'
+import { TransactionsPage } from './routes/account/transactions'
+import { PaymentMethodsPage } from './routes/account/payment-methods'
+import { NotificationsPage } from './routes/account/notifications'
+import { SettingsPage } from './routes/account/settings'
+import { DeleteProfilePage } from './routes/account/delete'
 import { DashboardLayout } from './routes/dashboard/layout'
 import { OverviewPage } from './routes/dashboard/overview'
 import { RoomsPage } from './routes/dashboard/rooms'
@@ -144,15 +151,26 @@ const resetPasswordRoute = createRoute({
 
 const authCallbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/auth/callback', component: AuthCallbackPage })
 
+/** The guest's own area (Stage 11), inside the public site's header and footer. Signed-in guests only. */
 const accountRoute = createRoute({
-  getParentRoute: () => rootRoute,
+  getParentRoute: () => publicRoute,
   path: '/account',
   beforeLoad: async ({ location }) => {
     await customerAuth.ready()
     if (!customerAuth.user) throw redirect({ to: '/login', search: { redirect: location.href } })
   },
-  component: AccountPage,
+  component: UserLayout,
 })
+const AccountWishlistPage = () => <WishlistPage embedded />
+const accountIndexRoute = createRoute({ getParentRoute: () => accountRoute, path: '/', component: ProfilePage })
+const myBookingsRoute = createRoute({ getParentRoute: () => accountRoute, path: '/bookings', component: MyBookingsPage })
+const transactionsRoute = createRoute({ getParentRoute: () => accountRoute, path: '/transactions', component: TransactionsPage })
+const accountWishlistRoute = createRoute({ getParentRoute: () => accountRoute, path: '/wishlist', component: AccountWishlistPage })
+const paymentMethodsRoute = createRoute({ getParentRoute: () => accountRoute, path: '/payment-methods', component: PaymentMethodsPage })
+const notificationsRoute = createRoute({ getParentRoute: () => accountRoute, path: '/notifications', component: NotificationsPage })
+const settingsRoute = createRoute({ getParentRoute: () => accountRoute, path: '/settings', component: SettingsPage })
+const deleteProfileRoute = createRoute({ getParentRoute: () => accountRoute, path: '/delete', component: DeleteProfilePage })
+const accountChildren = [accountIndexRoute, myBookingsRoute, transactionsRoute, accountWishlistRoute, paymentMethodsRoute, notificationsRoute, settingsRoute, deleteProfileRoute]
 
 // --- staff auth and dashboard --------------------------------------------------------
 
@@ -247,13 +265,13 @@ const designRoute = createRoute({
 })
 
 const routeTree = rootRoute.addChildren([
-  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute]),
+  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute,
+    accountRoute.addChildren(accountChildren)]),
   loginRoute,
   registerRoute,
   forgotPasswordRoute,
   resetPasswordRoute,
   authCallbackRoute,
-  accountRoute,
   adminLoginRoute,
   dashboardRoute.addChildren([
     overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, lookupsRoute, designRoute,

@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.10.1'
+export const VERSION = '0.11.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -108,6 +108,8 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVB01':
     case 'RVB02':
     case 'RVB03': return new ApiError(409, err.message ?? 'This booking can no longer be changed')
+    // Accounts (Stage 11): an upcoming stay blocks deleting the account.
+    case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     case 'RVH03':
     case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
     // Our availability functions raise these with a message meant for people.
@@ -906,12 +908,39 @@ app.post('/holds/:group/payments', async (c) => {
 
 interface ConfirmResult { outcome: 'confirmed' | 'already_confirmed' | 'needs_refund'; booking: Row | null; reason?: string | null }
 
+/** The card details Paystack returns with a transaction (verify and charge.success). */
+export interface PaystackAuthorization {
+  authorization_code?: string; signature?: string; card_type?: string; brand?: string; last4?: string
+  exp_month?: string; exp_year?: string; bank?: string; reusable?: boolean; channel?: string
+}
+
+/** The test card simulated payments "use", so saved cards work without Paystack keys. */
+export const SIMULATED_CARD: PaystackAuthorization = {
+  authorization_code: 'AUTH_simulated', signature: 'SIG_simulated_visa_4081', brand: 'visa', last4: '4081',
+  exp_month: '12', exp_year: '2030', bank: 'Test Bank (simulated)', reusable: true, channel: 'card',
+}
+
+/**
+ * Keep the card on the payer's account (Stage 11). Postgres decides: only signed-in payers, only reusable
+ * cards, one entry per card. Never fails the payment it follows.
+ */
+async function saveCard(reference: string, card: PaystackAuthorization | null | undefined) {
+  if (!card) return
+  const res = await admin.rpc('save_payment_method', {
+    p_payment_reference: reference,
+    p_card: { ...card, brand: (card.brand ?? card.card_type ?? 'card').trim() },
+  })
+  if (res.error) console.error('Could not save the card for payment', reference, res.error.message)
+}
+
 /** Record a verified payment (service role: only the server, after checking with Paystack, may do this). */
-async function confirmPaid(reference: string, amountSubunit: number | null, currency: string | null, providerRef: string | null) {
+async function confirmPaid(reference: string, amountSubunit: number | null, currency: string | null, providerRef: string | null,
+  card?: PaystackAuthorization | null) {
   const res = await admin.rpc('confirm_paid_hold', {
     p_reference: reference, p_amount_subunit: amountSubunit, p_currency: currency, p_provider_reference: providerRef,
   })
   const result = must(res, 'payment') as unknown as ConfirmResult
+  if (result.outcome !== 'needs_refund') await saveCard(reference, card)
   // Paid but not booked queues a full refund; a confirmation queues an email.
   later(result.outcome === 'needs_refund' ? processRefunds().then(() => sendQueuedEmails()) : sendQueuedEmails())
   return result
@@ -948,7 +977,7 @@ app.post('/payments/:reference/verify', async (c) => {
   if (mine.provider === 'simulated') {
     if (paymentMode() !== 'simulated') throw new ApiError(409, 'This was a simulated test payment, and unverified payments are switched off on this server')
     if (body.outcome === 'success') {
-      return paidAnswer(c, await confirmPaid(reference, Math.round(Number(mine.amount) * 100), mine.currency, `sim_${reference}`), reference)
+      return paidAnswer(c, await confirmPaid(reference, Math.round(Number(mine.amount) * 100), mine.currency, `sim_${reference}`, SIMULATED_CARD), reference)
     }
     if (body.outcome === 'failed') {
       must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: 'Declined (simulated)' }), 'payment')
@@ -958,9 +987,9 @@ app.post('/payments/:reference/verify', async (c) => {
   }
 
   if (!PAYSTACK_SECRET()) throw new ApiError(503, NO_PAYSTACK)
-  const trx = await paystack<{ id: number; status: string; amount: number; currency: string; gateway_response?: string }>(
+  const trx = await paystack<{ id: number; status: string; amount: number; currency: string; gateway_response?: string; authorization?: PaystackAuthorization }>(
     `/transaction/verify/${encodeURIComponent(reference)}`)
-  if (trx.status === 'success') return paidAnswer(c, await confirmPaid(reference, trx.amount, trx.currency, String(trx.id)), reference)
+  if (trx.status === 'success') return paidAnswer(c, await confirmPaid(reference, trx.amount, trx.currency, String(trx.id), trx.authorization), reference)
   if (trx.status === 'failed' || trx.status === 'reversed') {
     must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: trx.gateway_response ?? trx.status }), 'payment')
     throw new ApiError(402, `The payment did not go through${trx.gateway_response ? ` (${trx.gateway_response})` : ''}. ` +
@@ -978,7 +1007,7 @@ app.post('/webhooks/paystack', async (c) => {
   if (raw.length > 100_000) throw new ApiError(413, 'Webhook body is too large')
   const signature = c.req.header('x-paystack-signature') ?? ''
   if (!sameText(signature.toLowerCase(), await paystackSignature(secret, raw))) throw new ApiError(401, 'Invalid Paystack signature')
-  let event: { event?: string; data?: { id?: number; reference?: string; amount?: number; currency?: string } }
+  let event: { event?: string; data?: { id?: number; reference?: string; amount?: number; currency?: string; authorization?: PaystackAuthorization } }
   try {
     event = JSON.parse(raw)
   } catch {
@@ -990,7 +1019,8 @@ app.post('/webhooks/paystack', async (c) => {
   const ref = event.data?.reference?.toUpperCase() ?? ''
   if (event.event !== 'charge.success' || !PAYMENT_REF.test(ref)) return c.json({ received: true, handled: false })
   try {
-    const r = await confirmPaid(ref, event.data?.amount ?? null, event.data?.currency ?? null, event.data?.id ? String(event.data.id) : null)
+    const r = await confirmPaid(ref, event.data?.amount ?? null, event.data?.currency ?? null, event.data?.id ? String(event.data.id) : null,
+      event.data?.authorization)
     return c.json({ received: true, handled: true, outcome: r.outcome })
   } catch (e) {
     // Not one of ours (another app on the same Paystack account): acknowledge so Paystack stops retrying.
@@ -1383,13 +1413,30 @@ const slugify = (s: string) =>
 
 /** Editable customer profile fields and their maximum lengths. Email and tier are not editable here. */
 const PROFILE_FIELDS = { fullName: 80, phone: 30, addressLine: 160, city: 80, state: 80, postalCode: 20, country: 80 } as const
+/** Guest settings (users.settings, Stage 11). Postgres checks them too (users_settings_valid). */
+const SETTINGS_FIELDS = { theme: ['system', 'light', 'dark'], marketingEmails: 'boolean', tripReminders: 'boolean' } as const
+
+/** { theme?, marketingEmails?, tripReminders? } → the snake_case keys stored in users.settings. */
+function readSettings(v: unknown): Record<string, unknown> {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) throw new ApiError(400, '"settings" must be an object')
+  const out: Record<string, unknown> = {}
+  for (const [k, val] of Object.entries(v)) {
+    const spec = SETTINGS_FIELDS[k as keyof typeof SETTINGS_FIELDS]
+    if (!spec) throw new ApiError(400, `Unknown setting "${k}" (allowed: ${Object.keys(SETTINGS_FIELDS).join(', ')})`)
+    if (spec === 'boolean' ? typeof val !== 'boolean' : !(spec as readonly string[]).includes(val as string)) {
+      throw new ApiError(400, spec === 'boolean' ? `"${k}" must be true or false` : `"${k}" must be one of: ${spec.join(', ')}`)
+    }
+    out[toSnake(k)] = val
+  }
+  return out
+}
 
 app.patch('/me', async (c) => {
   const { user, token } = await requireUser(c)
   const body = await jsonBody(c)
-  onlyFields(body, Object.keys(PROFILE_FIELDS))
+  onlyFields(body, [...Object.keys(PROFILE_FIELDS), 'settings', 'defaultPaymentMethodId'])
 
-  const patch: Record<string, string | null> = {}
+  const patch: Record<string, unknown> = {}
   for (const [field, max] of Object.entries(PROFILE_FIELDS)) {
     if (!(field in body)) continue
     const v = body[field]
@@ -1398,15 +1445,29 @@ app.patch('/me', async (c) => {
     if (text.length > max) throw new ApiError(400, `"${field}" is too long (max ${max} characters)`)
     patch[field] = text || null
   }
-  if (!Object.keys(patch).length) throw new ApiError(400, 'Nothing to update: send at least one profile field')
+  if ('defaultPaymentMethodId' in body) {
+    const id = body.defaultPaymentMethodId
+    if (id !== null && (typeof id !== 'string' || !UUID.test(id))) throw new ApiError(400, '"defaultPaymentMethodId" must be a card id or null')
+    patch.defaultPaymentMethodId = id
+  }
+  const settings = 'settings' in body ? readSettings(body.settings) : null
+  if (!Object.keys(patch).length && !settings) throw new ApiError(400, 'Nothing to update: send at least one profile field')
   if ('fullName' in patch && !patch.fullName) throw new ApiError(400, 'Full name cannot be empty')
-  if (patch.phone && digitCount(patch.phone) < 7) throw new ApiError(400, 'Phone number needs at least 7 digits')
+  if (typeof patch.phone === 'string' && digitCount(patch.phone) < 7) throw new ApiError(400, 'Phone number needs at least 7 digits')
 
   const role = await getUserRole(user.id)
   if (role === 'main_admin' || role === 'hotel_admin') throw new ApiError(403, 'Staff profiles are managed in the admin panel, not here')
   if (!role) throw new ApiError(404, 'This account has no guest profile yet')
 
-  const row = must(await clientFor(token).from('users').update(keysToSnake<Record<string, string | null>>(patch)).eq('id', user.id).select('*').single(), 'profile')
+  const db = clientFor(token)
+  const update = keysToSnake<Record<string, unknown>>(patch)
+  if (settings) {
+    // A partial change: keep the settings that weren't sent.
+    const now = must(await db.from('users').select('settings').eq('id', user.id).single(), 'profile') as { settings: Record<string, unknown> | null }
+    update.settings = { ...(now.settings ?? {}), ...settings }
+  }
+  // The default card must be one of the guest's own: the users trigger refuses anything else (404).
+  const row = must(await db.from('users').update(update).eq('id', user.id).select('*').single(), 'profile')
   return c.json(keysToCamel({ profile: row }))
 })
 
@@ -2117,6 +2178,85 @@ app.post('/me/wishlist/merge', async (c) => {
     skipped: unique.filter((id) => !visible.includes(id)),
     items: await wishlistHotels(db, user.id),
   }))
+})
+
+// ---------------------------------------------------------------------------
+// Stage 11: the guest's own area. Everything runs as the guest (RLS and the my_* functions scope it
+// to their account); only deleting the login needs the service role.
+// ---------------------------------------------------------------------------
+
+/** Bookings made on this account (one entry per group of rooms), newest stay first. */
+app.get('/me/bookings', async (c) => {
+  const { db } = await requireGuest(c)
+  return c.json(keysToCamel({ items: must(await db.rpc('my_bookings'), 'bookings') }))
+})
+
+/** Payments and refunds for this account's bookings, newest first. */
+app.get('/me/transactions', async (c) => {
+  const { db } = await requireGuest(c)
+  return c.json(keysToCamel({ items: must(await db.rpc('my_transactions'), 'transactions') }))
+})
+
+/** Emails sent (or queued) about this account's bookings: the Notifications page. */
+app.get('/me/notifications', async (c) => {
+  const { db } = await requireGuest(c)
+  return c.json(keysToCamel({ emails: must(await db.rpc('my_emails'), 'notifications'), emailMode: emailMode() }))
+})
+
+const CARD_SELECT = 'id, provider, brand, last4, exp_month, exp_year, bank, created_at, last_used_at'
+
+/** Saved cards (brand, last 4, expiry; never Paystack's authorization code) and which one is the default. */
+app.get('/me/payment-methods', async (c) => {
+  const { db, user } = await requireGuest(c)
+  const items = must(await db.from('payment_methods').select(CARD_SELECT).order('last_used_at', { ascending: false }), 'cards')
+  const me = must(await db.from('users').select('default_payment_method_id').eq('id', user.id).single(), 'profile') as { default_payment_method_id: string | null }
+  return c.json(keysToCamel({ items, default_id: me.default_payment_method_id }))
+})
+
+/** Remove a saved card. Removing the default makes the most recently used remaining card the default. */
+app.delete('/me/payment-methods/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Card id must be a UUID')
+  const { db, user } = await requireGuest(c)
+  const gone = must(await db.from('payment_methods').delete().eq('id', id).select('id'), 'card') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Card not found (it may already have been removed)')
+  const me = must(await db.from('users').select('default_payment_method_id').eq('id', user.id).single(), 'profile') as { default_payment_method_id: string | null }
+  return c.json(keysToCamel({ removed: id, default_id: me.default_payment_method_id }))
+})
+
+/** What stops this account being deleted right now: upcoming or current stays. */
+app.get('/me/deletion', async (c) => {
+  const { db } = await requireGuest(c)
+  return c.json(keysToCamel({ blockers: must(await db.rpc('account_deletion_blockers'), 'account') }))
+})
+
+/**
+ * Delete the guest's account: DELETE /me { confirmEmail }. The login, profile, wishlist and saved cards go;
+ * bookings stay with the hotels, unlinked. Refused (409) while a stay is upcoming or under way.
+ */
+app.delete('/me', async (c) => {
+  const { db, user } = await requireGuest(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['confirmEmail'])
+  const typed = MAX_TEXT(body.confirmEmail, 'confirmEmail', 254)?.trim().toLowerCase()
+  if (!typed) throw new ApiError(400, 'Type your email address to confirm')
+  if (typed !== (user.email ?? '').toLowerCase()) throw new ApiError(400, "That isn't this account's email address, so nothing was deleted")
+  const blockers = must(await db.rpc('account_deletion_blockers'), 'account') as { reference: string; hotel_name: string }[]
+  if (blockers.length) {
+    const b = blockers[0]!
+    throw new ApiError(409, `This account has ${blockers.length === 1 ? 'an upcoming stay' : `${blockers.length} upcoming stays`} (${b.reference} at ${b.hotel_name}): ` +
+      'cancel it or wait until it ends before deleting the account')
+  }
+  // Service role: nobody can delete their own login through the Auth API, only an admin client can.
+  // The users trigger still refuses (RVU01) if a stay was booked in the meantime.
+  const { error } = await admin.auth.admin.deleteUser(user.id)
+  if (error) {
+    const again = must(await db.rpc('account_deletion_blockers'), 'account') as unknown[]
+    if (again.length) throw new ApiError(409, 'A stay was booked on this account just now, so it was not deleted: cancel it first')
+    console.error('Account deletion failed', error.message)
+    throw new ApiError(502, 'Your account could not be deleted right now. Nothing was removed; try again in a minute.')
+  }
+  return c.json({ deleted: true })
 })
 
 export { app }

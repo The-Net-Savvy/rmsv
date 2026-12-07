@@ -196,8 +196,13 @@ function Confirmation({ booking: b, email }: { booking: BookingConfirmation; ema
 
 const fmtMoment = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
 
-/** What cancelling would mean now, and the button. Gone once cancelled, checked in or past check-in time. */
-function CancelCard({ booking: b, email }: { booking: BookingConfirmation; email: string | null }) {
+/**
+ * What cancelling would mean now, and the button. Gone once cancelled, checked in or past check-in time.
+ * `inline` drops the card frame (the account's booking list); `onCancelled` lets that list refresh.
+ */
+export function CancelCard({ booking: b, email, inline, onCancelled }: {
+  booking: BookingConfirmation; email: string | null; inline?: boolean; onCancelled?: (after: BookingConfirmation) => void
+}) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -221,6 +226,7 @@ function CancelCard({ booking: b, email }: { booking: BookingConfirmation; email
     try {
       const after = await holdApi.cancelBooking(b.reference, email)
       qc.setQueryData(bookingQuery(b.reference, email).queryKey, after)
+      onCancelled?.(after)
       setOpen(false)
       const back = (after.refunds ?? []).reduce((s, r) => s + r.amount, 0)
       if (after.alreadyCancelled) toast.info(`${b.reference} was already cancelled`)
@@ -234,20 +240,24 @@ function CancelCard({ booking: b, email }: { booking: BookingConfirmation; email
     }
   }
 
+  // A plain function, not a component: the modal inside must not remount on every render.
+  const frame = (children: React.ReactNode) => inline
+    ? <div className="space-y-3 print:hidden">{children}</div>
+    : <Card className="space-y-3 p-6 print:hidden">{children}</Card>
   if (!t.canCancel) {
     return (
-      <Card className="space-y-1 p-6 print:hidden">
-        <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>
+      frame(<>
+        {!inline && <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>}
         <p className="text-sm text-muted">Check-in time has passed, so this booking can't be cancelled online. Contact {b.hotel.name}.</p>
-      </Card>
+      </>)
     )
   }
-  return (
-    <Card className="space-y-3 p-6 print:hidden">
-      <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>
+  return frame(
+    <>
+      {!inline && <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>}
       <p className="text-sm text-muted">{windowText} {outcome}</p>
       {problem && !open && <div role="alert"><ErrorNote>{problem}</ErrorNote></div>}
-      <Button variant="outline" onClick={() => { setProblem(null); setOpen(true) }}><XCircle className="size-4" /> Cancel booking</Button>
+      <Button variant="outline" size={inline ? 'sm' : 'md'} onClick={() => { setProblem(null); setOpen(true) }}><XCircle className="size-4" /> Cancel booking</Button>
       <Modal open={open} onClose={() => !busy && setOpen(false)} title={`Cancel ${b.references.length > 1 ? `all ${b.references.length} rooms of ` : ''}${b.reference}?`}>
         <div className="space-y-2 text-sm leading-relaxed text-muted">
           <p>Your stay at <span className="font-medium text-text">{b.hotel.name}</span>, {fmtDate(b.checkIn, { day: 'numeric', month: 'short' })} – {fmtDate(b.checkOut, { day: 'numeric', month: 'short', year: 'numeric' })}, will be cancelled and the rooms released. This can't be undone.</p>
@@ -259,7 +269,7 @@ function CancelCard({ booking: b, email }: { booking: BookingConfirmation; email
           <Button type="button" variant="danger" loading={busy} onClick={cancel}>Cancel booking</Button>
         </div>
       </Modal>
-    </Card>
+    </>,
   )
 }
 
