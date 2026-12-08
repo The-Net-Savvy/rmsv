@@ -5,6 +5,7 @@ import { ErrorNote, Skeleton } from '../../components/ui'
 import { HotelCard } from '../../components/public/HotelCard'
 import { useAuth } from '../../lib/auth'
 import { hotelsByIdsQuery } from '../../lib/public-queries'
+import { useDocumentTitle, useSite } from '../../lib/site'
 import { useWishlist } from '../../lib/wishlist'
 
 /** The public /wishlist page, or (`embedded`) the Wishlist tab of the guest's account. */
@@ -14,6 +15,8 @@ export function WishlistPage({ embedded }: { embedded?: boolean } = {}) {
   const { data, isPending, isPlaceholderData, error } = useQuery({ ...hotelsByIdsQuery(ids), enabled: ready && ids.length > 0, placeholderData: keepPreviousData })
   // Hide a hotel the moment it is un-hearted, without waiting for the refetch.
   const hotels = (data ?? []).filter((h) => ids.includes(h.id))
+  const heading = useSite().page('wishlist', { title: 'Your wishlist' })
+  useDocumentTitle(embedded ? undefined : heading.title)
 
   return (
     <div className={embedded ? 'space-y-6' : 'mx-auto max-w-7xl space-y-6 px-4 pt-8 sm:px-8'}>
@@ -21,8 +24,10 @@ export function WishlistPage({ embedded }: { embedded?: boolean } = {}) {
         <div>
           {embedded
             ? <h2 className="text-2xl font-bold tracking-tight text-strong">Wishlist</h2>
-            : <h1 className="text-3xl font-extrabold tracking-tight text-strong">Your wishlist</h1>}
-          <p className="mt-1 text-sm text-muted">{ids.length} saved hotel{ids.length === 1 ? '' : 's'}</p>
+            : <h1 className="text-3xl font-extrabold tracking-tight text-strong">{heading.title}</h1>}
+          <p className="mt-1 text-sm text-muted">
+            {!embedded && heading.subtitle && <>{heading.subtitle} </>}{ids.length} saved hotel{ids.length === 1 ? '' : 's'}
+          </p>
         </div>
       </div>
 

@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
-  Bell, CalendarCheck, CalendarX, CheckCheck, CircleAlert, Clock, MessageSquareQuote, RotateCcw, X, type LucideIcon,
+  Bell, CalendarCheck, CalendarX, CheckCheck, CircleAlert, Clock, Mail, MessageSquareQuote, RotateCcw, X, type LucideIcon,
 } from 'lucide-react'
 import { Popover } from './public/Popover'
 import { useNotifications } from '../lib/notifications'
@@ -18,6 +18,7 @@ export const NOTIFICATION_ICON: Record<NotificationKind, { icon: LucideIcon; ton
   review_pending: { icon: MessageSquareQuote, tone: 'bg-primary-soft text-primary' },
   review_published: { icon: MessageSquareQuote, tone: 'bg-success-soft text-success' },
   review_hidden: { icon: MessageSquareQuote, tone: 'bg-surface-3 text-muted' },
+  enquiry_received: { icon: Mail, tone: 'bg-accent-soft text-accent' },
 }
 
 export function timeAgo(iso: string, now = Date.now()) {

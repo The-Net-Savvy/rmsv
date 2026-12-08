@@ -34,7 +34,7 @@ export function SettingsPage() {
 
   return (
     <>
-      <AccountHeading title="Settings" subtitle="Saved on your account, so they apply wherever you sign in." />
+      <AccountHeading page="account-settings" title="Settings" subtitle="Saved on your account, so they apply wherever you sign in." />
       <div className="space-y-6">
         <Card className="p-6">
           <h2 className="text-lg font-semibold text-strong">Appearance</h2>

@@ -41,7 +41,7 @@ export function DeleteProfilePage() {
 
   return (
     <>
-      <AccountHeading title="Delete profile" subtitle="Permanently close your Roomsville account." />
+      <AccountHeading page="account-delete" title="Delete profile" subtitle="Permanently close your Roomsville account." />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card className="space-y-4 p-6">
           <h2 className="text-lg font-semibold text-strong">What happens</h2>

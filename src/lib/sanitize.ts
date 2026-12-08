@@ -1,6 +1,7 @@
 /**
  * Allow-list HTML sanitiser for rich text written in RichTextEditor.
- * Anything not listed is unwrapped (its text kept) or dropped; links must be http(s)/mailto.
+ * Anything not listed is unwrapped (its text kept) or dropped. Links: http(s), mailto and tel open as they
+ * are (web links in a new tab); site paths like /hotels stay in the same tab (Stage 15 content pages).
  * Run it on save AND before rendering, since stored HTML may come from anywhere.
  */
 const ALLOWED = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'U', 'S', 'H2', 'H3', 'UL', 'OL', 'LI', 'A', 'BLOCKQUOTE'])
@@ -24,7 +25,10 @@ export function sanitizeHtml(html: string): string {
       }
       if (child.tagName === 'A') {
         const href = child.getAttribute('href') ?? ''
-        if (!/^(https?:|mailto:)/i.test(href.trim())) child.removeAttribute('href')
+        const h = href.trim()
+        if (/^\/(?!\/)/.test(h) && !/[\s<>"]/.test(h)) continue // a page on this site
+        if (/^(mailto:|tel:)/i.test(h)) continue
+        if (!/^https?:/i.test(h)) child.removeAttribute('href')
         else { child.setAttribute('rel', 'noopener noreferrer nofollow'); child.setAttribute('target', '_blank') }
       }
     }

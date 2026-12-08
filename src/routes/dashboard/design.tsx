@@ -1,12 +1,13 @@
 import { useState, type ReactNode } from 'react'
-import { RotateCcw, TriangleAlert } from 'lucide-react'
-import { Button, Card, Field, Input, StatusBadge, ThemeToggle } from '../../components/ui'
+import { Link } from '@tanstack/react-router'
+import { Palette, TriangleAlert } from 'lucide-react'
+import { Button, Card, StatusBadge, ThemeToggle } from '../../components/ui'
 import {
   Breadcrumb, ImageSlider, ListPagination, LoadingSpinner, RichText, RichTextEditor, StarRating, ToneBadge, usePagination,
 } from '../../components/shared'
 import { IMG } from '../../lib/seed'
 import { useTheme } from '../../lib/theme'
-import { BRAND_KEYS, brandTokens, contrastRatio, useBrandTokens, type BrandKey } from '../../lib/theme-tokens'
+import { BRAND_KEYS, contrastChecks, useBrandTokens, type BrandKey } from '../../lib/theme-tokens'
 import { toast, type ToastKind } from '../../lib/toast'
 import { STATUS_LABEL, type BookingStatus } from '../../lib/types'
 import { cn } from '../../lib/utils'
@@ -123,49 +124,28 @@ function Swatch({ token, use }: { token: string; use: string }) {
 
 function BrandEditor() {
   const mode = useTheme()
-  useBrandTokens() // re-render when overrides change
-  const value = (k: BrandKey) => brandTokens.value(mode, k)
-  const ratio = contrastRatio(value('text'), value('surface'))
-  const primaryRatio = contrastRatio('#ffffff', value('primary'))
-  const overridden = Object.keys(brandTokens.get()[mode] ?? {}).length > 0
-
+  const brand = useBrandTokens()
+  const checks = contrastChecks(brand[mode])
   return (
-    <Section title={`Brand colours · ${mode} mode`} note="The only four inputs. Changes apply instantly, are saved in this browser, and are kept separately per mode.">
+    <Section title={`Brand colours · ${mode} mode`} note="The only four inputs, kept separately per mode. The main admin edits them under Brand & content; they apply to everyone once saved.">
       <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
         {BRAND_KEYS.map((k) => (
-          <ColourInput key={`${mode}-${k}`} label={BRAND_LABEL[k]} value={value(k)} onChange={(v) => brandTokens.set(mode, k, v)} />
+          <div key={`${mode}-${k}`} className="flex items-center gap-3 rounded-2xl border border-border p-3">
+            <span className="size-9 shrink-0 rounded-xl border border-border" style={{ background: brand[mode][k] }} />
+            <div className="min-w-0">
+              <p className="text-sm font-medium text-text">{BRAND_LABEL[k]}</p>
+              <p className="font-mono text-xs uppercase text-subtle">{brand[mode][k]}</p>
+            </div>
+          </div>
         ))}
       </div>
       <div className="mt-4 flex flex-wrap items-center gap-3">
-        <ContrastNote label="Text on surface" ratio={ratio} min={4.5} />
-        <ContrastNote label="White on primary" ratio={primaryRatio} min={3} />
-        <Button variant="outline" size="sm" className="ml-auto" disabled={!overridden} onClick={() => { brandTokens.reset(mode); toast.info(`${mode === 'dark' ? 'Dark' : 'Light'} brand colours reset`) }}>
-          <RotateCcw className="size-3.5" /> Reset {mode} colours
-        </Button>
+        {checks.map((c) => <ContrastNote key={c.label} label={c.label} ratio={c.ratio} min={c.min} />)}
+        <Link to="/dashboard/brand-content" search={{ tab: 'brand' }} className="ml-auto inline-flex h-9 items-center gap-1.5 rounded-xl border border-border bg-surface px-3 text-sm font-semibold text-text hover:border-border-strong">
+          <Palette className="size-3.5" /> Edit in Brand & content
+        </Link>
       </div>
     </Section>
-  )
-}
-
-function ColourInput({ label, value, onChange }: { label: string; value: string; onChange: (v: string) => void }) {
-  const [draft, setDraft] = useState(value)
-  const [seen, setSeen] = useState(value)
-  if (value !== seen) { setSeen(value); setDraft(value) }
-  const valid = /^#[0-9a-f]{6}$/i.test(draft)
-  return (
-    <Field label={label}>
-      <div className="flex items-center gap-2">
-        <input type="color" value={value} onChange={(e) => onChange(e.target.value)} aria-label={`${label} colour picker`}
-          className="size-11 shrink-0 cursor-pointer rounded-2xl border border-border bg-surface p-1" />
-        <Input
-          value={draft}
-          spellCheck={false}
-          aria-invalid={!valid}
-          onChange={(e) => { setDraft(e.target.value); if (/^#[0-9a-f]{6}$/i.test(e.target.value)) onChange(e.target.value) }}
-          className={cn('font-mono uppercase', !valid && 'border-danger focus:border-danger')}
-        />
-      </div>
-    </Field>
   )
 }
 

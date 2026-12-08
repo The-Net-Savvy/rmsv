@@ -971,7 +971,7 @@ if (SERVICE_KEY) {
   r = await call('/admin/notification-settings', { token: adminToken })
   const self13 = r.json.staff?.find((a) => a.id === adminId13) ?? r.json.staff?.[0]
   check('GET /admin/notification-settings: the main admin sees the staff × event grid (all on by default)', r.status === 200 && r.json.canEdit === true
-    && r.json.kinds.length === 7 && self13 && Object.values(self13.events).every((v) => v === true), show(r))
+    && r.json.kinds.length === 8 && r.json.kinds.includes('enquiry_received') && self13 && Object.values(self13.events).every((v) => v === true), show(r))
   r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'review_published', enabled: false } })
   check('… guest-only events cannot be set for staff → 400', isErr(r, 400, /"kind"/), show(r))
   r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'booking_cancelled', enabled: false } })
@@ -1151,6 +1151,171 @@ const staff14 = [] // emails of auth users this test creates (removed at the end
   check('… GET /config then offers no online payment and shows the contact', r.status === 200 && r.json.onlinePayment === null && r.json.contact.phone === '+356 2100 1414', show(r))
   r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { onlinePayments: cfg14.onlinePayments, contactPhone: cfg14.contact.phone } })
   check('… and back again', r.status === 200 && r.json.onlinePayments === cfg14.onlinePayments, show(r))
+}
+
+// --- Stage 15: brand and content CMS ------------------------------------------------------------
+const enquiry15 = [] // emails used for test enquiries (removed at the end)
+{
+  const dbName = (() => { try { return execSync('docker ps --format "{{.Names}}"', { encoding: 'utf8' }).split(/\r?\n/).find((n) => n.startsWith('supabase_db')) } catch { return null } })()
+  const dbq = (q) => dbName ? execSync(`docker exec -i ${dbName} psql -U postgres -d postgres -tA`, { input: q, encoding: 'utf8' }).trim() : null
+  // A 1×1 PNG, enough for the storage checks.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  const upload = (path, token, type = 'image/png', bytes = png) => {
+    const form = new FormData()
+    form.append('file', new Blob([bytes], { type }), 'logo.png')
+    return fetch(`${BASE}${path}`, { method: 'POST', headers: { apikey: ANON_KEY, Authorization: `Bearer ${token}` }, body: form })
+      .then(async (res) => ({ status: res.status, json: await res.json().catch(() => null) }))
+  }
+
+  let r = await call('/site')
+  const site15 = r.json
+  check('GET /site gives the brand, logos, promo, footer, contact and page titles in one call', r.status === 200
+    && site15.brand?.light?.primary && site15.logos && typeof site15.promo?.enabled === 'boolean' && Array.isArray(site15.footer?.columns)
+    && site15.contact && site15.pages?.some((p) => p.slug === 'account-profile' && p.kind === 'app'), show(r))
+  check('… and is revalidated each time, so saved changes show at once', /no-cache/.test(r.headers.get('cache-control') ?? ''))
+  r = await call('/admin/site', { token: adminToken })
+  const before15 = r.json
+  check('GET /admin/site for the main admin', r.status === 200 && before15.siteName, show(r))
+  r = await call('/admin/site', { token: guestToken })
+  check('GET /admin/site refuses guests (403)', isErr(r, 403), show(r))
+  r = await call('/admin/site', { method: 'PATCH', token: adminToken, json: { brand: { ...before15.brand, light: { ...before15.brand.light, text: '#cbd5e1' } } } })
+  check('PATCH /admin/site refuses unreadable text, naming the pair (400)', isErr(r, 400, /Light mode: text on the background is [0-9.]+:1/), show(r))
+  r = await call('/admin/site', { method: 'PATCH', token: adminToken, json: { brand: { light: before15.brand.light } } })
+  check('… needs both modes (400)', isErr(r, 400, /brand\.dark/), show(r))
+  r = await call('/admin/site', { method: 'PATCH', token: adminToken, json: { brand: { ...before15.brand, light: { ...before15.brand.light, primary: '#2563EB' } },
+    promo: { ...before15.promo, message: 'API test promo', linkLabel: 'See hotels', linkHref: '/hotels' } } })
+  check('PATCH /admin/site saves a colour (lower-cased) and a new promo, whose version moves on', r.status === 200 && r.json.brand.light.primary === '#2563eb'
+    && r.json.promo.message === 'API test promo' && r.json.promo.version === before15.promo.version + 1, show(r))
+  r = await call('/admin/site', { method: 'PATCH', token: adminToken, json: { promo: { ...before15.promo, linkHref: 'javascript:alert(1)' } } })
+  check('… refuses a javascript: link (400)', isErr(r, 400, /link/), show(r))
+  r = await call('/admin/site', { method: 'PATCH', token: adminToken, json: { footer: { ...before15.footer, columns: [{ title: 'X', links: [{ label: 'Bad', href: 'data:text/html,x' }] }] } } })
+  check('… refuses a bad footer link, naming it (400)', isErr(r, 400, /"Bad"/), show(r))
+  r = await call('/site')
+  check('GET /site shows the new promo straight away', r.json.promo?.message === 'API test promo', show(r))
+
+  r = await upload('/admin/site/logos/light', adminToken)
+  const logo15 = r.json?.logos?.light
+  check('POST /admin/site/logos/light uploads the light-mode logo (201) to a public URL', r.status === 201 && /\/storage\/v1\/object\/public\/brand-assets\/logos\/[0-9a-f-]{36}\.png$/.test(logo15 ?? ''), JSON.stringify(r.json).slice(0, 200))
+  if (logo15) {
+    const img = await fetch(logo15)
+    check('… which anyone can load', img.status === 200 && (img.headers.get('content-type') ?? '').startsWith('image/png'))
+  }
+  r = await upload('/admin/site/logos/dark', adminToken, 'image/svg+xml', Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>'))
+  check('… refuses SVG (415)', r.status === 415, JSON.stringify(r.json))
+  r = await upload('/admin/site/logos/dark', guestToken)
+  check('… refuses anyone but the main admin (403)', r.status === 403, JSON.stringify(r.json))
+  r = await call('/admin/site/logos/light', { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/site/logos/light goes back to the built-in logo', r.status === 200 && r.json.logos.light === null, show(r))
+  if (logo15) check('… and removes the old file', (await fetch(logo15)).status >= 400)
+  r = await upload('/admin/assets?folder=pages', adminToken)
+  check('POST /admin/assets uploads a page image (201)', r.status === 201 && /^pages\/[0-9a-f-]{36}\.png$/.test(r.json?.path ?? '') && r.json.url, JSON.stringify(r.json))
+  const asset15 = r.json?.path
+
+  // pages
+  r = await call('/pages/about')
+  check('GET /pages/about returns the built-in page with its blocks', r.status === 200 && r.json.isSystem === true && r.json.blocks.length > 0, show(r))
+  r = await call('/pages/account-profile')
+  check("GET /pages/<app page> is a 404 (app pages are titles only, in /site)", isErr(r, 404), show(r))
+  r = await call('/pages/no-such-page')
+  check('GET /pages/<unknown> is a 404', isErr(r, 404), show(r))
+  const slug15 = `apitest-page-${Date.now()}`
+  r = await call('/admin/pages', { method: 'POST', token: adminToken, json: { slug: slug15, title: 'Gift cards', isPublished: false,
+    hero: { eyebrow: 'New', image: asset15 }, blocks: [{ type: 'rich_text', html: '<p>Give a stay</p>' }, { type: 'image', image: asset15, alt: 'A gift' },
+      { type: 'cta', title: 'Buy one', label: 'Contact us', href: '/contact' }] } })
+  const page15 = r.json
+  check('POST /admin/pages adds a draft page; images come back with a URL', r.status === 201 && page15.kind === 'page' && page15.isPublished === false
+    && /brand-assets\/pages\//.test(page15.hero?.imageUrl ?? '') && /brand-assets\/pages\//.test(page15.blocks?.[1]?.imageUrl ?? ''), show(r))
+  r = await call(`/pages/${slug15}`)
+  check('… which visitors cannot see yet (404)', isErr(r, 404), show(r))
+  r = await call(`/admin/pages/${page15.id}`, { method: 'PATCH', token: adminToken, json: { isPublished: true, blocks: page15.blocks } })
+  check('PATCH /admin/pages publishes it, taking back its own blocks (derived URLs are ignored)', r.status === 200 && r.json.isPublished === true, show(r))
+  r = await call(`/pages/${slug15}`)
+  check('… and now visitors see it', r.status === 200 && r.json.title === 'Gift cards', show(r))
+  r = await call(`/admin/pages/${page15.id}`, { method: 'PATCH', token: adminToken, json: { blocks: [{ type: 'rich_text', html: '<p onmouseover="x()">x</p>' }] } })
+  check('… refuses rich text with an event handler (400)', isErr(r, 400, /Block 1/), show(r))
+  r = await call('/admin/pages', { method: 'POST', token: adminToken, json: { slug: slug15, title: 'Again' } })
+  check('… and a second page at the same address (409)', isErr(r, 409, /already uses the address/), show(r))
+  const about15 = (await call('/admin/pages', { token: adminToken })).json.items?.find((p) => p.slug === 'about')
+  r = await call(`/admin/pages/${about15?.id}`, { method: 'DELETE', token: adminToken })
+  check("DELETE /admin/pages won't delete a built-in page (409)", isErr(r, 409, /built-in/), show(r))
+  r = await call(`/admin/pages/${page15.id}`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/pages removes a page that was added (204)', r.status === 204, show(r))
+
+  // blog
+  r = await call('/blog')
+  check('GET /blog lists published posts with categories and their counts', r.status === 200 && r.json.items.length >= 3 && r.json.categories.length >= 2
+    && r.json.categories.every((x) => typeof x.posts === 'number') && r.json.items[0].publishedAt >= r.json.items[1].publishedAt, show(r))
+  r = await call('/blog?category=travel-guides')
+  check('… filtered by category', r.status === 200 && r.json.items.every((p) => p.category?.slug === 'travel-guides'), show(r))
+  r = await call('/blog?category=nope')
+  check('… an unknown category is a 404', isErr(r, 404), show(r))
+  r = await call('/blog/three-days-in-valletta')
+  check('GET /blog/:slug returns the post with its body, cover URL and more posts', r.status === 200 && r.json.bodyHtml.includes('<h2>')
+    && r.json.coverUrl?.startsWith('https://') && r.json.more.length > 0 && r.json.more.every((p) => p.slug !== 'three-days-in-valletta'), show(r))
+  r = await call('/admin/blog/categories', { method: 'POST', token: adminToken, json: { name: 'Apitest Food & Drink' } })
+  const cat15 = r.json
+  check('POST /admin/blog/categories derives the address from the name', r.status === 201 && cat15.slug === 'apitest-food-drink', show(r))
+  const pslug15 = `apitest-post-${Date.now()}`
+  r = await call('/admin/blog/posts', { method: 'POST', token: adminToken, json: { slug: pslug15, title: 'Where to eat in Oia', categoryId: cat15.id, bodyHtml: '<p>Start early.</p>' } })
+  const post15 = r.json
+  check('POST /admin/blog/posts writes a draft', r.status === 201 && post15.status === 'draft' && post15.publishedAt === null, show(r))
+  r = await call(`/blog/${pslug15}`)
+  check('… which visitors cannot read (404)', isErr(r, 404), show(r))
+  r = await call(`/admin/blog/posts/${post15.id}`, { method: 'PATCH', token: adminToken, json: { status: 'published' } })
+  check('PATCH /admin/blog/posts publishes it now', r.status === 200 && r.json.status === 'published' && r.json.publishedAt, show(r))
+  r = await call(`/blog/${pslug15}`)
+  check('… and visitors read it', r.status === 200 && r.json.category?.slug === 'apitest-food-drink', show(r))
+  r = await call(`/admin/blog/posts/${post15.id}`, { method: 'PATCH', token: adminToken, json: { bodyHtml: '<p>x</p><iframe src="https://evil.example"></iframe>' } })
+  check('… refuses a body with a frame (400)', isErr(r, 400), show(r))
+  r = await call('/admin/blog', { token: guestToken })
+  check('GET /admin/blog refuses guests (403)', isErr(r, 403), show(r))
+  r = await call(`/admin/blog/categories/${cat15.id}`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/blog/categories keeps its posts, uncategorised', r.status === 204 && (await call(`/blog/${pslug15}`)).json.category === null, show(r))
+  r = await call(`/admin/blog/posts/${post15.id}`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/blog/posts (204)', r.status === 204, show(r))
+
+  // contact enquiries
+  const email15 = `apitest-enquiry-${Date.now()}@example.com`
+  enquiry15.push(email15)
+  const client15 = `apitest-enq-${Date.now()}`
+  const enquire = (extra = {}) => call('/enquiries', { method: 'POST', json: { name: 'Api Guest', email: email15, topic: 'hotel', hotelId: harbour.id,
+    message: 'Is the harbour view room quiet at night?', clientId: client15, ...extra } })
+  r = await enquire({ website: 'https://spam.example' })
+  check('POST /enquiries pretends to accept a bot (hidden field filled) but stores nothing', r.status === 201
+    && (dbName ? dbq(`select count(*) from public.contact_enquiries where email = '${email15}'`) === '0' : true), show(r))
+  r = await enquire()
+  check('POST /enquiries stores a message (201)', r.status === 201 && r.json.received === true, show(r))
+  if (dbName) check('… and notifies the main admin', Number(dbq(`select count(*) from public.notifications n join public.contact_enquiries e on e.id::text = n.metadata->>'enquiry_id' where e.email = '${email15}' and n.kind = 'enquiry_received'`)) >= 1)
+  r = await call('/admin/enquiries', { token: adminToken })
+  const enq15 = r.json.items?.find((x) => x.email === email15)
+  check('GET /admin/enquiries shows it to the main admin, with the hotel name, as new', r.status === 200 && enq15?.status === 'new'
+    && enq15.hotelName === harbour.name && r.json.counts.new >= 1 && r.json.scope === 'all', show(r))
+  r = await call('/admin/enquiries', { token: guestToken })
+  check('GET /admin/enquiries refuses guests (403)', isErr(r, 403), show(r))
+  r = await call(`/admin/enquiries/${enq15?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'replied' } })
+  check('PATCH /admin/enquiries marks it replied', r.status === 200 && r.json.status === 'replied' && r.json.handledAt, show(r))
+  r = await call(`/admin/enquiries/${enq15?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'spam' } })
+  check('… refuses an unknown status (400)', isErr(r, 400, /status/), show(r))
+  r = await call('/admin/enquiries?status=replied', { token: adminToken })
+  check('… and the replied filter finds it', r.json.items?.some((x) => x.id === enq15?.id), show(r))
+  await enquire({ clientId: `${client15}-b` })
+  await enquire({ clientId: `${client15}-c` })
+  r = await enquire({ clientId: `${client15}-d` })
+  check('a fourth message from one email in an hour is refused (429)', isErr(r, 429, /last hour/), show(r))
+
+  // put things back
+  r = await call('/admin/site', { method: 'PATCH', token: adminToken, json: { brand: before15.brand, promo: { ...before15.promo }, footer: before15.footer } })
+  check('… and the site settings go back as they were', r.status === 200 && r.json.brand.light.primary === before15.brand.light.primary
+    && r.json.promo.message === before15.promo.message, show(r))
+  if (asset15) await fetch(`${API_URL}/storage/v1/object/brand-assets/${asset15}`, { method: 'DELETE', headers: { apikey: ANON_KEY, Authorization: `Bearer ${adminToken}` } })
+  if (dbName) {
+    dbq(`delete from public.notifications where kind = 'enquiry_received' and metadata->>'enquiry_id' in (select id::text from public.contact_enquiries where email like 'apitest-%');
+      delete from public.contact_enquiries where email like 'apitest-%';
+      delete from public.blog_posts where slug like 'apitest-%'; delete from public.blog_categories where slug like 'apitest-%';
+      delete from public.cms_pages where slug like 'apitest-%';
+      begin; set local session_replication_role = replica;
+      update public.site_settings set promo = jsonb_set(promo, '{version}', '${Number(before15.promo.version)}'); commit;`)
+  }
 }
 
 // Leave no test bookings behind. The payment ledger is append-only (even for the service role), so

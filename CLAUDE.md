@@ -85,6 +85,13 @@ plain text input). Never block a page because a key is missing.
   `admin_earnings` (security invoker, per currency, by confirmation date); never add currencies together.
   Platform settings are `app_config` keys (allowed values checked by a constraint); `online_payments = off`
   refuses new payment attempts (`RVP04`) and `/config` then offers no online payment.
+- Brand and content (Stage 15): only the main admin edits `site_settings`, `cms_pages`, `blog_*` and the
+  `brand-assets` bucket (PNG/JPEG/WebP/AVIF, no SVG). Postgres refuses unreadable brand colours (`RVW01`),
+  unsafe promo/footer links (`RVW02`, mirrored by `hrefOk` in `lib/cms-api.ts`), malformed blocks (`RVW03`)
+  and deleting or re-slugging built-in pages (`RVW04`). Contact messages go only through `submit_enquiry`
+  (rate limit `RVE01`, honeypot `website`), which notifies staff; staff change only an enquiry's status.
+  Public CMS reads are `no-cache` with a 6 s browser timeout, and every public page falls back to
+  `lib/site-defaults.ts` through `useSite()`; keep that file in step with the migration's seed content.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

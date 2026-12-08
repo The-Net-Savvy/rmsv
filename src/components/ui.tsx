@@ -5,17 +5,34 @@ import {
 } from 'lucide-react'
 import { avatarTone, cn, initials } from '../lib/utils'
 import { theme, useTheme } from '../lib/theme'
+import { useSite } from '../lib/site'
 import { StarRating } from './shared/StarRating'
 import { ToneBadge, type StatusTone } from './shared/StatusBadge'
 import { STATUS_LABEL, type BookingStatus, type GuestTier } from '../lib/types'
 
+/**
+ * The site's logo: the uploaded one for the current mode (Brand & content), else the built-in mark with
+ * the site name. `light` = drawn on a dark photo, so the dark-mode logo (light artwork) is used.
+ */
 export function Logo({ className, light }: { className?: string; light?: boolean }) {
+  const { site } = useSite()
+  const mode = useTheme()
+  const src = light ? site.logos.dark ?? null : site.logos[mode] ?? null
+  const [failed, setFailed] = useState<string | null>(null)
+  if (src && failed !== src) {
+    return (
+      <span className={cn('inline-flex min-w-0 items-center', className)}>
+        {/* Narrower on phones, where the header also holds the menu, theme and account buttons. */}
+        <img src={src} alt={site.siteName} onError={() => setFailed(src)} className="h-8 w-auto max-w-28 object-contain object-left sm:h-9 sm:max-w-44" />
+      </span>
+    )
+  }
   return (
     <span className={cn('inline-flex items-center gap-2.5 font-bold tracking-tight', className)}>
       <span className="grid size-9 place-items-center rounded-xl bg-primary text-white shadow-[0_8px_20px_-8px_var(--color-primary)]">
         <Compass className="size-5" strokeWidth={2.4} />
       </span>
-      <span className={cn('text-lg', light ? 'text-white' : 'text-strong')}>Roomsville</span>
+      <span className={cn('text-lg', light ? 'text-white' : 'text-strong')}>{site.siteName}</span>
     </span>
   )
 }

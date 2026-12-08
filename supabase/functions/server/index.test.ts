@@ -453,3 +453,47 @@ Deno.test('team, earnings and settings: every endpoint needs a staff session; id
     assertEquals(await res.json(), { error })
   }
 })
+
+Deno.test('brand and content: admin endpoints need a session; addresses, ids and the contact form are checked first', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['GET', '/admin/site'], ['PATCH', '/admin/site'], ['POST', '/admin/site/logos/light'],
+    ['DELETE', '/admin/site/logos/dark'], ['POST', '/admin/assets?folder=pages'], ['GET', '/admin/pages'], ['POST', '/admin/pages'],
+    ['GET', `/admin/pages/${id}`], ['PATCH', `/admin/pages/${id}`], ['DELETE', `/admin/pages/${id}`], ['GET', '/admin/blog'],
+    ['POST', '/admin/blog/posts'], ['PATCH', `/admin/blog/posts/${id}`], ['DELETE', `/admin/blog/posts/${id}`],
+    ['POST', '/admin/blog/categories'], ['DELETE', `/admin/blog/categories/${id}`], ['GET', '/admin/enquiries'],
+    ['PATCH', `/admin/enquiries/${id}`]] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+  for (const [method, path, error] of [['GET', '/pages/About_Us', '"slug" must be lower-case words joined by hyphens, like gift-cards'],
+    ['GET', '/blog/x..y', '"slug" must be lower-case words joined by hyphens, like gift-cards'],
+    ['POST', '/admin/site/logos/sepia', 'The logo mode is light or dark'],
+    ['GET', '/admin/pages/nope', 'Page id must be a UUID'],
+    ['DELETE', '/admin/blog/posts/nope', 'Post id must be a UUID'],
+    ['PATCH', '/admin/enquiries/nope', 'Message id must be a UUID']] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' })
+    assertEquals(res.status, 400, `${method} ${path}`)
+    assertEquals(await res.json(), { error })
+  }
+  const send = (body: Record<string, unknown>) => req('/enquiries', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  const good = { name: 'Ola Bello', email: 'ola@example.com', message: 'Do you have family rooms in March?' }
+  // A bot that fills the hidden field is told "received" and nothing reaches the database (there is none here).
+  let res = await send({ ...good, website: 'http://spam.example' })
+  assertEquals(res.status, 201)
+  assertEquals(await res.json(), { received: true })
+  for (const [body, error] of [[{ ...good, name: ' ' }, 'Add your name'],
+    [{ ...good, email: 'nope' }, 'Add an email address we can reply to'],
+    [{ ...good, message: 'hi' }, 'Write a message of at least 10 characters'],
+    [{ ...good, topic: 'spam' }, '"topic" must be one of: booking, hotel, partnership, press, other'],
+    [{ ...good, bookingReference: 'RV-1' }, 'A booking reference looks like RV-1A2B3C4D'],
+    [{ ...good, hotelId: 'eko' }, '"hotelId" must be a hotel id'],
+    [{ ...good, clientId: 'x' }, '"clientId" must be 8–64 letters, digits, - or _']] as const) {
+    res = await send(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    assertEquals(await res.json(), { error })
+  }
+  res = await send({ ...good, cc: 'someone@example.com' })
+  assertEquals(res.status, 400)
+  await res.body?.cancel()
+})

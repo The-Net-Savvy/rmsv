@@ -1482,6 +1482,176 @@ check('… after which Pay now is refused in Postgres (RVP04)', !s14.ok && s14.c
 await rpc8(`select 1`)
 await db.exec('rollback to savepoint staff14b')
 
+// --- Stage 15: brand and content CMS ------------------------------------------------------
+await db.exec('savepoint cms15')
+const site15 = await one(`select * from site_settings`)
+check('one site settings row exists with the default brand and a promo version', !!site15 && site15.brand.light.primary === '#3b82f6'
+  && site15.promo.version === 1, JSON.stringify(site15?.promo))
+let c15 = await attempt('anon', null, `select site_name, brand, footer from site_settings`)
+check('visitors read the site settings', c15.ok && c15.rows.length === 1)
+const setBrand = (uid, mode, key, v) => keep12('authenticated', uid,
+  `update site_settings set brand = jsonb_set(brand, $1::text[], to_jsonb($2::text)) returning brand`, [`{${mode},${key}}`, v])
+c15 = await setBrand(U.ekoAdmin, 'light', 'primary', '#2563eb')
+check("a hotel admin can't change the brand (no rows)", c15.ok && c15.affected === 0, c15.code)
+c15 = await setBrand(U.main, 'light', 'primary', '#2563eb')
+check('the main admin changes a brand colour', c15.ok && c15.rows[0]?.brand.light.primary === '#2563eb', c15.message)
+c15 = await setBrand(U.main, 'light', 'text', '#9ca3af')
+check('text that is too light on the background is refused, naming the pair (RVW01)', !c15.ok && c15.code === 'RVW01'
+  && /Light mode: text on the background is [0-9.]+:1, needs at least 4.5:1/.test(c15.message), c15.message)
+c15 = await setBrand(U.main, 'dark', 'primary', '#fde047')
+check('a primary colour white text cannot be read on is refused (RVW01)', !c15.ok && c15.code === 'RVW01' && /white button text/.test(c15.message), c15.message)
+c15 = await setBrand(U.main, 'dark', 'bg', 'red')
+check('a colour that is not #rrggbb is refused (RVW01)', !c15.ok && c15.code === 'RVW01', c15.code)
+c15 = await keep12('authenticated', U.main, `update site_settings set brand = brand - 'dark'`)
+check('both modes are required (RVW01)', !c15.ok && c15.code === 'RVW01', c15.code)
+check('… and who changed it is stamped', (await one(`select updated_by from site_settings`)).updated_by === U.main)
+const setPromo = (patch) => keep12('authenticated', U.main, `update site_settings set promo = promo || $1::jsonb returning promo`, [JSON.stringify(patch)])
+c15 = await setPromo({ message: 'Winter sale: 20% off in Zanzibar' })
+check('changing the promo message moves its version on (dismissals reset)', c15.ok && c15.rows[0].promo.version === 2, JSON.stringify(c15.rows?.[0]))
+c15 = await setPromo({ link_label: 'Go' })
+check('… while other changes keep it', c15.ok && c15.rows[0].promo.version === 2)
+c15 = await setPromo({ link_href: 'javascript:alert(1)' })
+check('a javascript: link in the promo is refused (RVW02)', !c15.ok && c15.code === 'RVW02', c15.code)
+c15 = await setPromo({ link_href: '//evil.example' })
+check('a protocol-relative link is refused (RVW02)', !c15.ok && c15.code === 'RVW02', c15.code)
+c15 = await setPromo({ enabled: true, message: '' })
+check('an empty promo can only be switched off (RVW02)', !c15.ok && c15.code === 'RVW02', c15.code)
+c15 = await setPromo({ secret: 1 })
+check('unknown promo fields are refused (RVW02)', !c15.ok && c15.code === 'RVW02', c15.code)
+const setFooter = (f) => keep12('authenticated', U.main, `update site_settings set footer = $1::jsonb`, [JSON.stringify(f)])
+c15 = await setFooter({ columns: [{ title: 'More', links: [{ label: 'Mail', href: 'mailto:hello@roomsville.test' }, { label: 'Call', href: 'tel:+356 2100 0000' }, { label: 'Partner', href: 'https://example.com/a?b=1' }] }], bottom_links: [] })
+check('footer links may be paths, https, mailto and tel', c15.ok, c15.message)
+c15 = await setFooter({ columns: [{ title: 'X', links: [{ label: 'Bad', href: 'data:text/html,hi' }] }] })
+check('a data: link in the footer is refused, naming the link (RVW02)', !c15.ok && c15.code === 'RVW02' && /"Bad"/.test(c15.message), c15.message)
+c15 = await setFooter({ columns: Array.from({ length: 5 }, (_, i) => ({ title: `C${i}`, links: [] })) })
+check('at most 4 footer columns (RVW02)', !c15.ok && c15.code === 'RVW02', c15.code)
+c15 = await keep12('authenticated', U.main, `update site_settings set logo_light_path = 'logos/../../x.png'`)
+check('a logo must be a brand-assets path (23514)', !c15.ok && c15.code === '23514', c15.code)
+c15 = await keep12('authenticated', U.main, `update site_settings set logo_light_path = 'logos/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png'`)
+check('… a real one is stored', c15.ok && c15.affected === 1, c15.message)
+
+// pages
+c15 = await attempt('anon', null, `select slug, kind from cms_pages order by slug`)
+const slugs15 = c15.rows?.map((r) => r.slug) ?? []
+check('visitors read the built-in pages (about, contact, help, privacy, terms and app pages)', c15.ok
+  && ['about', 'contact', 'help', 'privacy', 'terms', 'account-profile', 'blog'].every((x) => slugs15.includes(x)), slugs15.join())
+const newPage = (uid, blocks, extra = {}) => keep12('authenticated', uid,
+  `insert into cms_pages (slug, title, blocks, hero, is_published) values ($1, $2, $3::jsonb, $4::jsonb, $5) returning id, slug`,
+  [extra.slug ?? 'gift-cards', extra.title ?? 'Gift cards', JSON.stringify(blocks), JSON.stringify(extra.hero ?? {}), extra.published ?? true])
+c15 = await newPage(U.ekoAdmin, [])
+check("a hotel admin can't add pages (42501)", !c15.ok && c15.code === '42501', c15.code)
+c15 = await newPage(U.main, [{ type: 'rich_text', html: '<p>Give a stay.</p>' }, { type: 'cta', title: 'Buy one', label: 'Contact us', href: '/contact' },
+  { type: 'features', items: [{ icon: 'heart', title: 'Any hotel' }] }, { type: 'faq', items: [{ question: 'Valid for?', answer: 'A year.' }] },
+  { type: 'image', image: 'https://images.example.com/x.jpg', alt: 'A gift' }, { type: 'contact_form' }], { hero: { eyebrow: 'New', image: 'pages/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.webp' } })
+check('the main admin adds a page with every block type', c15.ok, c15.message)
+const page15 = c15.rows?.[0]
+c15 = await newPage(U.main, [{ type: 'rich_text', html: '<p onclick="x()">hi</p>' }], { slug: 'bad-1' })
+check('rich text with an event handler is refused (RVW03)', !c15.ok && c15.code === 'RVW03' && /Block 1/.test(c15.message), c15.message)
+c15 = await newPage(U.main, [{ type: 'rich_text', html: '<p>ok</p><script>alert(1)</script>' }], { slug: 'bad-2' })
+check('rich text with a script is refused (RVW03)', !c15.ok && c15.code === 'RVW03', c15.code)
+c15 = await newPage(U.main, [{ type: 'cta', title: 'Go', label: 'Go', href: 'javascript:alert(1)' }], { slug: 'bad-3' })
+check('a call to action with a javascript: link is refused (RVW03)', !c15.ok && c15.code === 'RVW03', c15.code)
+c15 = await newPage(U.main, [{ type: 'marquee' }], { slug: 'bad-4' })
+check('an unknown block type is refused (RVW03)', !c15.ok && c15.code === 'RVW03' && /"marquee"/.test(c15.message), c15.message)
+c15 = await newPage(U.main, [{ type: 'features', items: [{ icon: 'skull', title: 'x' }] }], { slug: 'bad-5' })
+check('a features item with an unknown icon is refused (RVW03)', !c15.ok && c15.code === 'RVW03', c15.code)
+c15 = await newPage(U.main, [{ type: 'image', image: 'http://insecure.example/x.jpg' }], { slug: 'bad-6' })
+check('an image must be uploaded or https (RVW03)', !c15.ok && c15.code === 'RVW03', c15.code)
+c15 = await newPage(U.main, [], { slug: 'Bad Slug' })
+check('a page address must be a slug (23514)', !c15.ok && c15.code === '23514', c15.code)
+c15 = await newPage(U.main, [], { slug: 'draft-page', published: false })
+c15 = await attempt('anon', null, `select count(*)::int n from cms_pages where slug = 'draft-page'`)
+check('visitors never see unpublished pages', c15.ok && c15.rows[0].n === 0)
+c15 = await keep12('authenticated', U.main, `update cms_pages set slug = 'about-us' where slug = 'about'`)
+check('built-in pages keep their address (RVW04)', !c15.ok && c15.code === 'RVW04', c15.code)
+c15 = await keep12('authenticated', U.main, `delete from cms_pages where slug = 'privacy'`)
+check("built-in pages can't be deleted (RVW04)", !c15.ok && c15.code === 'RVW04', c15.code)
+c15 = await keep12('authenticated', U.main, `update cms_pages set blocks = '[{"type":"rich_text","html":"<p>x</p>"}]' where slug = 'account-profile'`)
+check('app pages hold only a title and intro (RVW03)', !c15.ok && c15.code === 'RVW03', c15.code)
+c15 = await keep12('authenticated', U.main, `update cms_pages set title = 'Your profile', subtitle = 'Kept up to date' where slug = 'account-profile'`)
+check("the main admin changes an app page's title", c15.ok && c15.affected === 1)
+c15 = await keep12('authenticated', U.main, `update cms_pages set is_system = false where slug = 'terms'`)
+check("… but can't make a built-in page deletable (no column grant, 42501)", !c15.ok && c15.code === '42501', c15.code)
+c15 = await keep12('authenticated', U.main, `delete from cms_pages where id = $1`, [page15?.id])
+check('the main admin deletes a page they added', c15.ok && c15.affected === 1)
+
+// blog
+const cat15 = await one(`select id from blog_categories where slug = 'travel-guides'`)
+c15 = await attempt('anon', null, `select slug from blog_posts order by published_at desc`)
+check('visitors read the published posts', c15.ok && c15.rows.length === 3, String(c15.rows?.length))
+const post15 = (uid, extra = {}) => keep12('authenticated', uid,
+  `insert into blog_posts (slug, title, body_html, category_id, status, published_at) values ($1, $2, $3, $4, $5, $6) returning id, status, published_at`,
+  [extra.slug ?? 'new-post', 'A new post', extra.body ?? '<p>Hello</p>', cat15.id, extra.status ?? 'draft', extra.at ?? null])
+c15 = await post15(U.ekoAdmin)
+check("a hotel admin can't write posts (42501)", !c15.ok && c15.code === '42501', c15.code)
+c15 = await post15(U.main)
+const draft15 = c15.rows?.[0]
+check('the main admin writes a draft (no date yet)', c15.ok && draft15.status === 'draft' && draft15.published_at === null, c15.message)
+c15 = await attempt('anon', null, `select count(*)::int n from blog_posts where slug = 'new-post'`)
+check('visitors never see drafts', c15.ok && c15.rows[0].n === 0)
+c15 = await keep12('authenticated', U.main, `update blog_posts set status = 'published' where id = $1 returning published_at`, [draft15?.id])
+check('publishing without a date publishes now', c15.ok && c15.rows[0]?.published_at !== null, c15.message)
+c15 = await post15(U.main, { slug: 'later-post', status: 'published', at: '2099-01-01T00:00:00Z' })
+c15 = await attempt('anon', null, `select count(*)::int n from blog_posts where slug = 'later-post'`)
+check('a post scheduled for later stays hidden until then', c15.ok && c15.rows[0].n === 0)
+c15 = await post15(U.main, { slug: 'xss-post', body: '<img src=x onerror=alert(1)>' })
+check('a post body with an event handler is refused (23514)', !c15.ok && c15.code === '23514', c15.code)
+c15 = await keep12('authenticated', U.main, `delete from blog_categories where id = $1`, [cat15.id])
+check('deleting a category keeps its posts, uncategorised', c15.ok && (await one(`select count(*)::int n from blog_posts where category_id is null and slug in ('three-days-in-valletta', 'new-post')`)).n === 2)
+
+// enquiries
+const enq15 = (role, uid, email, extra = {}) => keep12(role, uid,
+  `select submit_enquiry($1, $2, $3, $4, null, $5, $6, $7) as e`,
+  [extra.name ?? 'Ola Bello', email, extra.message ?? 'Do you have rooms for a family of five in March?', extra.topic ?? 'hotel', extra.hotel ?? null, extra.ref ?? null, extra.client ?? 'enquiry-browser-1'])
+const inbox15 = async (uid) => (await db.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'enquiry_received'`, [uid])).rows[0].n
+c15 = await attempt('anon', null, `insert into contact_enquiries (name, email, message) values ('x', 'x@example.com', 'hello there friend')`)
+check("visitors can't write enquiries directly (42501)", !c15.ok && c15.code === '42501', c15.code)
+const [m0, e0] = [await inbox15(U.main), await inbox15(U.ekoAdmin)]
+c15 = await enq15('anon', null, 'Ola@Example.com', { hotel: eko.id })
+check('a visitor sends an enquiry about a hotel', c15.ok && !!c15.rows[0].e.id, c15.message)
+check("… which reaches the main admin and that hotel's staff", (await inbox15(U.main)) === m0 + 1 && (await inbox15(U.ekoAdmin)) === e0 + 1)
+check('… stored with the email in lower case', (await one(`select email from contact_enquiries where id = $1`, [c15.rows?.[0]?.e.id]))?.email === 'ola@example.com')
+c15 = await enq15('anon', null, 'general@example.com', { client: 'enquiry-browser-2' })
+check('a general enquiry reaches only the main admin', c15.ok && (await inbox15(U.main)) === m0 + 2 && (await inbox15(U.ekoAdmin)) === e0 + 1)
+c15 = await attempt('anon', null, `select count(*)::int n from contact_enquiries`)
+check("visitors can't read enquiries", !c15.ok || c15.rows[0].n === 0, c15.code)
+c15 = await attempt('authenticated', U.alice, `select count(*)::int n from contact_enquiries`)
+check("guests can't read enquiries", c15.ok && c15.rows[0].n === 0)
+c15 = await attempt('authenticated', U.ekoAdmin, `select email from contact_enquiries`)
+check('a hotel admin reads only enquiries about their hotels', c15.ok && c15.rows.length === 1 && c15.rows[0].email === 'ola@example.com', JSON.stringify(c15.rows))
+c15 = await keep12('authenticated', U.ekoAdmin, `update contact_enquiries set status = 'replied' where email = 'ola@example.com' returning handled_by`)
+check('… and marks them, stamped with who did it', c15.ok && c15.rows[0]?.handled_by === U.ekoAdmin, c15.message)
+c15 = await keep12('authenticated', U.ekoAdmin, `update contact_enquiries set message = 'changed' where email = 'ola@example.com'`)
+check("… but can't change what was written (42501)", !c15.ok && c15.code === '42501', c15.code)
+await enq15('anon', null, 'ola@example.com', { client: 'enquiry-browser-3' })
+await enq15('anon', null, 'ola@example.com', { client: 'enquiry-browser-4' })
+c15 = await enq15('anon', null, 'OLA@example.com', { client: 'enquiry-browser-5' })
+check('a fourth message from one email within an hour is refused (RVE01)', !c15.ok && c15.code === 'RVE01', c15.code)
+for (const n of [1, 2, 3, 4, 5]) await enq15('anon', null, `burst${n}@example.com`, { client: 'enquiry-burst' })
+c15 = await enq15('anon', null, 'burst6@example.com', { client: 'enquiry-burst' })
+check('a sixth message from one browser within an hour is refused (RVE01)', !c15.ok && c15.code === 'RVE01', c15.code)
+c15 = await enq15('anon', null, 'short@example.com', { message: 'hi', client: 'enquiry-browser-6' })
+check('a message shorter than 10 characters is refused (23514)', !c15.ok && c15.code === '23514', c15.code)
+c15 = await enq15('anon', null, 'not-an-email', { client: 'enquiry-browser-7' })
+check('an email that does not look like one is refused (23514)', !c15.ok && c15.code === '23514', c15.code)
+c15 = await enq15('anon', null, 'ref@example.com', { ref: 'nope', client: 'enquiry-browser-8' })
+check('a malformed booking reference is refused (22023)', !c15.ok && c15.code === '22023', c15.code)
+await db.query(`update hotels set is_featured = false, is_active = false where id = $1`, [valletta.id])
+c15 = await enq15('anon', null, 'inactive@example.com', { hotel: valletta.id, client: 'enquiry-browser-9' })
+check('an enquiry naming an inactive hotel is kept, without the hotel', c15.ok && (await one(`select hotel_id from contact_enquiries where email = 'inactive@example.com'`))?.hotel_id === null, c15.message)
+
+// brand-assets storage
+c15 = await attempt('authenticated', U.main, `insert into storage.objects (bucket_id, name) values ('brand-assets', 'logos/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png')`)
+check('the main admin uploads a logo', c15.ok, c15.message)
+c15 = await attempt('authenticated', U.ekoAdmin, `insert into storage.objects (bucket_id, name) values ('brand-assets', 'logos/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png')`)
+check("a hotel admin can't upload brand assets", !c15.ok && c15.code === '42501', c15.code)
+c15 = await attempt('authenticated', U.main, `insert into storage.objects (bucket_id, name) values ('brand-assets', 'logos/evil.svg')`)
+check('brand assets must be uuid-named images in logos/, pages/ or blog/', !c15.ok && c15.code === '42501', c15.code)
+const bucket15 = await one(`select public, file_size_limit, allowed_mime_types from storage.buckets where id = 'brand-assets'`)
+check('the brand-assets bucket is public, 2 MB, raster images only (no SVG)', bucket15?.public === true && Number(bucket15.file_size_limit) === 2097152
+  && !bucket15.allowed_mime_types.includes('image/svg+xml'), JSON.stringify(bucket15))
+await db.exec('rollback to savepoint cms15')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -1496,7 +1666,9 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   // staff RPCs (Stage 14a): each checks app.manages_hotel / is_main_admin itself
   'admin_create_booking', 'admin_record_payment', 'admin_update_guest',
   // Stage 14b: the team (main admin manages, staff read) and earnings (runs as the caller, RLS-scoped)
-  'admin_staff_list', 'admin_set_staff', 'admin_remove_staff', 'admin_earnings']
+  'admin_staff_list', 'admin_set_staff', 'admin_remove_staff', 'admin_earnings',
+  // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
+  'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
   where n.nspname = 'public' and p.prokind = 'f'
     and (has_function_privilege('anon', p.oid, 'execute') or has_function_privilege('authenticated', p.oid, 'execute')) order by 1`)).rows.map((x) => x.proname)

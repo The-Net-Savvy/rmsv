@@ -29,7 +29,7 @@ export function NotificationsPage() {
   const { unreadCount } = useNotifications()
   return (
     <>
-      <AccountHeading title="Notifications" subtitle="Updates about your bookings, payments and reviews, newest first.">
+      <AccountHeading page="account-notifications" title="Notifications" subtitle="Updates about your bookings, payments and reviews, newest first.">
         <Link to="/account/settings" className="text-sm font-semibold text-primary hover:underline">Email preferences</Link>
       </AccountHeading>
       <div role="tablist" aria-label="Notifications" className="mb-5 inline-flex rounded-2xl bg-surface-2 p-1">

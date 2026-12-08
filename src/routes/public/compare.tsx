@@ -8,11 +8,14 @@ import { COMPARE_MAX, useCompare } from '../../lib/compare'
 import { roomTypeQuery } from '../../lib/public-queries'
 import type { RoomTypePage } from '../../lib/types'
 import { money } from '../../lib/utils'
+import { useDocumentTitle, useSite } from '../../lib/site'
 import { sleeps } from '../../components/public/RoomType'
 
 /** CompareRoomTypes: up to four room types side by side, kept in localStorage. */
 export function ComparePage() {
   const { ids, remove, clear } = useCompare()
+  const heading = useSite().page('compare', { title: 'Compare rooms' })
+  useDocumentTitle(heading.title)
   const results = useQueries({ queries: ids.map((id) => ({ ...roomTypeQuery(id), retry: false })) })
 
   // A room type that was removed or whose hotel went offline drops out of the list.
@@ -51,8 +54,8 @@ export function ComparePage() {
     <div className="mx-auto max-w-7xl space-y-6 px-4 pt-8 sm:px-8">
       <div className="flex flex-wrap items-end justify-between gap-3">
         <div>
-          <h1 className="text-3xl font-extrabold tracking-tight text-strong">Compare rooms</h1>
-          <p className="mt-1 text-sm text-muted">{ids.length} of {COMPARE_MAX} slots used</p>
+          <h1 className="text-3xl font-extrabold tracking-tight text-strong">{heading.title}</h1>
+          <p className="mt-1 text-sm text-muted">{heading.subtitle && <>{heading.subtitle} </>}{ids.length} of {COMPARE_MAX} slots used</p>
         </div>
         <button type="button" onClick={clear} className="text-sm font-semibold text-primary">Clear all</button>
       </div>

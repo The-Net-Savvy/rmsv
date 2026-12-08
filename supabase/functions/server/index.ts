@@ -15,7 +15,7 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.14.1'
+export const VERSION = '0.15.0'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -121,6 +121,13 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVS02':
     case 'RVS03': return new ApiError(409, err.message ?? 'That change to the team is not allowed')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
+    // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
+    // and built-in pages that keep their address. Too many contact messages is a 429.
+    case 'RVW01':
+    case 'RVW02':
+    case 'RVW03': return new ApiError(400, err.message ?? 'That content is not allowed')
+    case 'RVW04': return new ApiError(409, err.message ?? 'Built-in pages keep their address and cannot be deleted')
+    case 'RVE01': return new ApiError(429, err.message ?? 'Too many messages: wait a little before sending another')
     case 'RVH03':
     case 'RVH04': return new ApiError(410, err.message ?? 'This hold is no longer active')
     // Our availability functions raise these with a message meant for people.
@@ -2175,9 +2182,9 @@ app.patch('/admin/guests/:id', async (c) => {
 // Supabase Realtime; these endpoints are the inbox and the fallback.
 
 export const NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
-  'refund_processed', 'refund_failed', 'review_pending', 'review_published', 'review_hidden'] as const
+  'refund_processed', 'refund_failed', 'review_pending', 'review_published', 'review_hidden', 'enquiry_received'] as const
 export const STAFF_NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
-  'refund_processed', 'refund_failed', 'review_pending'] as const
+  'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received'] as const
 type StaffKind = typeof STAFF_NOTIFICATION_KINDS[number]
 
 const NOTIFICATION_SELECT = 'id, recipient, kind, hotel_id, booking_reference, title, body, link, source, metadata, read_at, created_at'
@@ -2971,6 +2978,514 @@ app.delete('/me', async (c) => {
     throw new ApiError(502, 'Your account could not be deleted right now. Nothing was removed; try again in a minute.')
   }
   return c.json({ deleted: true })
+})
+
+// ---------------------------------------------------------------------------
+// Brand and content CMS (Stage 15)
+// ---------------------------------------------------------------------------
+// Postgres checks every rule (contrast, links, blocks: RVW01–RVW04; enquiry limits: RVE01). These
+// endpoints check shapes, so a mistake gets a 400 naming the field before it reaches the database.
+
+const BRAND_BUCKET = 'brand-assets'
+/**
+ * Public CMS reads are revalidated on every request: the app caches them itself (TanStack Query), and a
+ * browser HTTP cache would keep serving the old brand or page for a while after the admin saves.
+ */
+const CMS_CACHE = 'no-cache'
+const BRAND_MAX_BYTES = 2 * 1024 * 1024
+const BRAND_KEYS = ['primary', 'bg', 'surface', 'text'] as const
+const HEX = /^#[0-9a-f]{6}$/i
+const ENQUIRY_TOPICS = ['booking', 'hotel', 'partnership', 'press', 'other'] as const
+const ENQUIRY_STATUSES = ['new', 'read', 'replied', 'archived'] as const
+
+/** Public URL of a file in the brand-assets bucket. */
+const assetUrl = (path: string | null | undefined) =>
+  path ? `${PUBLIC_URL}/storage/v1/object/public/${BRAND_BUCKET}/${path}` : null
+/** A stored image reference (brand-assets path or https URL) as a URL the browser can load. */
+const imageUrl = (src: unknown) => (typeof src === 'string' && src ? (src.startsWith('https://') ? src : assetUrl(src)) : null)
+
+const SITE_SELECT = 'site_name, tagline, brand, logo_light_path, logo_dark_path, promo, footer, updated_at'
+type SiteRow = { site_name: string; tagline: string; brand: unknown; logo_light_path: string | null; logo_dark_path: string | null
+  promo: Record<string, unknown>; footer: Record<string, unknown>; updated_at: string }
+
+function shapeSite(row: SiteRow) {
+  const { logo_light_path, logo_dark_path, ...rest } = row
+  return {
+    ...keysToCamel<Record<string, unknown>>(rest),
+    logos: { light: assetUrl(logo_light_path), dark: assetUrl(logo_dark_path) },
+  }
+}
+
+const PAGE_SELECT = 'id, slug, kind, is_system, title, subtitle, hero, blocks, seo_description, is_published, updated_at'
+type PageRow = { hero: Record<string, unknown>; blocks: Record<string, unknown>[] } & Record<string, unknown>
+
+/** Page as the app reads it: camelCase, with each image resolved to `imageUrl`. */
+function shapePage(row: PageRow) {
+  const page = keysToCamel<Record<string, unknown> & { hero: Record<string, unknown>; blocks: Record<string, unknown>[] }>(row)
+  page.hero = { ...page.hero, imageUrl: imageUrl(page.hero?.image) }
+  page.blocks = (page.blocks ?? []).map((b) => (b.type === 'image' ? { ...b, imageUrl: imageUrl(b.image) } : b))
+  return page
+}
+
+/** Hero and blocks from the client: drop derived fields, convert keys, check the outline (Postgres checks the rest). */
+function pageContent(body: Record<string, unknown>) {
+  const out: Record<string, unknown> = {}
+  if ('hero' in body) {
+    if (!body.hero || typeof body.hero !== 'object' || Array.isArray(body.hero)) throw new ApiError(400, '"hero" must be a JSON object')
+    const { imageUrl: _u, ...hero } = body.hero as Record<string, unknown>
+    out.hero = keysToSnake(hero)
+  }
+  if ('blocks' in body) {
+    if (!Array.isArray(body.blocks)) throw new ApiError(400, '"blocks" must be a list')
+    if (body.blocks.length > 30) throw new ApiError(400, 'A page can have at most 30 blocks')
+    out.blocks = body.blocks.map((b, i) => {
+      if (!b || typeof b !== 'object' || Array.isArray(b)) throw new ApiError(400, `Block ${i + 1} must be a JSON object`)
+      const { imageUrl: _u, ...rest } = b as Record<string, unknown>
+      return keysToSnake(rest)
+    })
+  }
+  return out
+}
+
+function slugOf(value: unknown, field = 'slug'): string {
+  if (typeof value !== 'string' || !SLUG.test(value) || value.length > 80) {
+    throw new ApiError(400, `"${field}" must be lower-case words joined by hyphens, like gift-cards`)
+  }
+  return value
+}
+
+/** A unique-address clash reads as a sentence, not a constraint name. */
+function slugTaken(err: PgError | null, what: string, slug: unknown) {
+  if (err?.code === '23505') throw new ApiError(409, `Another ${what} already uses the address "${slug}"`)
+  if (err) throw fromDb(err, what)
+}
+
+async function uploadBrandFile(c: Context, token: string, folder: 'logos' | 'pages' | 'blog') {
+  if (!(c.req.header('Content-Type') ?? '').includes('multipart/form-data')) {
+    throw new ApiError(400, 'Send the image as multipart/form-data with a "file" field')
+  }
+  const form = await c.req.parseBody()
+  const file = form.file
+  if (!(file instanceof File)) throw new ApiError(400, 'Add the image in a "file" field')
+  const ext = PHOTO_TYPES[file.type]
+  if (!ext) throw new ApiError(415, `Images must be JPEG, PNG, WebP or AVIF (this file is ${file.type || 'of an unknown type'}; SVG is not accepted)`)
+  if (file.size > BRAND_MAX_BYTES) throw new ApiError(413, `Images can be at most 2 MB (this one is ${(file.size / 1048576).toFixed(1)} MB)`)
+  const path = `${folder}/${crypto.randomUUID()}.${ext}`
+  const up = await clientFor(token).storage.from(BRAND_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
+  if (up.error) {
+    const status = Number((up.error as { statusCode?: string }).statusCode)
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, 'Only the main admin can upload brand images')
+    if (status === 413) throw new ApiError(413, 'Images can be at most 2 MB')
+    throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
+  }
+  return path
+}
+
+async function removeBrandFile(token: string, path: string | null | undefined) {
+  if (!path) return
+  const { error } = await clientFor(token).storage.from(BRAND_BUCKET).remove([path])
+  if (error) console.error('Could not remove brand file', path, error.message)
+}
+
+// --- public ------------------------------------------------------------------
+
+/**
+ * Everything the public layout needs in one call: name, brand colours, logos, promo banner, footer,
+ * contact details and the published pages' titles (app pages use them as headings).
+ */
+app.get('/site', async (c) => {
+  const db = clientFor()
+  const [site, pages, cfg] = await Promise.all([
+    db.from('site_settings').select(SITE_SELECT).maybeSingle(),
+    db.from('cms_pages').select('slug, kind, title, subtitle').order('slug'),
+    readConfig(db),
+  ])
+  const row = must(site, 'site settings') as SiteRow | null
+  if (!row) throw new ApiError(503, 'Site settings are missing: run the migrations')
+  c.header('Cache-Control', CMS_CACHE)
+  return c.json({ ...shapeSite(row), contact: cfg.contact, pages: keysToCamel(must(pages, 'pages')) })
+})
+
+app.get('/pages/:slug', async (c) => {
+  const slug = slugOf(c.req.param('slug'))
+  const row = must(await clientFor().from('cms_pages').select(PAGE_SELECT).eq('slug', slug).eq('kind', 'page').maybeSingle(), 'page') as PageRow | null
+  if (!row) throw new ApiError(404, 'No page at this address (it may be unpublished)')
+  c.header('Cache-Control', CMS_CACHE)
+  return c.json(shapePage(row))
+})
+
+const POST_LIST_SELECT = 'id, slug, title, excerpt, cover_image, cover_alt, status, published_at, author_name, updated_at, ' +
+  'category:blog_categories(id, slug, name)'
+type PostRow = { cover_image: string | null } & Record<string, unknown>
+const shapePost = (row: PostRow) => keysToCamel<Record<string, unknown>>({ ...row, cover_url: imageUrl(row.cover_image) })
+
+/** The blog index: ?category=<slug>&page&pageSize → { items, total, page, pageSize, categories }. */
+app.get('/blog', async (c) => {
+  const db = clientFor()
+  const page = intParam(c, 'page', 1, 1, 1000)
+  const pageSize = intParam(c, 'pageSize', 9, 1, 30)
+  const catSlug = textParam(c, 'category', 60)
+  const cats = must(await db.from('blog_categories').select('id, slug, name, description, sort_order').order('sort_order').order('name'), 'categories') as
+    { id: string; slug: string }[]
+  const counts = must(await db.from('blog_posts').select('category_id'), 'posts') as { category_id: string | null }[]
+  let category: { id: string } | undefined
+  if (catSlug) {
+    category = cats.find((x) => x.slug === catSlug)
+    if (!category) throw new ApiError(404, `There is no blog category "${catSlug}"`)
+  }
+  let q = db.from('blog_posts').select(POST_LIST_SELECT, { count: 'exact' }).order('published_at', { ascending: false })
+  if (category) q = q.eq('category_id', category.id)
+  const from = (page - 1) * pageSize
+  const res = await q.range(from, from + pageSize - 1)
+  if (res.error) throw fromDb(res.error, 'posts')
+  c.header('Cache-Control', CMS_CACHE)
+  return c.json({
+    items: (res.data as unknown as PostRow[]).map(shapePost), total: res.count ?? 0, page, pageSize,
+    categories: keysToCamel(cats.map((x) => ({ ...x, posts: counts.filter((p) => p.category_id === x.id).length }))),
+  })
+})
+
+app.get('/blog/:slug', async (c) => {
+  const slug = slugOf(c.req.param('slug'))
+  const db = clientFor()
+  const row = must(await db.from('blog_posts').select(`${POST_LIST_SELECT}, body_html`).eq('slug', slug).maybeSingle(), 'post') as PostRow | null
+  if (!row) throw new ApiError(404, 'No post at this address (it may not be published yet)')
+  const more = must(await db.from('blog_posts').select(POST_LIST_SELECT).neq('slug', slug).order('published_at', { ascending: false }).limit(3), 'posts') as unknown as PostRow[]
+  c.header('Cache-Control', CMS_CACHE)
+  return c.json({ ...shapePost(row), more: more.map(shapePost) })
+})
+
+/**
+ * The Contact form: POST { name, email, phone?, topic?, hotelId?, bookingReference?, message, clientId?, website }.
+ * `website` is a field people never see: a bot that fills it gets the same answer and nothing is stored.
+ * Postgres limits messages per email and per browser (429).
+ */
+app.post('/enquiries', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['name', 'email', 'phone', 'topic', 'hotelId', 'bookingReference', 'message', 'clientId', 'website'])
+  if (typeof body.website === 'string' && body.website.trim()) return c.json({ received: true }, 201)
+  const name = MAX_TEXT(body.name, 'name', 80)?.trim()
+  if (!name) throw new ApiError(400, 'Add your name')
+  const email = MAX_TEXT(body.email, 'email', 254)?.trim().toLowerCase()
+  if (!email || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new ApiError(400, 'Add an email address we can reply to')
+  const phone = MAX_TEXT(body.phone, 'phone', 30)?.trim() || null
+  const topic = body.topic === undefined ? 'other' : body.topic
+  if (typeof topic !== 'string' || !(ENQUIRY_TOPICS as readonly string[]).includes(topic)) {
+    throw new ApiError(400, `"topic" must be one of: ${ENQUIRY_TOPICS.join(', ')}`)
+  }
+  const hotelId = body.hotelId === undefined || body.hotelId === null || body.hotelId === '' ? null : body.hotelId
+  if (hotelId !== null && (typeof hotelId !== 'string' || !UUID.test(hotelId))) throw new ApiError(400, '"hotelId" must be a hotel id')
+  const ref = MAX_TEXT(body.bookingReference, 'bookingReference', 20)?.trim().toUpperCase() || null
+  if (ref && !BOOKING_REF.test(ref)) throw new ApiError(400, 'A booking reference looks like RV-1A2B3C4D')
+  const message = MAX_TEXT(body.message, 'message', 4000)?.trim() ?? ''
+  if (message.length < 10) throw new ApiError(400, 'Write a message of at least 10 characters')
+  const clientId = clientIdFrom(body.clientId, false)
+  const auth = await verifyUserToken(c)
+  const res = await clientFor(auth?.token).rpc('submit_enquiry', {
+    p_name: name, p_email: email, p_message: message, p_topic: topic, p_phone: phone, p_hotel: hotelId,
+    p_reference: ref, p_client_id: clientId,
+  })
+  must(res, 'message')
+  return c.json({ received: true }, 201)
+})
+
+// --- admin: site ---------------------------------------------------------------
+
+app.get('/admin/site', async (c) => {
+  const { db } = await requireMainAdmin(c, 'edit the brand and content')
+  const row = must(await db.from('site_settings').select(SITE_SELECT).maybeSingle(), 'site settings') as SiteRow | null
+  if (!row) throw new ApiError(503, 'Site settings are missing: run the migrations')
+  return c.json(shapeSite(row))
+})
+
+app.patch('/admin/site', async (c) => {
+  const { db } = await requireMainAdmin(c, 'edit the brand and content')
+  const raw = await jsonBody(c)
+  const body = readFieldsFrom(raw, {
+    siteName: { kind: 'text', max: 40, min: 1 },
+    tagline: { kind: 'text', max: 160 },
+    brand: { kind: 'object' },
+    promo: { kind: 'object' },
+    footer: { kind: 'object' },
+  })
+  const patch: Record<string, unknown> = {}
+  if ('siteName' in body) patch.site_name = body.siteName
+  if ('tagline' in body) patch.tagline = body.tagline
+  if ('brand' in body) {
+    const b = body.brand as Record<string, Record<string, unknown>>
+    const clean: Record<string, Record<string, string>> = {}
+    for (const mode of ['light', 'dark'] as const) {
+      const set = b[mode]
+      if (!set || typeof set !== 'object') throw new ApiError(400, `"brand.${mode}" is required`)
+      clean[mode] = {}
+      for (const k of BRAND_KEYS) {
+        const v = set[k]
+        if (typeof v !== 'string' || !HEX.test(v)) throw new ApiError(400, `"brand.${mode}.${k}" must be a colour like #1e293b`)
+        clean[mode][k] = v.toLowerCase()
+      }
+    }
+    patch.brand = clean
+  }
+  if ('promo' in body) patch.promo = keysToSnake(body.promo)
+  if ('footer' in body) patch.footer = keysToSnake(body.footer)
+  const res = await db.from('site_settings').update(patch).eq('id', true).select(SITE_SELECT).maybeSingle()
+  const row = must(res, 'site settings') as SiteRow | null
+  if (!row) throw new ApiError(404, 'Site settings are missing: run the migrations')
+  return c.json(shapeSite(row))
+})
+
+/** Upload the logo for light or dark mode (replaces the old file). */
+app.post('/admin/site/logos/:mode', async (c) => {
+  const mode = c.req.param('mode')
+  if (mode !== 'light' && mode !== 'dark') throw new ApiError(400, 'The logo mode is light or dark')
+  const { db, token } = await requireMainAdmin(c, 'change the logo')
+  const before = must(await db.from('site_settings').select(`logo_${mode}_path`).maybeSingle(), 'site settings') as Record<string, string | null> | null
+  const path = await uploadBrandFile(c, token, 'logos')
+  const res = await db.from('site_settings').update({ [`logo_${mode}_path`]: path }).eq('id', true).select(SITE_SELECT).maybeSingle()
+  if (res.error) {
+    await removeBrandFile(token, path)
+    throw fromDb(res.error, 'logo')
+  }
+  await removeBrandFile(token, before?.[`logo_${mode}_path`])
+  return c.json(shapeSite(res.data as SiteRow), 201)
+})
+
+/** Go back to the built-in logo for one mode. */
+app.delete('/admin/site/logos/:mode', async (c) => {
+  const mode = c.req.param('mode')
+  if (mode !== 'light' && mode !== 'dark') throw new ApiError(400, 'The logo mode is light or dark')
+  const { db, token } = await requireMainAdmin(c, 'change the logo')
+  const before = must(await db.from('site_settings').select(`logo_${mode}_path`).maybeSingle(), 'site settings') as Record<string, string | null> | null
+  const row = must(await db.from('site_settings').update({ [`logo_${mode}_path`]: null }).eq('id', true).select(SITE_SELECT).maybeSingle(), 'logo') as SiteRow
+  await removeBrandFile(token, before?.[`logo_${mode}_path`])
+  return c.json(shapeSite(row))
+})
+
+/** An image for a page or a post: multipart { file, folder: pages | blog } → { path, url }. */
+app.post('/admin/assets', async (c) => {
+  const { token } = await requireMainAdmin(c, 'upload images')
+  const folder = c.req.query('folder')
+  if (folder !== 'pages' && folder !== 'blog') throw new ApiError(400, '?folder= must be pages or blog')
+  const path = await uploadBrandFile(c, token, folder)
+  return c.json({ path, url: assetUrl(path) }, 201)
+})
+
+// --- admin: pages ---------------------------------------------------------------
+
+const PAGE_FIELDS: Record<string, FieldSpec> = {
+  slug: { kind: 'text', max: 60, min: 1 },
+  title: { kind: 'text', max: 120, min: 1 },
+  subtitle: { kind: 'text', max: 300 },
+  seoDescription: { kind: 'text', max: 300 },
+  isPublished: { kind: 'bool' },
+}
+
+function pageBody(raw: Record<string, unknown>, required: string[]) {
+  const { hero, blocks, ...rest } = raw
+  const fields = Object.keys(rest).length || required.length ? readFieldsFrom(rest, PAGE_FIELDS, required) : {}
+  if ('slug' in fields) slugOf(fields.slug)
+  const content = pageContent({ ...(hero !== undefined ? { hero } : {}), ...(blocks !== undefined ? { blocks } : {}) })
+  const row = { ...keysToSnake<Record<string, unknown>>(fields), ...content }
+  if (!Object.keys(row).length) throw new ApiError(400, 'Nothing to update: send at least one field')
+  return row
+}
+
+app.get('/admin/pages', async (c) => {
+  const { db } = await requireMainAdmin(c, 'edit pages')
+  const rows = must(await db.from('cms_pages').select('id, slug, kind, is_system, title, subtitle, is_published, updated_at')
+    .order('kind').order('slug'), 'pages')
+  return c.json({ items: keysToCamel(rows) })
+})
+
+app.get('/admin/pages/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Page id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'edit pages')
+  const row = must(await db.from('cms_pages').select(PAGE_SELECT).eq('id', id).maybeSingle(), 'page') as PageRow | null
+  if (!row) throw new ApiError(404, 'Page not found')
+  return c.json(shapePage(row))
+})
+
+app.post('/admin/pages', async (c) => {
+  const { db } = await requireMainAdmin(c, 'add pages')
+  const row = pageBody(await jsonBody(c), ['slug', 'title'])
+  const res = await db.from('cms_pages').insert({ ...row, kind: 'page' }).select(PAGE_SELECT).single()
+  slugTaken(res.error, 'page', row.slug)
+  return c.json(shapePage(res.data as PageRow), 201)
+})
+
+app.patch('/admin/pages/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Page id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'edit pages')
+  const row = pageBody(await jsonBody(c), [])
+  const res = await db.from('cms_pages').update(row).eq('id', id).select(PAGE_SELECT).maybeSingle()
+  slugTaken(res.error, 'page', row.slug)
+  if (!res.data) throw new ApiError(404, 'Page not found')
+  return c.json(shapePage(res.data as PageRow))
+})
+
+app.delete('/admin/pages/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Page id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'delete pages')
+  const gone = must(await db.from('cms_pages').delete().eq('id', id).select('id'), 'page') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Page not found (it may already have been deleted)')
+  return c.body(null, 204)
+})
+
+// --- admin: blog ------------------------------------------------------------------
+
+const POST_FIELDS: Record<string, FieldSpec> = {
+  slug: { kind: 'text', max: 80, min: 1 },
+  title: { kind: 'text', max: 160, min: 1 },
+  excerpt: { kind: 'text', max: 300 },
+  bodyHtml: { kind: 'text', max: 50000 },
+  coverImage: { kind: 'text', max: 2000, nullable: true },
+  coverAlt: { kind: 'text', max: 200 },
+  categoryId: { kind: 'text', max: 36, nullable: true },
+  status: { kind: 'enum', values: ['draft', 'published'] },
+  publishedAt: { kind: 'text', max: 40, nullable: true },
+  authorName: { kind: 'text', max: 80 },
+}
+
+function postBody(raw: Record<string, unknown>, required: string[]) {
+  const f = readFieldsFrom(raw, POST_FIELDS, required)
+  if (typeof f.slug === 'string') slugOf(f.slug)
+  if (typeof f.categoryId === 'string' && !UUID.test(f.categoryId)) throw new ApiError(400, '"categoryId" must be a category id')
+  if (typeof f.publishedAt === 'string' && Number.isNaN(Date.parse(f.publishedAt))) {
+    throw new ApiError(400, '"publishedAt" must be a date and time like 2027-01-31T09:00:00Z')
+  }
+  return keysToSnake<Record<string, unknown>>(f)
+}
+
+app.get('/admin/blog', async (c) => {
+  const { db } = await requireMainAdmin(c, 'edit the blog')
+  const [posts, cats] = await Promise.all([
+    db.from('blog_posts').select(POST_LIST_SELECT).order('status').order('published_at', { ascending: false, nullsFirst: true }),
+    db.from('blog_categories').select('id, slug, name, description, sort_order').order('sort_order').order('name'),
+  ])
+  const list = must(posts, 'posts') as unknown as PostRow[]
+  const categories = (must(cats, 'categories') as { id: string }[]).map((x) => ({
+    ...x, posts: list.filter((p) => (p.category as { id: string } | null)?.id === x.id).length,
+  }))
+  return c.json({ items: list.map(shapePost), categories: keysToCamel(categories) })
+})
+
+app.get('/admin/blog/posts/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Post id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'edit the blog')
+  const row = must(await db.from('blog_posts').select(`${POST_LIST_SELECT}, body_html`).eq('id', id).maybeSingle(), 'post') as PostRow | null
+  if (!row) throw new ApiError(404, 'Post not found')
+  return c.json(shapePost(row))
+})
+
+app.post('/admin/blog/posts', async (c) => {
+  const { db } = await requireMainAdmin(c, 'write blog posts')
+  const row = postBody(await jsonBody(c), ['slug', 'title'])
+  const res = await db.from('blog_posts').insert(row).select(`${POST_LIST_SELECT}, body_html`).single()
+  slugTaken(res.error, 'post', row.slug)
+  return c.json(shapePost(res.data as PostRow), 201)
+})
+
+app.patch('/admin/blog/posts/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Post id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'edit blog posts')
+  const row = postBody(await jsonBody(c), [])
+  const res = await db.from('blog_posts').update(row).eq('id', id).select(`${POST_LIST_SELECT}, body_html`).maybeSingle()
+  slugTaken(res.error, 'post', row.slug)
+  if (!res.data) throw new ApiError(404, 'Post not found')
+  return c.json(shapePost(res.data as PostRow))
+})
+
+app.delete('/admin/blog/posts/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Post id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'delete blog posts')
+  const gone = must(await db.from('blog_posts').delete().eq('id', id).select('id'), 'post') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Post not found (it may already have been deleted)')
+  return c.body(null, 204)
+})
+
+const CATEGORY_FIELDS: Record<string, FieldSpec> = {
+  slug: { kind: 'text', max: 60, min: 1 },
+  name: { kind: 'text', max: 60, min: 1 },
+  description: { kind: 'text', max: 300 },
+  sortOrder: { kind: 'int', min: 0, max: 999 },
+}
+
+app.post('/admin/blog/categories', async (c) => {
+  const { db } = await requireMainAdmin(c, 'edit blog categories')
+  const f = readFieldsFrom(await jsonBody(c), CATEGORY_FIELDS, ['name'])
+  const slug = slugOf(f.slug ?? slugify(String(f.name)))
+  const res = await db.from('blog_categories').insert({ ...keysToSnake<Record<string, unknown>>(f), slug })
+    .select('id, slug, name, description, sort_order').single()
+  if (res.error?.code === '23505') throw new ApiError(409, `A category called "${f.name}" (or with the address "${slug}") already exists`)
+  if (res.error) throw fromDb(res.error, 'category')
+  return c.json(keysToCamel(res.data), 201)
+})
+
+app.patch('/admin/blog/categories/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Category id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'edit blog categories')
+  const f = readFieldsFrom(await jsonBody(c), CATEGORY_FIELDS)
+  if (typeof f.slug === 'string') slugOf(f.slug)
+  const res = await db.from('blog_categories').update(keysToSnake<Record<string, unknown>>(f)).eq('id', id).select('id, slug, name, description, sort_order').maybeSingle()
+  if (res.error?.code === '23505') throw new ApiError(409, 'Another category already has that name or address')
+  if (res.error) throw fromDb(res.error, 'category')
+  if (!res.data) throw new ApiError(404, 'Category not found')
+  return c.json(keysToCamel(res.data))
+})
+
+/** Deleting a category keeps its posts (they become uncategorised). */
+app.delete('/admin/blog/categories/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Category id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'edit blog categories')
+  const gone = must(await db.from('blog_categories').delete().eq('id', id).select('id'), 'category') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Category not found (it may already have been deleted)')
+  return c.body(null, 204)
+})
+
+// --- admin: enquiries ------------------------------------------------------------
+
+const ENQUIRY_SELECT = 'id, name, email, phone, topic, hotel_id, booking_reference, message, status, user_id, handled_by, handled_at, created_at, ' +
+  'hotel:hotels(name)'
+
+/** The inbox (RLS: the main admin sees all, hotel admins those about their hotels). ?status=open|all|new|read|replied|archived */
+app.get('/admin/enquiries', async (c) => {
+  const { db, role } = await requireStaff(c)
+  const status = enumParam(c, 'status', ['open', 'all', ...ENQUIRY_STATUSES] as const, 'open')
+  const page = intParam(c, 'page', 1, 1, 1000)
+  const pageSize = intParam(c, 'pageSize', 20, 1, 100)
+  let q = db.from('contact_enquiries').select(ENQUIRY_SELECT, { count: 'exact' }).order('created_at', { ascending: false })
+  if (status === 'open') q = q.in('status', ['new', 'read'])
+  else if (status !== 'all') q = q.eq('status', status)
+  const from = (page - 1) * pageSize
+  const res = await q.range(from, from + pageSize - 1)
+  if (res.error) throw fromDb(res.error, 'messages')
+  const counts = Object.fromEntries(await Promise.all(ENQUIRY_STATUSES.map(async (s) => {
+    const r = await db.from('contact_enquiries').select('id', { count: 'exact', head: true }).eq('status', s)
+    if (r.error) throw fromDb(r.error, 'messages')
+    return [s, r.count ?? 0] as const
+  })))
+  const items = (res.data as unknown as Record<string, unknown>[]).map(({ hotel, ...e }) => ({ ...e, hotel_name: (hotel as { name: string } | null)?.name ?? null }))
+  return c.json({ items: keysToCamel(items), total: res.count ?? 0, page, pageSize, counts, scope: role === 'main_admin' ? 'all' : 'hotels' })
+})
+
+app.patch('/admin/enquiries/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Message id must be a UUID')
+  const { db } = await requireStaff(c)
+  const { status } = await readFields(c, { status: { kind: 'enum', values: ENQUIRY_STATUSES } }, ['status'])
+  const res = await db.from('contact_enquiries').update({ status }).eq('id', id).select(ENQUIRY_SELECT).maybeSingle()
+  if (res.error) throw fromDb(res.error, 'message')
+  if (!res.data) throw new ApiError(404, 'Message not found (or it is about a hotel you do not manage)')
+  const { hotel, ...e } = res.data as unknown as Record<string, unknown>
+  return c.json(keysToCamel({ ...e, hotel_name: (hotel as { name: string } | null)?.name ?? null }))
 })
 
 export { app }

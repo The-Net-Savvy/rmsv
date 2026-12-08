@@ -37,7 +37,7 @@ export function MyBookingsPage() {
 
   return (
     <>
-      <AccountHeading title="My bookings" subtitle="Stays booked while signed in to this account." />
+      <AccountHeading page="account-bookings" title="My bookings" subtitle="Stays booked while signed in to this account." />
       <div role="tablist" aria-label="Bookings" className="mb-5 inline-flex rounded-2xl bg-surface-2 p-1">
         {(['upcoming', 'past'] as const).map((t) => (
           <button key={t} type="button" role="tab" aria-selected={tab === t} onClick={() => setTab(t)}

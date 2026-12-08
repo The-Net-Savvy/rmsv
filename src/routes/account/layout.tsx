@@ -2,6 +2,7 @@ import { Link, Outlet, useNavigate } from '@tanstack/react-router'
 import { Bell, CalendarDays, CreditCard, Heart, LayoutDashboard, LogOut, ReceiptText, Settings, Trash2, UserRound, type LucideIcon } from 'lucide-react'
 import { Avatar, TierBadge } from '../../components/ui'
 import { useAuth } from '../../lib/auth'
+import { useDocumentTitle, useSite } from '../../lib/site'
 import { toast } from '../../lib/toast'
 import { cn } from '../../lib/utils'
 
@@ -72,7 +73,14 @@ export function UserLayout() {
 }
 
 /** Heading for an account page. */
-export function AccountHeading({ title, subtitle, children }: { title: string; subtitle?: string; children?: React.ReactNode }) {
+/**
+ * An account page's heading. With `page`, the title and intro come from Brand & content (app pages, Stage 15);
+ * `title` and `subtitle` are the fallback when the site content is unavailable.
+ */
+export function AccountHeading({ page, children, ...fallback }: { page?: string; title: string; subtitle?: string; children?: React.ReactNode }) {
+  const site = useSite()
+  const { title, subtitle } = page ? site.page(page, fallback) : { title: fallback.title, subtitle: fallback.subtitle ?? '' }
+  useDocumentTitle(title)
   return (
     <div className="mb-6 flex flex-wrap items-end justify-between gap-3">
       <div>

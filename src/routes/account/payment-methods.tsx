@@ -42,7 +42,7 @@ export function PaymentMethodsPage() {
 
   return (
     <>
-      <AccountHeading title="Payment methods" subtitle="Cards you've paid with online. Pick the one you'd like to use by default." />
+      <AccountHeading page="account-payment-methods" title="Payment methods" subtitle="Cards you've paid with online. Pick the one you'd like to use by default." />
       {error ? <ErrorNote>{error.message}</ErrorNote>
         : isPending ? <div className="grid gap-4 md:grid-cols-2">{[0, 1].map((i) => <Skeleton key={i} className="h-40 rounded-3xl" />)}</div>
         : data.items.length === 0 ? (

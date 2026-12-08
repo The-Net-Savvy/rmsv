@@ -3,13 +3,15 @@ import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-route
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
-  Banknote, Ellipsis, Settings, UsersRound,
+  Banknote, Brush, Ellipsis, Settings, UsersRound,
 } from 'lucide-react'
 import { NotificationBell } from '../../components/NotificationBell'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
 import { resetDemoContent } from '../../lib/content-api'
 import { resetDemoAdmin } from '../../lib/demo-admin'
+import { resetDemoCms } from '../../lib/cms-api'
+import { brandTokens, DEFAULT_BRAND } from '../../lib/theme-tokens'
 import { useStaffAuth } from '../../lib/auth'
 import { NotificationProvider } from '../../lib/notifications'
 import { cn } from '../../lib/utils'
@@ -23,6 +25,7 @@ const NAV = [
   { to: '/dashboard/earnings', label: 'Earnings', icon: Banknote, exact: false },
   { to: '/dashboard/hotels', label: 'Hotels', icon: Building2, exact: false },
   { to: '/dashboard/reviews', label: 'Reviews', icon: MessageSquareQuote, exact: false },
+  { to: '/dashboard/brand-content', label: 'Brand & content', icon: Brush, exact: false },
   { to: '/dashboard/team', label: 'Team', icon: UsersRound, exact: false },
   { to: '/dashboard/notifications', label: 'Notifications', icon: Bell, exact: false },
   { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
@@ -54,8 +57,10 @@ export function DashboardLayout() {
       await api.resetDemoData()
       resetDemoContent()
       resetDemoAdmin()
+      resetDemoCms()
+      brandTokens.setSite(DEFAULT_BRAND)
       await qc.invalidateQueries()
-      toast.info('Demo data reset', { description: 'Rooms, guests, bookings and hotel content are back to the starting set.' })
+      toast.info('Demo data reset', { description: 'Rooms, guests, bookings, hotel content, brand, pages and blog are back to the starting set.' })
     } catch (err) {
       toast.fromError(err, 'Could not reset the demo data')
     } finally {
