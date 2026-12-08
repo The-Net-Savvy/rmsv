@@ -3,7 +3,8 @@ import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider } from '@tanstack/react-router'
 import { customerAuth, staffAuth } from './lib/auth'
-import './lib/theme-tokens' // apply cached brand colour overrides before first render
+import './lib/theme-tokens' // apply the cached brand colours before first render
+import { BrandWebsiteProvider } from './lib/site'
 import { AppToaster } from './components/AppToaster'
 import { SeedLoader } from './components/SeedLoader'
 import { queryClient, router } from './router'
@@ -26,7 +27,9 @@ for (const store of [customerAuth, staffAuth]) {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
-      <RouterProvider router={router} />
+      <BrandWebsiteProvider>
+        <RouterProvider router={router} />
+      </BrandWebsiteProvider>
       <AppToaster />
       <SeedLoader />
     </QueryClientProvider>

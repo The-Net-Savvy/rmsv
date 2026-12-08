@@ -24,10 +24,14 @@ interface FetchOptions {
   form?: FormData
   token?: string | null
   signal?: AbortSignal
+  /** Give up after this long (status 0, "took too long"), for reads that have a fallback to show instead. */
+  timeoutMs?: number
 }
 
 /** Call the `server` Edge Function. Responses are already camelCase (the server converts). */
-export async function fetchAPI<T>(path: string, { method = 'GET', body, form, token, signal }: FetchOptions = {}): Promise<T> {
+export async function fetchAPI<T>(path: string, { method = 'GET', body, form, token, signal: callerSignal, timeoutMs }: FetchOptions = {}): Promise<T> {
+  const timer = timeoutMs ? AbortSignal.timeout(timeoutMs) : undefined
+  const signal = timer && callerSignal ? AbortSignal.any([callerSignal, timer]) : timer ?? callerSignal
   if (!functionsUrl) {
     throw new ApiRequestError(0, 'The Roomsville API is not configured (VITE_SUPABASE_URL is missing), so the app runs in demo mode.')
   }
@@ -40,6 +44,7 @@ export async function fetchAPI<T>(path: string, { method = 'GET', body, form, to
       signal,
     })
   } catch (err) {
+    if (timer?.aborted) throw new ApiRequestError(0, `The Roomsville API at ${new URL(functionsUrl).host} took too long to answer.`)
     if ((err as Error).name === 'AbortError') throw err
     throw new ApiRequestError(0, `Can't reach the Roomsville API at ${new URL(functionsUrl).host}. Check your connection, or that the Edge Function is running.`)
   }

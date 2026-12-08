@@ -12,6 +12,7 @@ import { bookingQuery } from '../../lib/public-queries'
 import { nightsLabel } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type BookingConfirmation, type ServicePricing } from '../../lib/types'
 import { toast } from '../../lib/toast'
+import { useDocumentTitle, useSite } from '../../lib/site'
 import { cn, fmtDate, fmtTime, moneyExact, nightsBetween } from '../../lib/utils'
 
 const confirmationRoute = getRouteApi('/_public/booking/$reference')
@@ -22,13 +23,17 @@ const REF = /^RV-[0-9A-F]{8}$/
 /** Find a booking by reference + the email it was made with. */
 export function FindBookingPage() {
   const { reference } = findRoute.useSearch()
+  const heading = useSite().page('find-booking', {
+    title: 'Find your booking', subtitle: 'Enter the reference from your confirmation and the email you booked with.',
+  })
+  useDocumentTitle(heading.title)
   return (
     <Page crumb="Find a booking">
       <Card className="mx-auto max-w-lg space-y-4 p-8">
         <div className="space-y-1 text-center">
           <Search className="mx-auto size-9 text-primary" />
-          <h1 className="text-2xl font-extrabold tracking-tight text-strong">Find your booking</h1>
-          <p className="text-muted">Enter the reference from your confirmation and the email you booked with.</p>
+          <h1 className="text-2xl font-extrabold tracking-tight text-strong">{heading.title}</h1>
+          {heading.subtitle && <p className="text-muted">{heading.subtitle}</p>}
         </div>
         <LookupForm initialReference={reference ?? ''} />
       </Card>

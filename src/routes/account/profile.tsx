@@ -30,7 +30,7 @@ export function ProfilePage() {
 
   return (
     <>
-      <AccountHeading title="Profile" subtitle="Used to fill in bookings, receipts and confirmations." />
+      <AccountHeading page="account-profile" title="Profile" subtitle="Used to fill in bookings, receipts and confirmations." />
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
         <Card className="flex flex-col items-center p-6 text-center">
           <Avatar name={user.name} className="size-20 rounded-3xl text-2xl" />

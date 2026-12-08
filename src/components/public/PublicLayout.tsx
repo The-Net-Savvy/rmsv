@@ -1,5 +1,4 @@
 import { useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import { Link, Outlet } from '@tanstack/react-router'
 import { Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
 import { Logo, ThemeToggle } from '../ui'
@@ -9,23 +8,29 @@ import { NotificationBell } from '../NotificationBell'
 import { useCompare } from '../../lib/compare'
 import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
-import { contactQuery } from '../../lib/public-queries'
+import { useSite } from '../../lib/site'
+import { SmartLink } from './SmartLink'
 
-const PROMO_KEY = 'roomsville:promo:dismissed:v1'
+const PROMO_KEY = 'roomsville:promo:dismissed'
 
+/** The promo banner from Brand & content. Dismissing hides this version; a new message shows again. */
 function PromoBanner() {
-  const [hidden, setHidden] = useState(() => { try { return localStorage.getItem(PROMO_KEY) === '1' } catch { return false } })
-  if (hidden) return null
+  const { site } = useSite()
+  const promo = site.promo
+  const [dismissed, setDismissed] = useState(() => { try { return Number(localStorage.getItem(PROMO_KEY)) || 0 } catch { return 0 } })
+  if (!promo.enabled || !promo.message.trim() || dismissed >= promo.version) return null
   return (
     <div className="bg-primary text-white">
       <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2 text-sm sm:px-8">
         <Sparkles className="size-4 shrink-0" />
         <p className="flex-1">
-          New: compare rooms side by side and save hotels to your wishlist.{' '}
-          <Link to="/hotels" className="font-semibold underline underline-offset-2">Start browsing</Link>
+          {promo.message}{' '}
+          {promo.linkHref && promo.linkLabel && (
+            <SmartLink href={promo.linkHref} className="font-semibold underline underline-offset-2">{promo.linkLabel}</SmartLink>
+          )}
         </p>
         <button type="button" aria-label="Dismiss announcement" className="grid size-7 place-items-center rounded-full hover:bg-white/15"
-          onClick={() => { setHidden(true); try { localStorage.setItem(PROMO_KEY, '1') } catch { /* ignore */ } }}>
+          onClick={() => { setDismissed(promo.version); try { localStorage.setItem(PROMO_KEY, String(promo.version)) } catch { /* ignore */ } }}>
           <X className="size-4" />
         </button>
       </div>
@@ -70,7 +75,7 @@ export function PublicLayout() {
             </Link>
           ) : (
             <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
-              className="inline-flex h-11 items-center rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
+              className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
               Sign in
             </Link>
           )}
@@ -88,37 +93,42 @@ export function PublicLayout() {
 function Footer() {
   const col = 'space-y-2 text-sm'
   const a = 'text-muted hover:text-strong'
-  const { data: contact } = useQuery(contactQuery())
-  const hasContact = !!(contact && (contact.email || contact.phone || contact.address))
+  const { site } = useSite()
+  const { footer, contact } = site
+  const hasContact = !!(contact.email || contact.phone || contact.address)
+  const cols = footer.columns.length + (hasContact ? 1 : 0)
   return (
     <footer className="mt-16 border-t border-border bg-surface">
-      <div className="mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:grid-cols-2 sm:px-8 lg:grid-cols-4">
+      <div className={cn('mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:grid-cols-2 sm:px-8', cols >= 3 ? 'lg:grid-cols-4' : 'lg:grid-cols-3', cols >= 4 && 'xl:grid-cols-5')}>
         <div className="space-y-3">
           <Logo />
-          <p className="max-w-xs text-sm text-muted">Hand-picked hotels across Europe, Africa and the Indian Ocean.</p>
+          {footer.about && <p className="max-w-xs text-sm text-muted">{footer.about}</p>}
         </div>
-        <div className={col}>
-          <p className="font-semibold text-strong">Explore</p>
-          <p><Link to="/hotels" className={a}>All hotels</Link></p>
-          <p><Link to="/compare" className={a}>Compare rooms</Link></p>
-          <p><Link to="/wishlist" className={a}>Your wishlist</Link></p>
-          <p><Link to="/booking" search={{}} className={a}>Find a booking</Link></p>
-        </div>
-        <div className={col}>
-          <p className="font-semibold text-strong">Your account</p>
-          <p><Link to="/login" className={a}>Sign in</Link></p>
-          <p><Link to="/register" className={a}>Create an account</Link></p>
-          <p><Link to="/account" className={a}>Profile</Link></p>
-        </div>
-        <div className={col}>
-          <p className="font-semibold text-strong">{hasContact ? 'Contact' : 'Hotel partners'}</p>
-          {contact?.email && <p><a href={`mailto:${contact.email}`} className={cn(a, 'inline-flex items-center gap-2')}><Mail className="size-4" />{contact.email}</a></p>}
-          {contact?.phone && <p><a href={`tel:${contact.phone.replace(/[^+\d]/g, '')}`} className={cn(a, 'inline-flex items-center gap-2')}><Phone className="size-4" />{contact.phone}</a></p>}
-          {contact?.address && <p className="inline-flex items-start gap-2 text-muted"><MapPin className="mt-0.5 size-4 shrink-0" />{contact.address}</p>}
-          <p><Link to="/admin/login" className={a}>Staff sign-in</Link></p>
+        {footer.columns.map((c, i) => (
+          <div key={`${i}-${c.title}`} className={col}>
+            <p className="font-semibold text-strong">{c.title}</p>
+            {c.links.map((l, j) => <p key={`${j}-${l.href}`}><SmartLink href={l.href} className={a}>{l.label}</SmartLink></p>)}
+          </div>
+        ))}
+        {hasContact && (
+          <div className={col}>
+            <p className="font-semibold text-strong">Contact</p>
+            {contact.email && <p><a href={`mailto:${contact.email}`} className={cn(a, 'inline-flex items-center gap-2')}><Mail className="size-4" />{contact.email}</a></p>}
+            {contact.phone && <p><a href={`tel:${contact.phone.replace(/[^+\d]/g, '')}`} className={cn(a, 'inline-flex items-center gap-2')}><Phone className="size-4" />{contact.phone}</a></p>}
+            {contact.address && <p className="inline-flex items-start gap-2 text-muted"><MapPin className="mt-0.5 size-4 shrink-0" />{contact.address}</p>}
+          </div>
+        )}
+      </div>
+      <div className="border-t border-border">
+        <div className="mx-auto flex max-w-7xl flex-col items-center gap-3 px-4 py-4 text-xs text-subtle sm:flex-row sm:justify-between sm:px-8">
+          <p>© {new Date().getFullYear()} {footer.bottomText || site.siteName}</p>
+          {footer.bottomLinks.length > 0 && (
+            <nav aria-label="Legal" className="flex flex-wrap justify-center gap-x-4 gap-y-1">
+              {footer.bottomLinks.map((l, i) => <SmartLink key={`${i}-${l.href}`} href={l.href} className="hover:text-strong">{l.label}</SmartLink>)}
+            </nav>
+          )}
         </div>
       </div>
-      <p className={cn('border-t border-border px-4 py-4 text-center text-xs text-subtle')}>© {new Date().getFullYear()} Roomsville</p>
     </footer>
   )
 }

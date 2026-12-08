@@ -30,4 +30,4 @@ export const useUpdateStaff = () => useInvalidating(({ id, patch }: { id: string
 export const useRemoveStaff = () => useInvalidating((id: string) => teamApi.removeStaff(id), [['team']])
 export const useResendInvite = () => useInvalidating((id: string) => teamApi.resendInvite(id), [['team']])
 // Settings feed the hold length, Pay now and the footer, all under ['config'].
-export const useUpdateSettings = () => useInvalidating((patch: PlatformSettingsPatch) => teamApi.updateSettings(patch), [['config']])
+export const useUpdateSettings = () => useInvalidating((patch: PlatformSettingsPatch) => teamApi.updateSettings(patch), [['config'], ['cms']])

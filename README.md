@@ -230,6 +230,28 @@ Accounts created with `app_metadata.staff = true` (service role only) get no gue
 > localStorage (`roomsville:demo-staff`, `roomsville:demo-settings`; "Reset demo data" clears them)
 > and logs the invite email.
 
+> **Brand and content (since Stage 15):** the main admin edits the public site on
+> `/dashboard/brand-content` (`/admin/brand-content` redirects there): the four brand colours per mode
+> (`site_settings.brand`, applied at runtime; Postgres refuses a set that fails the contrast rules,
+> `RVW01`: text on background and on surface ≥ 4.5, white on primary and primary on surface ≥ 3),
+> site name and tagline, a logo for light and dark mode (PNG, JPEG, WebP or AVIF ≤ 2 MB in the public
+> `brand-assets` bucket; no SVG; the built-in mark is the fallback), the promo banner (its `version`
+> goes up when the message or link changes or it is switched back on, so a dismissed banner shows
+> again), footer columns and bottom bar (`RVW02` for unsafe links: internal `/paths`, https, mailto,
+> tel), pages (`cms_pages`: About, Contact, Help, Privacy, Terms, the account and app page headings,
+> and custom pages at `/p/<slug>`; a hero plus blocks: rich text, features, FAQ, call to action, image,
+> contact form, `RVW03` when a block is malformed; built-in pages can't be deleted or re-slugged,
+> `RVW04`) and the blog (`blog_posts`, `blog_categories`; a post with a future `published_at` stays
+> hidden until then). Rich text is sanitised on save and on render. Contact messages go only through
+> `submit_enquiry` (honeypot field `website`; at most 3 per email and 5 per browser an hour, `RVE01`)
+> into `contact_enquiries`, and every staff member who can read it gets an `enquiry_received`
+> notice (hotel admins only for their hotels' enquiries). Staff mark them read, replied or archived;
+> who and when is stamped by a trigger. Public CMS reads are `Cache-Control: no-cache` and time out
+> after 6 seconds in the browser; when they fail, the site falls back to the built-in defaults
+> (`lib/site-defaults.ts`, generated from the seed) and says so on content pages. Demo mode keeps
+> it all in localStorage (`roomsville:demo-cms`, `roomsville:demo-enquiries`; "Reset demo data"
+> clears them) and keeps uploaded logos as data URLs.
+
 > **Clock skew on Docker Desktop:** if the Docker VM's clock runs ahead of Windows, tokens look
 > "issued in the future" (supabase-js warns in the console) and the API can answer 401 "session
 > token was rejected". Restarting Docker Desktop (or `wsl --shutdown`) resyncs the clock.
@@ -319,6 +341,18 @@ RLS decides what each caller sees.
 | DELETE | `/notifications/:id` | guest or staff | Clear one notice → `{ removed, unreadCount }` |
 | GET | `/admin/notification-settings` | staff | `{ kinds, canEdit, staff }`: each staff member's events (`events` keys are the event names); hotel admins see their own row |
 | PUT | `/admin/notification-settings` | main admin | `{ adminId, kind, enabled }` → that staff member's row |
+| GET | `/site` | none | Site name, tagline, brand, logos, promo, footer, contact, page titles (`no-cache`) |
+| GET | `/pages/:slug` | none | A published page with hero and blocks; 404 when unknown or unpublished |
+| GET | `/blog` | none | `?category&page&pageSize` (≤ 30) → published posts, categories, total |
+| GET | `/blog/:slug` | none | A published post with `bodyHtml` and up to 3 more posts |
+| POST | `/enquiries` | optional | `{ name, email, phone?, topic?, hotelId?, bookingReference?, message, clientId?, website }` → 201; 429 too many (`RVE01`); a filled `website` is accepted and dropped |
+| GET / PATCH | `/admin/site` | staff / main admin | Site settings; PATCH any of `siteName`, `tagline`, `brand`, `promo`, `footer` (400 for unreadable colours or unsafe links) |
+| POST / DELETE | `/admin/site/logos/:mode` | main admin | `light` or `dark`: multipart `file` (PNG, JPEG, WebP or AVIF ≤ 2 MB) replaces the logo; DELETE goes back to the built-in one |
+| GET / POST / PATCH / DELETE | `/admin/pages`, `/admin/pages/:id` | main admin | Pages; a slug in use is a 409, built-in pages can't be deleted or re-slugged (409) |
+| GET / POST / PATCH / DELETE | `/admin/blog`, `/admin/blog/posts/:id` | main admin | Posts (drafts and scheduled too) and categories |
+| POST / PATCH / DELETE | `/admin/blog/categories`, `/admin/blog/categories/:id` | main admin | Categories; a name or slug in use is a 409 |
+| GET | `/admin/enquiries` | staff | `?status=open\|new\|read\|replied\|archived\|all&page&pageSize` → `{ items, total, counts, scope }` (RLS: a hotel admin sees their hotels' enquiries) |
+| PATCH | `/admin/enquiries/:id` | staff | `{ status }` |
 | GET | `/amenities` | none | Amenity list, `scope` = `hotel`, `room` or `all` |
 
 A **stay** is `checkIn` + `checkOut` (both or neither, `YYYY-MM-DD`) with optional `rooms` (1–9),
@@ -408,7 +442,11 @@ Leave `SEED_ENABLED` unset in production: `/seed` then answers 403.
 | `/dashboard/reviews` | Review moderation: waiting / published / hidden tabs, hotel filter, publish or hide with a note to the guest |
 | `/dashboard/notifications` | Staff inbox (unread filter, mark all read) and "Who gets what": the staff × event grid (main admin edits) |
 | `/dashboard/reference` | Lookup lists and amenities (main admin edits; others read) |
-| `/dashboard/design` | Design system: theme tokens, brand colour editor, toasts, shared components |
+| `/about`, `/contact`, `/help`, `/privacy`, `/terms` | CMS pages (hero + blocks); Contact has the enquiry form |
+| `/p/$slug` | Custom CMS pages |
+| `/blog`, `/blog/$slug` | Blog index (category filter, pages) and post |
+| `/dashboard/brand-content` | Brand (colours with contrast checks and live preview, name, logos), Layout (promo, footer), Pages, Blog, Enquiries (hotel admins: Enquiries only) |
+| `/dashboard/design` | Design system: theme tokens, brand colours with contrast (edited in Brand & content), toasts, shared components |
 
 ## Structure
 
@@ -432,7 +470,10 @@ src/
   lib/hold.ts           holds: browser id, create / get / release, release toasts (demo + Edge Function)
   lib/demo-holds.ts     demo-mode holds in localStorage (read by demo availability)
   lib/checkout.ts       checkout draft, booked holds and confirmation emails in sessionStorage
-  components/public/    PublicLayout, SearchBar, SearchFields, HotelCard, RoomType, MapLocation
+  lib/cms-api.ts        brand, pages, blog, enquiries: demo + Edge Function
+  lib/site.tsx          BrandWebsiteProvider / useSite (falls back to lib/site-defaults.ts)
+  components/admin/cms/ Brand & content tabs
+  components/public/    PageBlocks, PageHero, ContactForm, SmartLink, PublicLayout, SearchBar, SearchFields, HotelCard, RoomType, MapLocation
   components/           UI kit, Calendar, room cards
   routes/               landing, public/*, auth/*, account/*, dashboard/*
 supabase/migrations/    schema, RLS policies, grants (timestamped)

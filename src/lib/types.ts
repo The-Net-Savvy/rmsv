@@ -723,11 +723,11 @@ export type PaymentResult =
 /* ---------------------------------------------------------------- notifications (Stage 13) */
 
 export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
-  | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden'
+  | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
 /** The events staff can be notified about (the main admin switches them per staff member). */
 export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
-  'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending',
+  'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
 ]
 
 /** One in-app notification. Written only by the server (database triggers) or the demo backend. */
@@ -920,3 +920,112 @@ export interface PlatformSettings {
   canEdit: boolean
 }
 export interface PlatformSettingsPatch { holdMinutes?: number; onlinePayments?: 'on' | 'off'; contactEmail?: string; contactPhone?: string; contactAddress?: string }
+
+/* ---------------------------------------------------------------- brand and content (Stage 15) */
+
+export type BrandSet = { primary: string; bg: string; surface: string; text: string }
+export type Brand = { light: BrandSet; dark: BrandSet }
+export interface SiteLink { label: string; href: string }
+export interface Promo { enabled: boolean; message: string; linkLabel: string; linkHref: string; version: number }
+export interface FooterColumn { title: string; links: SiteLink[] }
+export interface Footer { about: string; columns: FooterColumn[]; bottomText: string; bottomLinks: SiteLink[] }
+export interface PageSummary { slug: string; kind: 'page' | 'app'; title: string; subtitle: string }
+/** Everything the public layout needs (GET /site): falls back to `SITE_DEFAULTS` when unreachable. */
+export interface SiteContent {
+  siteName: string
+  tagline: string
+  brand: Brand
+  promo: Promo
+  footer: Footer
+  /** Uploaded logos; null = the built-in logo. */
+  logos: { light: string | null; dark: string | null }
+  contact: ContactSettings
+  pages: PageSummary[]
+  updatedAt: string
+}
+export type SitePatch = Partial<Pick<SiteContent, 'siteName' | 'tagline' | 'brand' | 'promo' | 'footer'>>
+
+export const FEATURE_ICONS = ['sparkles', 'shield', 'heart', 'map', 'clock', 'star', 'users', 'bed', 'card', 'mail', 'phone', 'globe',
+  'leaf', 'sun', 'coffee', 'help'] as const
+export type FeatureIcon = (typeof FEATURE_ICONS)[number]
+/** A stored image is a brand-assets path or an https URL; the server adds `imageUrl` for display. */
+export type PageBlock =
+  | { type: 'rich_text'; html: string }
+  | { type: 'features'; title?: string; items: { icon?: FeatureIcon; title: string; text?: string }[] }
+  | { type: 'faq'; title?: string; items: { question: string; answer: string }[] }
+  | { type: 'cta'; title: string; text?: string; label: string; href: string }
+  | { type: 'image'; image: string; alt?: string; caption?: string; imageUrl?: string | null }
+  | { type: 'contact_form'; title?: string; text?: string }
+export type PageBlockType = PageBlock['type']
+export interface PageHero { eyebrow?: string; image?: string | null; imageUrl?: string | null }
+export interface CmsPage {
+  id: string
+  slug: string
+  kind: 'page' | 'app'
+  isSystem: boolean
+  title: string
+  subtitle: string
+  hero: PageHero
+  blocks: PageBlock[]
+  seoDescription: string
+  isPublished: boolean
+  updatedAt: string
+}
+export type CmsPageListItem = Omit<CmsPage, 'hero' | 'blocks' | 'seoDescription'>
+export type CmsPageInput = Partial<Pick<CmsPage, 'slug' | 'title' | 'subtitle' | 'hero' | 'blocks' | 'seoDescription' | 'isPublished'>>
+
+export interface BlogCategory { id: string; slug: string; name: string; description: string; sortOrder: number; posts: number }
+export interface BlogPost {
+  id: string
+  slug: string
+  title: string
+  excerpt: string
+  coverImage: string | null
+  coverUrl: string | null
+  coverAlt: string
+  status: 'draft' | 'published'
+  publishedAt: string | null
+  authorName: string
+  updatedAt: string
+  category: { id: string; slug: string; name: string } | null
+  bodyHtml?: string
+}
+export interface BlogPostPage extends BlogPost { bodyHtml: string; more: BlogPost[] }
+export interface BlogIndex { items: BlogPost[]; total: number; page: number; pageSize: number; categories: BlogCategory[] }
+export type BlogPostInput = Partial<Pick<BlogPost, 'slug' | 'title' | 'excerpt' | 'coverImage' | 'coverAlt' | 'status' | 'publishedAt' | 'authorName'>
+  & { bodyHtml: string; categoryId: string | null }>
+export type BlogCategoryInput = Partial<Pick<BlogCategory, 'name' | 'slug' | 'description' | 'sortOrder'>>
+
+export const ENQUIRY_TOPICS = ['booking', 'hotel', 'partnership', 'press', 'other'] as const
+export type EnquiryTopic = (typeof ENQUIRY_TOPICS)[number]
+export type EnquiryStatus = 'new' | 'read' | 'replied' | 'archived'
+export interface EnquiryInput {
+  name: string
+  email: string
+  phone?: string
+  topic: EnquiryTopic
+  hotelId?: string | null
+  bookingReference?: string
+  message: string
+  clientId?: string
+  /** The honeypot: people never see it; a bot that fills it is answered and ignored. */
+  website?: string
+}
+export interface Enquiry {
+  id: string
+  name: string
+  email: string
+  phone: string | null
+  topic: EnquiryTopic
+  hotelId: string | null
+  hotelName: string | null
+  bookingReference: string | null
+  message: string
+  status: EnquiryStatus
+  userId: string | null
+  handledBy: string | null
+  handledAt: string | null
+  createdAt: string
+}
+export type EnquiryFilter = 'open' | 'all' | EnquiryStatus
+export interface EnquiryPage { items: Enquiry[]; total: number; page: number; pageSize: number; counts: Record<EnquiryStatus, number>; scope: 'all' | 'hotels' }

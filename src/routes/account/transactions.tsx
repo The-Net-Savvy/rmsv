@@ -17,7 +17,7 @@ export function TransactionsPage() {
 
   return (
     <>
-      <AccountHeading title="Transactions" subtitle="Online payments and refunds for your bookings. Pay-at-the-hotel stays are settled with the hotel.">
+      <AccountHeading page="account-transactions" title="Transactions" subtitle="Online payments and refunds for your bookings. Pay-at-the-hotel stays are settled with the hotel.">
         {data && data.length > 0 && (
           <p className="text-sm text-muted">Net paid: <span className="font-semibold text-strong">{net}</span></p>
         )}

@@ -38,6 +38,26 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **anon**: SELECT · **authenticated**: SELECT
 
+## blog_categories
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the main admin manages blog categories | ALL | authenticated |
+| everyone reads blog categories | SELECT | anon, authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
+
+## blog_posts
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the main admin deletes posts | DELETE | authenticated |
+| the main admin writes posts | INSERT | authenticated |
+| everyone reads published posts; the main admin reads all | SELECT | anon, authenticated |
+| the main admin edits posts | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
+
 ## booking_services
 
 | Policy | Command | Roles |
@@ -66,6 +86,26 @@ Grants: **authenticated**: SELECT
 | staff update their hotels' bookings | UPDATE | authenticated |
 
 Grants: **authenticated**: INSERT, SELECT, UPDATE
+
+## cms_pages
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the main admin deletes pages | DELETE | authenticated |
+| the main admin adds pages | INSERT | authenticated |
+| everyone reads published pages; the main admin reads all | SELECT | anon, authenticated |
+| the main admin edits pages | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
+
+## contact_enquiries
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff read enquiries about hotels they manage (main admin: all) | SELECT | authenticated |
+| staff mark enquiries they can read | UPDATE | authenticated |
+
+Grants: **authenticated**: SELECT
 
 ## email_outbox
 
@@ -238,6 +278,15 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | active services are public; staff see theirs | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## site_settings
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| everyone reads the site settings | SELECT | anon, authenticated |
+| the main admin edits the site settings | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: SELECT
 
 ## staff_notification_settings
 

@@ -33,3 +33,7 @@ body { @apply bg-bg text-text font-sans; transition: background-color .25s ease;
 .rich-text ol { list-style: decimal; padding-left: 1.4em; }
 .rich-text blockquote { border-left: 3px solid var(--color-border-strong); padding-left: .9em; color: var(--color-muted); }
 .rich-text a { color: var(--color-primary); text-decoration: underline; text-underline-offset: 2px; }
+.rich-text-page { font-size: 1rem; line-height: 1.7; }
+.rich-text-page > * + * { margin-top: .9em; }
+.rich-text-page h2 { font-size: 1.45em; margin-top: 1.4em; letter-spacing: -0.01em; }
+.rich-text-page h3 { font-size: 1.15em; margin-top: 1.2em; }

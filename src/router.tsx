@@ -47,6 +47,9 @@ import { EarningsPage } from './routes/dashboard/earnings'
 import { TeamPage } from './routes/dashboard/team'
 import { SettingsPage as PlatformSettingsPage } from './routes/dashboard/settings'
 import { AcceptInvitePage } from './routes/auth/accept-invite'
+import { ContentPage } from './routes/public/content'
+import { BlogIndexPage, BlogPostPage } from './routes/public/blog'
+import { BrandContentPage, type BrandContentTab, BRAND_CONTENT_TABS } from './routes/dashboard/brand-content'
 import { teamQuery } from './lib/team-queries'
 import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
@@ -298,6 +301,43 @@ const platformSettingsRoute = createRoute({
   component: PlatformSettingsPage,
 })
 
+/* Brand and content (Stage 15): built-in content pages, pages the admin adds (/p/…) and the blog. */
+const SYSTEM_PAGES = ['about', 'contact', 'help', 'privacy', 'terms'] as const
+const systemPageRoutes = SYSTEM_PAGES.map((slug) => createRoute({
+  getParentRoute: () => publicRoute, path: `/${slug}`, component: () => <ContentPage slug={slug} />,
+}))
+const customPageRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/p/$slug',
+  component: function CustomPage() { const { slug } = customPageRoute.useParams(); return <ContentPage key={slug} slug={slug} /> },
+})
+const blogIndexRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/blog',
+  validateSearch: (s: Record<string, unknown>): { category?: string; page?: number } => ({
+    category: typeof s.category === 'string' && /^[a-z0-9-]{1,60}$/.test(s.category) ? s.category : undefined,
+    page: Number.isInteger(Number(s.page)) && Number(s.page) > 1 ? Math.min(Number(s.page), 1000) : undefined,
+  }),
+  component: BlogIndexPage,
+})
+const blogPostRoute = createRoute({ getParentRoute: () => publicRoute, path: '/blog/$slug', component: BlogPostPage })
+
+const brandContentRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/brand-content',
+  validateSearch: (s: Record<string, unknown>): { tab?: BrandContentTab; edit?: string } => ({
+    tab: BRAND_CONTENT_TABS.includes(s.tab as BrandContentTab) ? (s.tab as BrandContentTab) : undefined,
+    edit: typeof s.edit === 'string' && /^[0-9a-f-]{36}$|^new$/i.test(s.edit) ? s.edit : undefined,
+  }),
+  component: BrandContentPage,
+})
+/** The plan's address for the area; the dashboard lives under /dashboard. */
+const adminBrandContentRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/admin/brand-content',
+  beforeLoad: ({ search }) => { throw redirect({ to: '/dashboard/brand-content', search: search as never }) },
+})
+
 /** Staff invite emails land here (the staff client reads the invite session from the URL). */
 const acceptInviteRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -313,6 +353,7 @@ const designRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute,
+    ...systemPageRoutes, customPageRoute, blogIndexRoute, blogPostRoute,
     accountRoute.addChildren(accountChildren)]),
   loginRoute,
   registerRoute,
@@ -321,9 +362,10 @@ const routeTree = rootRoute.addChildren([
   authCallbackRoute,
   adminLoginRoute,
   acceptInviteRoute,
+  adminBrandContentRoute,
   dashboardRoute.addChildren([
     overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
-    earningsRoute, teamRoute, platformSettingsRoute,
+    earningsRoute, teamRoute, platformSettingsRoute, brandContentRoute,
   ]),
 ])
 
