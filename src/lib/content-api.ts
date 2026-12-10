@@ -10,8 +10,9 @@ import { IMG } from './seed'
 import { isSupabaseConfigured } from './supabase'
 import type {
   Amenity, AmenityInput, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
-  HotelSettingsPatch, LookupItem, LookupItemInput, LookupList, Room, RoomPhoto, ServiceInput,
+  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, Room, RoomPhoto, ServiceInput, SetupProblem, SetupStep,
 } from './types'
+import { demoNotifyMainAdmins } from './demo-notifications'
 import { demoHoldIsLive, readDemoHolds } from './demo-holds'
 import { PAYSTACK_CURRENCIES, uid } from './utils'
 
@@ -34,6 +35,9 @@ export interface ContentApi {
   createAmenity(input: AmenityInput): Promise<Amenity>
   updateAmenity(id: string, patch: Partial<AmenityInput>): Promise<Amenity>
   deleteAmenity(id: string): Promise<void>
+  /** Stage 18.5: remember the wizard step, and submit a finished property for review. */
+  setSetupStep(hotelId: string, step: SetupStep): Promise<HotelSetup>
+  submitForReview(hotelId: string): Promise<HotelSetup>
 }
 
 export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif']
@@ -200,7 +204,9 @@ export function demoAddPendingHotel(p: { name: string; slug: string; city: strin
   const db = loadContent()
   if (db.hotels.some((h) => h.slug === p.slug)) throw new Error('That address is already taken: choose another')
   const id = `h-${uid()}`
-  db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, starRating: null, isActive: false, locations: [] }))
+  // Its own location, so room types added in the wizard belong to it; a wizard from step 1.
+  db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, starRating: null, isActive: false,
+    locations: [p.name], setup: { step: 1, submittedAt: null } }))
   db.settings[id] = settings({})
   saveContent(db)
   return id
@@ -232,6 +238,23 @@ function demoHotel(db: ContentDb, h: DemoHotel): ContentHotel {
     ...rest, settings: db.settings[h.id] ?? settings({}), unitCount: rooms.length,
     minPrice: rooms.length ? Math.min(...rooms.map((r) => r.price)) : null,
   }
+}
+
+/** Mirrors app.setup_problems (supabase/migrations/20261210200000_setup_wizard.sql). */
+function demoSetupProblems(db: ContentDb, h: DemoHotel): SetupProblem[] {
+  const out: SetupProblem[] = []
+  if (h.description.trim().length < 30) out.push({ step: 1, message: 'Describe the property in a sentence or two (at least 30 characters)' })
+  if (!h.address.trim()) out.push({ step: 1, message: 'Add the street address' })
+  // Demo mode: a room type is one bookable room, so "rooms" follow from the types.
+  const types = localDb.load().rooms.filter((r) => h.locations.includes(r.location) && r.isActive !== false).sort((a, b) => a.name.localeCompare(b.name))
+  if (types.length === 0) out.push({ step: 2, message: 'Add at least one room type guests can book' })
+  for (const t of types) if (!(t.price > 0)) out.push({ step: 4, message: `Set a nightly price for ${t.name}` })
+  if (!(db.settings[h.id]?.cancellationPolicy ?? '').trim()) out.push({ step: 5, message: 'Write the cancellation policy guests will see' })
+  return out
+}
+function demoSetup(db: ContentDb, h: DemoHotel): HotelSetup | null {
+  if (!h.setup) return null
+  return { ...h.setup, status: h.isActive ? 'active' : 'pending', problems: demoSetupProblems(db, h) }
 }
 
 function findHotel(db: ContentDb, id: string) {
@@ -277,6 +300,7 @@ const localContent: ContentApi = {
     const rooms = localDb.load().rooms.filter((r) => h.locations.includes(r.location))
     return latency({
       ...base,
+      setup: demoSetup(db, h),
       roomTypes: rooms.map(toRoomType),
       services: db.services.filter((s) => s.hotelId === id).sort((a, b) => a.name.localeCompare(b.name)),
       amenities: db.amenities.filter((a) => a.scope !== 'room'),
@@ -455,6 +479,32 @@ const localContent: ContentApi = {
     saveContent(db)
     await latency(null)
   },
+  async setSetupStep(hotelId, step) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    if (!h.setup) throw new Error('This property has no setup wizard')
+    h.setup = { ...h.setup, step }
+    saveContent(db)
+    return latency(demoSetup(db, h)!)
+  },
+  async submitForReview(hotelId) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    if (!h.setup) throw new Error('This property has no setup to submit')
+    if (h.isActive) throw new Error('This property is already active')
+    const problems = demoSetupProblems(db, h)
+    if (problems.length) throw new Error(`Not ready yet: ${problems.map((p) => p.message).join('; ')}`)
+    if (!h.setup.submittedAt) {
+      h.setup = { step: 6, submittedAt: new Date().toISOString() }
+      saveContent(db)
+      demoNotifyMainAdmins({
+        kind: 'property_submitted', hotelId, bookingReference: null, title: `${h.name} is ready for review`,
+        body: `${h.city}, ${h.country} · submitted by its team`, link: `/dashboard/hotels/${hotelId}`,
+        source: 'db:hotel_setup.submitted', dedupeKey: `property_submitted:${hotelId}`,
+      })
+    }
+    return latency(demoSetup(db, h)!)
+  },
 }
 
 /* ---------------------------------------------------------------- supabase (via the Edge Function) */
@@ -491,6 +541,8 @@ const supabaseContent: ContentApi = {
   createAmenity: (input) => call('/admin/amenities', 'POST', input),
   updateAmenity: (id, patch) => call(`/admin/amenities/${id}`, 'PATCH', patch),
   deleteAmenity: (id) => call(`/admin/amenities/${id}`, 'DELETE'),
+  setSetupStep: (hotelId, step) => call(`/admin/hotels/${hotelId}/setup`, 'PATCH', { step }),
+  submitForReview: (hotelId) => call(`/admin/hotels/${hotelId}/setup/submit`, 'POST'),
 }
 
 export const content: ContentApi = isSupabaseConfigured ? supabaseContent : localContent

@@ -18,6 +18,7 @@ import {
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
 import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
+import { SetupBadge, SetupPrompt } from '../../components/admin/SetupPrompt'
 import { toast } from '../../lib/toast'
 import {
   SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
@@ -39,9 +40,12 @@ export function HotelDetailPage() {
       <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Hotels', to: '/dashboard/hotels' }, { label: hotel.name }]} className="-mt-1 px-1" />
       <header className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-strong sm:text-3xl">{hotel.name}</h1>
-        {hotel.isActive ? <ToneBadge tone="success">Active</ToneBadge> : <ToneBadge tone="danger">Inactive · hidden from guests</ToneBadge>}
+        {hotel.isActive ? <ToneBadge tone="success">Active</ToneBadge>
+          : hotel.setup ? <SetupBadge status={hotel.setup.status} submittedAt={hotel.setup.submittedAt} />
+          : <ToneBadge tone="danger">Inactive · hidden from guests</ToneBadge>}
         {hotel.isFeatured && <ToneBadge tone="accent">Featured</ToneBadge>}
       </header>
+      <SetupPrompt hotelId={hotel.id} />
 
       {!canEdit && <ViewOnlyNote>You can see this hotel but not change it: details, rooms, prices, services and photos are for owners and managers.</ViewOnlyNote>}
       <fieldset disabled={!canEdit} className="min-w-0 space-y-6">
@@ -68,7 +72,7 @@ function SectionTitle({ icon: Icon, title, children }: { icon: typeof Hotel; tit
 
 /* ------------------------------------------------------------------ details, location, flags */
 
-function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggle: boolean }) {
+export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelDetail; canToggle: boolean; wizard?: boolean }) {
   const update = useUpdateHotel()
   const [form, setForm] = useState({
     name: hotel.name, description: hotel.description, address: hotel.address, city: hotel.city, country: hotel.country,
@@ -145,7 +149,7 @@ function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggl
         <div className="flex justify-end"><Button type="submit" loading={update.isPending}>Save details</Button></div>
       </form>
 
-      <div className="mt-6 space-y-4 border-t border-border pt-5">
+      {!wizard && <div className="mt-6 space-y-4 border-t border-border pt-5">
         <Switch label="Active" hint="Inactive hotels are hidden from guests and can't be booked. Deactivating also removes it from Featured."
           checked={hotel.isActive} disabled={!canToggle || update.isPending}
           onChange={(on) => flag({ isActive: on }, on ? `${hotel.name} is live again` : `${hotel.name} is hidden from guests`)} />
@@ -166,7 +170,7 @@ function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggl
           <p className="text-xs text-warning">Paystack can't charge {currency}: guests will only be able to pay at the hotel.</p>
         )}
         {!canToggle && <p className="text-xs text-subtle">Only the main admin can change these.</p>}
-      </div>
+      </div>}
       <ConfirmModal open={confirmCurrency} title={`Price ${hotel.name} in ${currency}?`} confirmLabel={`Change to ${currency}`} loading={update.isPending}
         onClose={() => { setConfirmCurrency(false); setCurrency(hotel.currency) }}
         onConfirm={() => flag({ currency }, `${hotel.name} now prices in ${currency}`, () => setConfirmCurrency(false))}
@@ -177,7 +181,14 @@ function DetailsCard({ hotel, canToggle }: { hotel: ContentHotelDetail; canToggl
 
 /* ------------------------------------------------------------------ hotel config */
 
-function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; currency: string; settings: HotelSettings | null }) {
+/** Parts of the policies form; the wizard shows fees and payments under Prices, the rest under Policies. */
+export type PolicySection = 'rules' | 'fees' | 'payments' | 'refunds' | 'policy'
+const ALL_SECTIONS: PolicySection[] = ['rules', 'fees', 'payments', 'refunds', 'policy']
+
+export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTIONS, title = 'Check-in rules and policies' }: {
+  hotelId: string; currency: string; settings: HotelSettings | null; sections?: PolicySection[]; title?: string
+}) {
+  const show = (x: PolicySection) => sections.includes(x)
   const update = useUpdateSettings()
   const { data: lookups } = useSuspenseQuery(lookupsQuery())
   const presets = lookups.find((l) => l.code === 'cancellation_policies')?.items.filter((i) => i.isActive) ?? []
@@ -211,8 +222,9 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
 
   return (
     <Card className="p-6">
-      <SectionTitle icon={ScrollText} title="Check-in rules and policies" />
+      <SectionTitle icon={ScrollText} title={title} />
       <form onSubmit={save} className="space-y-4">
+        {show('rules') && <>
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Check-in from"><Input type="time" required value={s.checkInTime} onChange={(e) => setS({ ...s, checkInTime: e.target.value })} /></Field>
           <Field label="Check-out by"><Input type="time" required value={s.checkOutTime} onChange={(e) => setS({ ...s, checkOutTime: e.target.value })} /></Field>
@@ -222,7 +234,8 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
           <Field label="Children up to age" hint="1–17"><Input type="number" min={1} max={17} value={Number.isNaN(s.childMaxAge) ? '' : s.childMaxAge} onChange={num('childMaxAge')} /></Field>
           <Field label="Minimum age to check in" hint="16–25"><Input type="number" min={16} max={25} value={Number.isNaN(s.minCheckInAge) ? '' : s.minCheckInAge} onChange={num('minCheckInAge')} /></Field>
         </div>
-        <fieldset className="space-y-3 rounded-2xl border border-border p-4">
+        </>}
+        {show('fees') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">Child fees and tax</legend>
           <p className="text-xs text-muted">In {currency}, per child, per night, on top of the room rate. Set 0 for free. Tax is added to rooms, child fees and extras.</p>
           <div className="grid gap-4 sm:grid-cols-3">
@@ -234,16 +247,16 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
             <Field label="Tax %" hint="0–50"><Input type="number" min={0} max={50} step="0.01" value={Number.isNaN(s.taxRate) ? '' : s.taxRate} onChange={num('taxRate')} /></Field>
             <Field label="Tax name shown to guests"><Input maxLength={60} value={s.taxLabel} onChange={(e) => setS({ ...s, taxLabel: e.target.value })} /></Field>
           </div>
-        </fieldset>
-        <fieldset className="space-y-3 rounded-2xl border border-border p-4">
+        </fieldset>}
+        {show('payments') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">How guests pay</legend>
           <Switch label="Pay at the hotel" hint="The booking is confirmed now; the guest pays on arrival."
             checked={s.acceptPayAtHotel} onChange={(v) => setS({ ...s, acceptPayAtHotel: v })} />
           <Switch label="Pay online now (Paystack)"
             hint={paystackCurrency ? 'Card payment when booking; the booking is confirmed once Paystack says it is paid.' : `Paystack can't charge ${currency}, so guests can't pay online here even when this is on.`}
             checked={s.acceptOnlinePayment} onChange={(v) => setS({ ...s, acceptOnlinePayment: v })} />
-        </fieldset>
-        <fieldset className="space-y-3 rounded-2xl border border-border p-4">
+        </fieldset>}
+        {show('refunds') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">Cancellation refunds</legend>
           <p className="text-xs text-muted">For bookings paid online. Guests cancel from their confirmation until check-in time (counted in UTC); bookings cancelled at the desk are refunded in full. Pay-at-hotel bookings are never charged.</p>
           <div className="grid gap-4 sm:grid-cols-2">
@@ -254,7 +267,8 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
               <Input type="number" min={0} max={100} step={1} value={Number.isNaN(s.lateCancellationRefundPercent) ? '' : s.lateCancellationRefundPercent} onChange={num('lateCancellationRefundPercent')} />
             </Field>
           </div>
-        </fieldset>
+        </fieldset>}
+        {show('policy') && <>
         <Field label="Cancellation policy">
           {presets.length > 0 && (
             <Select wrapperClassName="mb-2" value="" onChange={(e) => e.target.value && setS({ ...s, cancellationPolicy: e.target.value })}>
@@ -269,6 +283,7 @@ function PoliciesCard({ hotelId, currency, settings }: { hotelId: string; curren
           <Switch label="Pets allowed" checked={s.petsAllowed} onChange={(v) => setS({ ...s, petsAllowed: v })} />
           <Switch label="Smoking allowed" checked={s.smokingAllowed} onChange={(v) => setS({ ...s, smokingAllowed: v })} />
         </div>
+        </>}
         {(problem || update.error) && <ErrorNote>{problem ?? update.error?.message}</ErrorNote>}
         <div className="flex items-center justify-between gap-3">
           <p className="flex items-center gap-1.5 text-xs text-subtle"><Clock className="size-3.5" /> Rooms in this hotel show these times.</p>
@@ -478,15 +493,16 @@ function PhotoButton({ label, children, ...props }: { label: string; children: R
 }
 
 /** Room types (what guests book) and their units (the physical rooms the desk assigns). */
-function RoomTypesCard({ hotel }: { hotel: ContentHotelDetail }) {
+/** 'all' on the hotel page; the wizard shows 'types' (add and edit types) and 'rooms' (add units to them). */
+export function RoomTypesCard({ hotel, mode = 'all' }: { hotel: ContentHotelDetail; mode?: 'all' | 'types' | 'rooms' }) {
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const [editing, setEditing] = useState<ContentRoomType | 'new' | null>(null)
   const [addingUnit, setAddingUnit] = useState<ContentRoomType | null>(null)
   const unitsOf = (t: ContentRoomType) => rooms.filter((r) => (r.roomTypeId ?? r.id) === t.id)
   return (
     <Card className="p-6">
-      <SectionTitle icon={BedDouble} title="Room types and units">
-        <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add room type</Button>
+      <SectionTitle icon={BedDouble} title={mode === 'types' ? 'Room types' : mode === 'rooms' ? 'Rooms' : 'Room types and units'}>
+        {mode !== 'rooms' && <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add room type</Button>}
       </SectionTitle>
       {oneUnitPerType && (
         <p className="-mt-3 mb-4 text-xs text-subtle">Demo mode keeps one unit per room type: a new unit is added as a copy of its room type.</p>
@@ -514,8 +530,8 @@ function RoomTypesCard({ hotel }: { hotel: ContentHotelDetail }) {
                   {unitsOf(t).length === 0 && <span className="text-subtle">No rooms yet</span>}
                 </p>
               </div>
-              <Button size="sm" variant="outline" onClick={() => setAddingUnit(t)}><DoorOpen className="size-4" /> Add unit</Button>
-              <Button size="sm" variant="ghost" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`}><Pencil className="size-4" /></Button>
+              {mode !== 'types' && <Button size="sm" variant={mode === 'rooms' ? 'primary' : 'outline'} onClick={() => setAddingUnit(t)}><DoorOpen className="size-4" /> Add {mode === 'rooms' ? 'room' : 'unit'}</Button>}
+              {mode !== 'rooms' && <Button size="sm" variant="ghost" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`}><Pencil className="size-4" /></Button>}
             </li>
           ))}
         </ul>

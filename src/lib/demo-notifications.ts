@@ -85,6 +85,11 @@ export function demoNotifyGuest(userId: string | null | undefined, e: DemoEvent)
 }
 
 /** Every demo staff member with this event switched on (demo staff manage every hotel). */
+/** Stage 18.5: a property submitted for review reaches every main admin (the super admin). */
+export function demoNotifyMainAdmins(e: DemoEvent) {
+  for (const s of readDemoStaff()) if (s.role === 'main_admin') insert(s.id, 'staff', e)
+}
+
 export function demoNotifyStaff(e: DemoEvent & { kind: StaffNotificationKind }) {
   for (const s of readDemoStaff()) {
     if (demoStaffEvents(s.id)[e.kind]) insert(s.id, 'staff', e)
