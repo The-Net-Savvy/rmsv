@@ -497,3 +497,27 @@ Deno.test('brand and content: admin endpoints need a session; addresses, ids and
   assertEquals(res.status, 400)
   await res.body?.cancel()
 })
+
+Deno.test('owner signup: the details are checked before anything is created', async () => {
+  const good = { email: 'ada@sunrise.test', password: 'a-long-password', fullName: 'Ada', propertyName: 'Sunrise', slug: 'sunrise-lekki', city: 'Lagos', country: 'Nigeria' }
+  const send = (body: Record<string, unknown>) => req('/signup/owner', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  for (const [body, error] of [
+    [{ ...good, email: 'not-an-email' }, '"email" must be an email address'],
+    [{ ...good, password: 'short' }, 'The password must be 8 to 72 characters'],
+    [{ ...good, password: 'x'.repeat(73) }, 'The password must be 8 to 72 characters'],
+    [{ ...good, currency: 'naira' }, null],
+    [{ ...good, currency: '12$' }, '"currency" must be a 3-letter code like USD'],
+    [{ ...good, slug: 'x'.repeat(64) }, null],
+    [{ ...good, city: undefined }, null],
+    [{ ...good, role: 'main_admin' }, null],
+  ] as const) {
+    const res = await send(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    const j = await res.json()
+    if (error) assertEquals(j, { error })
+    else assertEquals(typeof j.error, 'string')
+  }
+  const res = await req(`/signup/slug/${'a'.repeat(101)}`)
+  assertEquals(res.status, 400)
+  assertEquals(await res.json(), { error: 'That address is too long' })
+})

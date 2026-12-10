@@ -1,19 +1,48 @@
 import { useState, type FormEvent } from 'react'
-import { Link, useNavigate } from '@tanstack/react-router'
-import { ArrowRight, Sparkles } from 'lucide-react'
+
+/**
+ * The email confirmation link (owner signup, Stage 18.4) lands here with the result in the URL hash: tokens
+ * on success, error_description when the link is used or expired. Read it once and clear it from the address
+ * bar; the owner signs in with their password (staff sessions are never taken from a link here).
+ */
+function readConfirmation(): { error: string | null } {
+  const hash = new URLSearchParams(location.hash.slice(1))
+  const error = hash.get('error_description')
+  if (location.hash) history.replaceState(history.state, '', location.pathname + location.search)
+  return { error: error ? error.replace(/\+/g, ' ') : null }
+}
+import { Link, getRouteApi, useNavigate } from '@tanstack/react-router'
+import { ArrowRight, MailCheck, Sparkles } from 'lucide-react'
 import { Button, ErrorNote, Field, Input } from '../../components/ui'
 import { useStaffAuth } from '../../lib/auth'
-import { DEMO_STAFF, isSupabaseConfigured, showDemoLogin } from '../../lib/supabase'
+import { DEMO_STAFF, isSupabaseConfigured, showDemoLogin, supabaseStaff } from '../../lib/supabase'
+import { toast } from '../../lib/toast'
 import { AuthShell, Divider } from './AuthShell'
+
+const route = getRouteApi('/admin/login')
 
 /** Staff sign-in. Its session is stored apart from the guest session, so both can be open at once. */
 export function AdminLoginPage() {
   const navigate = useNavigate()
+  const { verified } = route.useSearch()
+  const [confirmation] = useState(() => (verified ? readConfirmation() : { error: null }))
   const { login, loginDemo } = useStaffAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState<'form' | 'demo' | null>(null)
+
+  const [resending, setResending] = useState(false)
+  async function resend() {
+    if (!supabaseStaff) return
+    setResending(true)
+    const { error: err } = await supabaseStaff.auth.resend({
+      type: 'signup', email: email.trim(), options: { emailRedirectTo: `${location.origin}/admin/login?verified=1` },
+    })
+    setResending(false)
+    if (err) setError(/rate limit|too many|seconds/i.test(err.message) ? 'A link was sent a moment ago. Wait a minute, then try again.' : `The link could not be sent: ${err.message}`)
+    else toast.success(`A new confirmation link is on its way to ${email.trim()}.`)
+  }
 
   async function run(kind: 'form' | 'demo', fn: () => Promise<unknown>) {
     setError(null); setBusy(kind)
@@ -32,8 +61,19 @@ export function AdminLoginPage() {
       variant="staff"
       title="Staff sign-in"
       subtitle="Manage rooms, bookings and guests across your hotels."
-      footer={<p>Looking to book a stay? <Link to="/login" search={{}} className="font-semibold text-primary hover:underline">Guest sign-in</Link></p>}
+      footer={<div className="space-y-1">
+        <p>Own a hotel? <Link to="/signup" className="font-semibold text-primary hover:underline">List your property</Link></p>
+        <p>Looking to book a stay? <Link to="/login" search={{}} className="font-semibold text-primary hover:underline">Guest sign-in</Link></p>
+      </div>}
     >
+      {verified && confirmation.error && (
+        <ErrorNote>The confirmation link didn't work ({confirmation.error}). Links work once and expire: sign in below and we'll offer to send a new one.</ErrorNote>
+      )}
+      {verified && !confirmation.error && (
+        <p role="status" className="mb-4 flex items-start gap-2 rounded-xl bg-success-soft p-3 text-sm text-strong">
+          <MailCheck className="mt-0.5 size-4 shrink-0 text-success" /> Your email is confirmed. Sign in to set up your property.
+        </p>
+      )}
       {showDemoLogin && <>
         <Button variant="success" size="lg" className="w-full" onClick={() => run('demo', loginDemo)} loading={busy === 'demo'} disabled={!!busy}>
           <Sparkles className="size-5" /> Continue as demo manager
@@ -52,12 +92,17 @@ export function AdminLoginPage() {
           <Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" autoComplete="current-password" />
         </Field>
         {error && <ErrorNote>{error}</ErrorNote>}
+        {error && /confirm your email/i.test(error) && supabaseStaff && (
+          <Button type="button" variant="outline" className="w-full" loading={resending} disabled={resending || !email} onClick={resend}>
+            <MailCheck className="size-4" /> Send the confirmation link again
+          </Button>
+        )}
         <Button type="submit" className="w-full" loading={busy === 'form'} disabled={!!busy}>
           Sign in to the dashboard <ArrowRight className="size-4" />
         </Button>
         <p className="text-center text-xs text-subtle">
           {isSupabaseConfigured
-            ? 'Staff accounts are created by a main admin. Forgot your password? Ask your main admin to reset it.'
+            ? 'Team members are added by their hotel’s owner. Forgot your password? Ask your owner or main admin to reset it.'
             : 'Demo mode: any email and password open the dashboard as a manager.'}
         </p>
       </form>

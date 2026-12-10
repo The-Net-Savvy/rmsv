@@ -42,12 +42,17 @@ export const supabaseStaff: SupabaseClient | null = isSupabaseConfigured
  * builds, or when VITE_DEMO_LOGIN=true. Never point these at production accounts.
  */
 const envStr = (k: string) => (import.meta.env[k] as string | undefined)?.trim() || undefined
+// The built-in demo passwords exist only in demo mode and dev builds (Stage 18.4): a production build
+// against Supabase carries no admin password, and its demo buttons need VITE_DEMO_* values set on purpose.
+// Written so Vite can fold it at build time: with VITE_SUPABASE_URL set, the passwords are not in the bundle at all.
+// (Demo mode signs in without checking a password, so an empty one is fine there.)
+const builtIn = import.meta.env.DEV || !import.meta.env.VITE_SUPABASE_URL
 export const DEMO_GUEST = {
   email: envStr('VITE_DEMO_GUEST_EMAIL') ?? 'guest@roomsville.test',
-  password: envStr('VITE_DEMO_GUEST_PASSWORD') ?? 'roomsville-guest',
+  password: envStr('VITE_DEMO_GUEST_PASSWORD') ?? (builtIn ? 'roomsville-guest' : ''),
 }
 export const DEMO_STAFF = {
   email: envStr('VITE_DEMO_ADMIN_EMAIL') ?? 'admin@roomsville.test',
-  password: envStr('VITE_DEMO_ADMIN_PASSWORD') ?? 'roomsville-admin',
+  password: envStr('VITE_DEMO_ADMIN_PASSWORD') ?? (builtIn ? 'roomsville-admin' : ''),
 }
-export const showDemoLogin = !isSupabaseConfigured || import.meta.env.DEV || envStr('VITE_DEMO_LOGIN') === 'true'
+export const showDemoLogin = builtIn || !isSupabaseConfigured || (envStr('VITE_DEMO_LOGIN') === 'true' && !!DEMO_STAFF.password && !!DEMO_GUEST.password)

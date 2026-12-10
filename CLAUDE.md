@@ -111,6 +111,11 @@ plain text input). Never block a page because a key is missing.
   `admin_earnings` refuses front desk. The team is memberships: owners (`app.owns_organization`) use `admin_set_member` /
   `admin_remove_member`; every organization keeps an owner (`RVS04`); `admin_set_staff` only makes or unmakes main admins;
   `admin_hotels` is no longer written. The dashboard hides what a role can't do with `useStaffPermissions()` (`lib/permissions.ts`).
+  Owner signup (18.4): `/signup` → `POST /signup/owner` → Supabase Auth sign-up with `signup: 'owner'` metadata; triggers on
+  `auth.users` create the organization, the pending property, the owner membership and the staff row in the same transaction
+  (refused whole on a bad address). Email confirmation is on (also locally: tests confirm through the admin API). Property
+  addresses are 3–63 chars and never a reserved word (`app.reserved_slugs()`, `RVO01`; taken `RVO02`), mirrored in
+  `lib/signup-api.ts`. A production build carries no built-in demo password (`lib/supabase.ts`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

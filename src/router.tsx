@@ -21,6 +21,7 @@ import { ForgotPasswordPage } from './routes/auth/forgot-password'
 import { ResetPasswordPage } from './routes/auth/reset-password'
 import { AuthCallbackPage, safeNext } from './routes/auth/callback'
 import { AdminLoginPage } from './routes/auth/admin-login'
+import { OwnerSignupPage } from './routes/auth/owner-signup'
 import { UserLayout } from './routes/account/layout'
 import { ProfilePage } from './routes/account/profile'
 import { MyBookingsPage } from './routes/account/bookings'
@@ -187,11 +188,23 @@ const accountChildren = [accountIndexRoute, myBookingsRoute, transactionsRoute, 
 const adminLoginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin/login',
+  validateSearch: (s: Record<string, unknown>): { verified?: boolean } => (s.verified === 1 || s.verified === '1' || s.verified === true ? { verified: true } : {}),
   beforeLoad: async () => {
     await staffAuth.ready()
     if (staffAuth.user) throw redirect({ to: '/dashboard' })
   },
   component: AdminLoginPage,
+})
+
+/** Hotel owners sign up (Stage 18.4): account, organization and a pending property. */
+const ownerSignupRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/signup',
+  beforeLoad: async () => {
+    await staffAuth.ready()
+    if (staffAuth.user) throw redirect({ to: '/dashboard' })
+  },
+  component: OwnerSignupPage,
 })
 
 const dashboardRoute = createRoute({
@@ -361,6 +374,7 @@ const routeTree = rootRoute.addChildren([
   resetPasswordRoute,
   authCallbackRoute,
   adminLoginRoute,
+  ownerSignupRoute,
   acceptInviteRoute,
   adminBrandContentRoute,
   dashboardRoute.addChildren([

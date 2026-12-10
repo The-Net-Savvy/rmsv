@@ -195,6 +195,17 @@ function saveContent(db: ContentDb) {
 }
 export function resetDemoContent() { saveContent(freshContent()) }
 
+/** Demo owner signup (Stage 18.4): the new property waits, inactive, for the main admin to approve it. */
+export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string }) {
+  const db = loadContent()
+  if (db.hotels.some((h) => h.slug === p.slug)) throw new Error('That address is already taken: choose another')
+  const id = `h-${uid()}`
+  db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, starRating: null, isActive: false, locations: [] }))
+  db.settings[id] = settings({})
+  saveContent(db)
+  return id
+}
+
 /** Read-only view of the demo content, for the public site's demo backend (public-api.ts). */
 export function demoCatalog() {
   const db = loadContent()
