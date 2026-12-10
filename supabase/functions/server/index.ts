@@ -357,6 +357,18 @@ app.post('/seed', async (c) => {
         { id: user.id, email: acct.email, full_name: acct.fullName, role: 'main_admin' },
         { onConflict: 'id', ignoreDuplicates: true },
       ), 'admin profile')
+      // Stage 18: the seeded main admin also owns the demo organization (when the seed created one).
+      const org = must(await admin.from('organizations').select('id, owner_user_id').eq('is_default', true).maybeSingle(),
+        'default organization') as { id: string; owner_user_id: string | null } | null
+      if (org) {
+        if (!org.owner_user_id) {
+          must(await admin.from('organizations').update({ owner_user_id: user.id }).eq('id', org.id), 'default organization')
+        }
+        must(await admin.from('memberships').upsert(
+          { user_id: user.id, organization_id: org.id, role: 'owner' },
+          { onConflict: 'user_id,organization_id', ignoreDuplicates: true },
+        ), 'membership')
+      }
     } else {
       must(await admin.from('users').upsert(
         {

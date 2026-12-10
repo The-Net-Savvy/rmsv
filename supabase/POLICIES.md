@@ -162,6 +162,24 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
+## membership_hotels
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin manages property limits | ALL | authenticated |
+| read own property limits; owners their org's; super admin all | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## memberships
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin manages memberships | ALL | authenticated |
+| read own memberships; owners read their org's; super admin all | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
 ## notifications
 
 | Policy | Command | Roles |
@@ -171,6 +189,15 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | people mark their own notifications read | UPDATE | authenticated |
 
 Grants: **authenticated**: DELETE, SELECT
+
+## organizations
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin manages organizations | ALL | authenticated |
+| members read their organization; the super admin reads all | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 ## payment_attempts
 

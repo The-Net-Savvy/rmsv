@@ -27,6 +27,10 @@ begin
     ('balcony',    'Balcony',          'door-open',  'room', 11),
     ('airport-shuttle', 'Airport shuttle', 'bus',    'hotel',12);
 
+  -- The demo hotels belong to one default organization (Stage 18); hotels inserted without an
+  -- organization join it. The /seed endpoint makes the main admin its owner.
+  insert into public.organizations (name, is_default) values ('Roomsville Demo', true);
+
   -- Hotels (fictional) ------------------------------------------------------
   insert into public.hotels (slug, name, description, address, city, country, star_rating, cover_image, is_active) values
     ('harbour-house-valletta', 'Harbour House Valletta',
