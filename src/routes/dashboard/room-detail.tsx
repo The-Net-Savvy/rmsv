@@ -1,4 +1,6 @@
 import { useState, type FormEvent } from 'react'
+import { useStaffPermissions } from '../../lib/permissions'
+import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
 import {
@@ -32,6 +34,9 @@ export function RoomDetailPage() {
   const { data: room } = useSuspenseQuery(roomQuery(roomId))
   const { data: bookings } = useSuspenseQuery(bookingsQuery())
   const updateRoom = useUpdateRoom()
+  // Stage 18.3: front desk sees rooms and blocked dates but doesn't change them (Postgres refuses it too).
+  const can = useStaffPermissions()
+  const canEdit = room.hotelId ? can.canEditHotel(room.hotelId) : can.canEditAnyHotel
 
   const [active, setActive] = useState(0)
   const [editing, setEditing] = useState(false)
@@ -60,13 +65,13 @@ export function RoomDetailPage() {
             className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
             <ChevronLeft className="size-5" />
           </Link>
-          {(
+          {canEdit && (
             <button type="button" onClick={() => (api.supports.editRooms ? setEditing(true) : setEditingUnit(true))} aria-label="Edit room" title="Edit room"
               className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
               <Pencil className="size-4" />
             </button>
           )}
-          <BannerButton
+          {canEdit && <BannerButton
             disabled={updateRoom.isPending}
             onClick={() => maintenance
               ? updateRoom.mutate({ id: room.id, patch: { status: 'available' } }, {
@@ -77,7 +82,7 @@ export function RoomDetailPage() {
           >
             <Wrench className="size-4" />
             <span className="hidden sm:inline">{maintenance ? 'Mark available' : 'Maintenance'}</span>
-          </BannerButton>
+          </BannerButton>}
         </div>
       }
       aside={<BannerStats items={[
@@ -170,7 +175,8 @@ export function RoomDetailPage() {
             : <DeskBookingForm room={room} />}
         </Card>
 
-        <BlocksCard roomId={room.id} roomName={room.name} />
+        {!canEdit && <ViewOnlyNote>Room status, details and blocked dates are changed by owners and managers.</ViewOnlyNote>}
+        <fieldset disabled={!canEdit} className="min-w-0"><BlocksCard roomId={room.id} roomName={room.name} /></fieldset>
 
         <Card className="p-5 sm:p-6">
           <h2 className="text-lg font-medium text-text">Upcoming stays</h2>

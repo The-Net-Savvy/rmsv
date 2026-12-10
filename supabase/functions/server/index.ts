@@ -265,29 +265,39 @@ app.get('/health', async (c) => {
 
 // --- who am I --------------------------------------------------------------
 
+interface MemberHotel { hotel_id: string; organization_id: string; role: OrgRole }
+interface MyMembership { organization_id: string; role: OrgRole; all_properties: boolean; organization: { name: string } | null }
+
 /**
- * The hotels a staff member works on (Stage 18.2): every hotel of an organization they belong to with
- * all_properties, plus the ones their limited memberships list. Same rule as app.manages_hotel; read as
- * the caller (RLS shows people their own memberships and limits).
+ * The hotels a staff member works on, with their role at each (Stages 18.2–18.3): every hotel of an
+ * organization they belong to with all_properties, plus the ones their limited memberships list. Same rule
+ * as app.user_hotel_role; read as the caller (RLS shows people their own memberships and limits).
  */
-async function memberHotelIds(db: SupabaseClient, userId: string): Promise<string[]> {
-  const memberships = must(await db.from('memberships').select('organization_id, all_properties').eq('user_id', userId), 'memberships') as
-    { organization_id: string; all_properties: boolean }[]
-  const wholeOrgs = memberships.filter((m) => m.all_properties).map((m) => m.organization_id)
-  const limitedOrgs = memberships.filter((m) => !m.all_properties).map((m) => m.organization_id)
-  const ids = new Set<string>()
+async function memberHotels(db: SupabaseClient, userId: string, memberships?: MyMembership[]): Promise<MemberHotel[]> {
+  const mine = memberships ?? must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name)')
+    .eq('user_id', userId), 'memberships') as unknown as MyMembership[]
+  const roleIn = new Map(mine.map((m) => [m.organization_id, m.role]))
+  const wholeOrgs = mine.filter((m) => m.all_properties).map((m) => m.organization_id)
+  const limitedOrgs = mine.filter((m) => !m.all_properties).map((m) => m.organization_id)
+  const out = new Map<string, MemberHotel>()
   if (wholeOrgs.length) {
-    const rows = must(await db.from('hotels').select('id').in('organization_id', wholeOrgs), 'hotels') as { id: string }[]
-    rows.forEach((r) => ids.add(r.id))
+    const rows = must(await db.from('hotels').select('id, organization_id').in('organization_id', wholeOrgs), 'hotels') as { id: string; organization_id: string }[]
+    rows.forEach((r) => out.set(r.id, { hotel_id: r.id, organization_id: r.organization_id, role: roleIn.get(r.organization_id)! }))
   }
   if (limitedOrgs.length) {
-    const rows = must(await db.from('membership_hotels').select('hotel_id').eq('user_id', userId).in('organization_id', limitedOrgs), 'hotel scope') as
-      { hotel_id: string }[]
-    rows.forEach((r) => ids.add(r.hotel_id))
+    const rows = must(await db.from('membership_hotels').select('hotel_id, organization_id').eq('user_id', userId).in('organization_id', limitedOrgs), 'hotel scope') as
+      { hotel_id: string; organization_id: string }[]
+    rows.forEach((r) => out.set(r.hotel_id, { hotel_id: r.hotel_id, organization_id: r.organization_id, role: roleIn.get(r.organization_id)! }))
   }
-  return [...ids].sort()
+  return [...out.values()].sort((x, y) => x.hotel_id.localeCompare(y.hotel_id))
 }
+const memberHotelIds = async (db: SupabaseClient, userId: string) => (await memberHotels(db, userId)).map((h) => h.hotel_id)
 
+/**
+ * Who is signed in. Staff also get their organizations (with their role in each) and, unless they are a main
+ * admin (every hotel, as owner), the hotels they work on and their role at each, so the dashboard shows only
+ * what they may do. Postgres enforces it either way.
+ */
 app.get('/me', async (c) => {
   const { user, token } = await requireUser(c)
   const role = await getUserRole(user.id)
@@ -297,8 +307,20 @@ app.get('/me', async (c) => {
     : role
       ? must(await db.from('admins').select('*').eq('id', user.id).single(), 'profile')
       : null
-  const hotelIds = role === 'hotel_admin' ? await memberHotelIds(db, user.id) : undefined
-  return c.json(keysToCamel({ user: { id: user.id, email: user.email ?? null }, role, profile, hotel_ids: hotelIds ?? null }))
+  let organizations: { id: string; name: string; role: OrgRole }[] | null = null
+  let hotels: MemberHotel[] | null = null
+  if (role === 'main_admin' || role === 'hotel_admin') {
+    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name)')
+      .eq('user_id', user.id), 'memberships') as unknown as MyMembership[]
+    organizations = mine.map((m) => ({ id: m.organization_id, name: m.organization?.name ?? '', role: m.role })).sort((a, b) => a.name.localeCompare(b.name))
+    if (role === 'hotel_admin') hotels = await memberHotels(db, user.id, mine)
+  }
+  return c.json(keysToCamel({
+    user: { id: user.id, email: user.email ?? null }, role, profile,
+    hotel_ids: hotels?.map((h) => h.hotel_id) ?? null,
+    hotel_roles: hotels?.map((h) => ({ hotel_id: h.hotel_id, role: h.role })) ?? null,
+    organizations,
+  }))
 })
 
 // --- /seed: default auth users (idempotent) ----------------------------------
@@ -1652,7 +1674,7 @@ const ROOM_STATUSES = ['available', 'maintenance'] as const
 app.patch('/admin/rooms/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await readFields(c, {
     status: { kind: 'enum', values: ROOM_STATUSES },
     reopensOn: { kind: 'date', nullable: true },
@@ -1916,7 +1938,7 @@ const ROOM_TYPE_FIELDS: Record<string, FieldSpec> = {
 app.post('/admin/hotels/:id/room-types', async (c) => {
   const hotelId = c.req.param('id')
   const { db, user, role } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, hotelId)
+  await requireManagedHotel(db, user.id, role, hotelId, { edit: true })
   const body = await readFields(c, ROOM_TYPE_FIELDS, ['name', 'basePrice'])
   const res = await db.from('room_types').insert({ ...keysToSnake<Row>(body), hotel_id: hotelId }).select(ROOM_TYPE_SELECT).single()
   return c.json(keysToCamel(shapeRoomType(must(res, 'room type') as Row)), 201)
@@ -1925,7 +1947,7 @@ app.post('/admin/hotels/:id/room-types', async (c) => {
 app.patch('/admin/room-types/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await readFields(c, ROOM_TYPE_FIELDS)
   const res = await db.from('room_types').update(keysToSnake<Row>(body)).eq('id', id).select(ROOM_TYPE_SELECT).maybeSingle()
   const row = must(res, 'room type') as Row | null
@@ -1937,7 +1959,7 @@ app.patch('/admin/room-types/:id', async (c) => {
 app.post('/admin/room-types/:id/rooms', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await readFields(c, {
     roomNumber: { kind: 'text', max: 20, min: 1 },
     floor: { kind: 'int', min: -5, max: 200, nullable: true },
@@ -1952,11 +1974,19 @@ app.post('/admin/room-types/:id/rooms', async (c) => {
 
 // Team, transactions and earnings (Stage 14b) ------------------------------------------------------
 
-interface StaffRow extends Row { id: string; email: string; full_name: string; role: Role; hotel_ids: string[]; invite_pending?: boolean }
+// Stage 18.3: hotel staff belong to organizations (owner | manager | front_desk); main admins are the
+// super admin's own team. Owners manage their organization's people; the database enforces every rule.
+type OrgRole = 'owner' | 'manager' | 'front_desk'
+const ORG_ROLES: readonly OrgRole[] = ['owner', 'manager', 'front_desk']
+interface StaffMembership { organization_id: string; organization_name: string; role: OrgRole; all_properties: boolean; hotel_ids: string[] }
+interface StaffRow extends Row {
+  id: string; email: string; full_name: string; role: Role; hotel_ids: string[]; invite_pending?: boolean; memberships: StaffMembership[]
+}
 
 const STAFF_FIELDS: Record<string, FieldSpec> = {
   fullName: { kind: 'text', max: 120 },
-  role: { kind: 'enum', values: ['main_admin', 'hotel_admin'] },
+  role: { kind: 'enum', values: ['main_admin', ...ORG_ROLES] },
+  allProperties: { kind: 'bool' },
 }
 function hotelIdsOf(v: unknown): string[] | undefined {
   if (v === undefined) return undefined
@@ -1965,31 +1995,90 @@ function hotelIdsOf(v: unknown): string[] | undefined {
   }
   return [...new Set(v as string[])]
 }
+function orgIdOf(v: unknown): string | undefined {
+  if (v === undefined || v === null || v === '') return undefined
+  if (typeof v !== 'string' || !UUID.test(v)) throw new ApiError(400, '"organizationId" must be an organization id')
+  return v
+}
 const inviteRedirect = () => `${SITE_URL()}/admin/accept-invite`
 
-/** The team as the caller may see it (main admin: everyone; hotel admin: main admins and their hotels' staff). */
+/** The organizations whose team the caller runs: every one for the super admin, else those they own. Read as the caller. */
+async function teamOrganizations(db: SupabaseClient, userId: string, role: Role): Promise<{ id: string; name: string }[]> {
+  if (role === 'main_admin') {
+    return must(await db.from('organizations').select('id, name').order('name'), 'organizations') as { id: string; name: string }[]
+  }
+  const rows = must(await db.from('memberships').select('organization:organizations(id, name)').eq('user_id', userId).eq('role', 'owner'), 'organizations') as
+    unknown as { organization: { id: string; name: string } }[]
+  return rows.map((r) => r.organization).sort((a, b) => a.name.localeCompare(b.name))
+}
+
+/**
+ * Which organization a team change is about: the one named, or the caller's only one. Checked here
+ * (as well as in Postgres) because adding someone may send an invite with the service role first.
+ */
+async function teamOrganization(db: SupabaseClient, userId: string, role: Role, requested: string | undefined) {
+  const orgs = await teamOrganizations(db, userId, role)
+  if (requested) {
+    if (!orgs.some((o) => o.id === requested)) throw new ApiError(403, 'Only an owner of this organization manages its team')
+    return requested
+  }
+  if (orgs.length === 1) return orgs[0].id
+  if (!orgs.length) throw new ApiError(403, 'Only an owner of the organization manages its team')
+  throw new ApiError(400, 'Choose the organization ("organizationId")')
+}
+
+/** The team as the caller may see it (super admin: everyone; others: their own organizations' members). */
 app.get('/admin/staff', async (c) => {
-  const { db, role } = await requireStaff(c)
-  const items = must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]
-  return c.json(keysToCamel({ items, can_edit: role === 'main_admin' }))
+  const { db, role, user } = await requireStaff(c)
+  const [items, organizations] = await Promise.all([
+    db.rpc('admin_staff_list').then((r) => must(r, 'team') as StaffRow[]),
+    teamOrganizations(db, user.id, role),
+  ])
+  return c.json(keysToCamel({ items, can_edit: organizations.length > 0, can_add_main_admins: role === 'main_admin', organizations }))
 })
+
+/** Set someone's place: main admin (super admin only) or a role in an organization. */
+async function placeStaff(db: SupabaseClient, id: string, role: Role | OrgRole, org: string | null, allProperties: boolean, hotelIds: string[], fullName: string | null, current?: StaffRow) {
+  if (role === 'main_admin') {
+    return must(await db.rpc('admin_set_staff', { p_admin: id, p_role: 'main_admin', p_full_name: fullName }), 'staff member') as StaffRow
+  }
+  let row = must(await db.rpc('admin_set_member', {
+    p_user: id, p_org: org, p_role: role, p_all_properties: allProperties, p_hotels: hotelIds, p_full_name: fullName,
+  }), 'staff member') as StaffRow
+  // A main admin given an organization role becomes organization staff (the super admin only; Postgres checks).
+  if (current?.role === 'main_admin') row = must(await db.rpc('admin_set_staff', { p_admin: id, p_role: 'hotel_admin' }), 'staff member') as StaffRow
+  return row
+}
 
 /**
  * Add someone to the team by email. An account that already exists (and isn't a guest) is given the
  * role straight away; a new email gets a Supabase invite to choose a password at /admin/accept-invite.
  */
 app.post('/admin/staff', async (c) => {
-  const { db } = await requireMainAdmin(c, 'add staff')
+  const { db, role: myRole, user } = await requireStaff(c)
   const body = await jsonBody(c)
-  onlyFields(body, ['email', 'hotelIds', ...Object.keys(STAFF_FIELDS)])
+  onlyFields(body, ['email', 'hotelIds', 'organizationId', ...Object.keys(STAFF_FIELDS)])
   const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254) throw new ApiError(400, '"email" must be an email address')
-  const fields = readFieldsFrom({ ...body, email: undefined, hotelIds: undefined }, STAFF_FIELDS, ['role'])
+  const fields = readFieldsFrom({ ...body, email: undefined, hotelIds: undefined, organizationId: undefined }, STAFF_FIELDS, ['role'])
+  const role = fields.role as Role | OrgRole
   const hotelIds = hotelIdsOf(body.hotelIds) ?? []
+  const allProperties = (fields.allProperties as boolean | undefined) ?? hotelIds.length === 0
+  // Check the caller may do this before anything is sent: the invite below runs with the service role.
+  let org: string | null = null
+  if (role === 'main_admin') {
+    if (myRole !== 'main_admin') throw new ApiError(403, 'Only the main admin can add main admins')
+  } else {
+    org = await teamOrganization(db, user.id, myRole, orgIdOf(body.organizationId))
+  }
   // Looking an email up in auth and sending an invite need the service role: the caller can't do either as themselves.
   const found = must(await admin.rpc('staff_lookup_email', { p_email: email }), 'account') as { id: string; is_guest: boolean; is_staff: boolean } | null
-  if (found?.is_staff) throw new ApiError(409, `${email} is already on the team: change their role or hotels instead`)
   if (found?.is_guest) throw new ApiError(409, `${email} is a guest account: staff need their own work email`)
+  if (found?.is_staff) {
+    const visible = (must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]).find((s) => s.id === found.id)
+    const alreadyHere = role === 'main_admin' ? visible?.role === 'main_admin' : visible?.memberships.some((m) => m.organization_id === org)
+    if (alreadyHere || role === 'main_admin') throw new ApiError(409, `${email} is already on the team: change their role or properties instead`)
+  }
   let userId = found?.id ?? null
   let invited = false
   if (!userId) {
@@ -2005,44 +2094,65 @@ app.post('/admin/staff', async (c) => {
     // Mark the account as staff, so it never gets a guest profile and the guest login refuses it.
     await admin.auth.admin.updateUserById(userId, { app_metadata: { staff: true } })
   }
-  const res = await db.rpc('admin_set_staff', { p_admin: userId, p_role: fields.role, p_hotels: hotelIds, p_full_name: fields.fullName ?? null })
-  const row = must(res, 'staff member') as StaffRow
-  return c.json(keysToCamel({ ...row, invited, invite_pending: invited }), 201)
+  const row = await placeStaff(db, userId, role, org, allProperties, hotelIds, (fields.fullName as string | undefined) ?? null)
+  return c.json(keysToCamel({ ...row, invited, invite_pending: invited || row.invite_pending }), 201)
 })
 
 app.patch('/admin/staff/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Staff id must be a UUID')
-  const { db } = await requireMainAdmin(c, 'change staff')
+  const { db, role: myRole, user } = await requireStaff(c)
   const body = await jsonBody(c)
-  onlyFields(body, ['hotelIds', ...Object.keys(STAFF_FIELDS)])
+  onlyFields(body, ['hotelIds', 'organizationId', ...Object.keys(STAFF_FIELDS)])
   const hotelIds = hotelIdsOf(body.hotelIds)
-  const fields = hotelIds && Object.keys(body).length === 1 ? {} : readFieldsFrom({ ...body, hotelIds: undefined }, STAFF_FIELDS)
-  const current = must(await db.from('admins').select('role').eq('id', id).maybeSingle(), 'staff member') as { role: Role } | null
+  const fields = readFieldsFrom({ ...body, hotelIds: undefined, organizationId: undefined }, STAFF_FIELDS)
+  const current = (must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]).find((s) => s.id === id)
   if (!current) throw new ApiError(404, 'That person is not on the team')
-  const currentHotels = (must(await db.from('admin_hotels').select('hotel_id').eq('admin_id', id), 'hotel scope') as { hotel_id: string }[]).map((r) => r.hotel_id)
-  const res = await db.rpc('admin_set_staff', {
-    p_admin: id, p_role: (fields.role as Role | undefined) ?? current.role, p_hotels: hotelIds ?? currentHotels, p_full_name: fields.fullName ?? null,
-  })
-  return c.json(keysToCamel(must(res, 'staff member') as StaffRow))
+  const wanted = (fields.role as Role | OrgRole | undefined)
+  if (wanted === 'main_admin' || (!wanted && current.role === 'main_admin' && hotelIds === undefined && fields.allProperties === undefined)) {
+    if (myRole !== 'main_admin') throw new ApiError(403, 'Only the main admin can change main admins')
+    return c.json(keysToCamel(await placeStaff(db, id, 'main_admin', null, true, [], (fields.fullName as string | undefined) ?? null)))
+  }
+  const requested = orgIdOf(body.organizationId) ?? (current.memberships.length === 1 ? current.memberships[0].organization_id : undefined)
+  const org = await teamOrganization(db, user.id, myRole, requested)
+  const mine = current.memberships.find((m) => m.organization_id === org)
+  const role = (wanted ?? mine?.role) as OrgRole | undefined
+  if (!role || !ORG_ROLES.includes(role)) throw new ApiError(400, 'Choose their role: owner, manager or front desk')
+  const nextHotels = hotelIds ?? mine?.hotel_ids ?? []
+  const allProperties = (fields.allProperties as boolean | undefined) ?? (hotelIds !== undefined ? hotelIds.length === 0 : mine?.all_properties ?? true)
+  return c.json(keysToCamel(await placeStaff(db, id, role, org, allProperties, nextHotels, (fields.fullName as string | undefined) ?? null, current)))
 })
 
+/** Remove someone from an organization (?organizationId=…, or their only one), or a main admin from the team. */
 app.delete('/admin/staff/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Staff id must be a UUID')
-  const { db } = await requireMainAdmin(c, 'remove staff')
-  must(await db.rpc('admin_remove_staff', { p_admin: id }), 'staff member')
+  const { db, role: myRole, user } = await requireStaff(c)
+  const current = (must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]).find((s) => s.id === id)
+  if (!current) throw new ApiError(404, 'That person is not on the team')
+  const requested = orgIdOf(c.req.query('organizationId'))
+  if (current.role === 'main_admin' && !requested) {
+    if (myRole !== 'main_admin') throw new ApiError(403, 'Only the main admin can remove main admins')
+    must(await db.rpc('admin_remove_staff', { p_admin: id }), 'staff member')
+    return c.body(null, 204)
+  }
+  const org = await teamOrganization(db, user.id, myRole,
+    requested ?? (current.memberships.length === 1 ? current.memberships[0].organization_id : undefined))
+  must(await db.rpc('admin_remove_member', { p_user: id, p_org: org }), 'staff member')
   return c.body(null, 204)
 })
 
-/** Send the invite again to someone who hasn't signed in yet. */
+/** Send the invite again to someone who hasn't signed in yet (their organization's owner, or the super admin). */
 app.post('/admin/staff/:id/invite', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Staff id must be a UUID')
-  const { db } = await requireMainAdmin(c, 'invite staff')
-  const items = must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]
-  const who = items.find((x) => x.id === id)
+  const { db, role: myRole, user } = await requireStaff(c)
+  const who = (must(await db.rpc('admin_staff_list'), 'team') as StaffRow[]).find((x) => x.id === id)
   if (!who) throw new ApiError(404, 'That person is not on the team')
+  const mine = new Set((await teamOrganizations(db, user.id, myRole)).map((o) => o.id))
+  if (myRole !== 'main_admin' && !who.memberships.some((m) => mine.has(m.organization_id))) {
+    throw new ApiError(403, "Only an owner of their organization can resend this person's invite")
+  }
   if (!who.invite_pending) throw new ApiError(409, `${who.email} has already signed in: they can reset their password from the staff login`)
   // Sending an auth invite needs the service role (the caller can't as themselves).
   const res = await admin.auth.admin.inviteUserByEmail(who.email, { redirectTo: inviteRedirect() })
@@ -2167,7 +2277,7 @@ app.get('/admin/rooms/:id/calendar', async (c) => {
 app.post('/admin/rooms/:id/blocks', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Room id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await readFields(c, {
     startsOn: { kind: 'date' }, endsOn: { kind: 'date' }, reason: { kind: 'text', max: 200 },
   }, ['startsOn', 'endsOn'])
@@ -2185,7 +2295,7 @@ app.post('/admin/rooms/:id/blocks', async (c) => {
 app.delete('/admin/room-blocks/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Block id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const gone = must(await db.from('room_blocks').delete().eq('id', id).select('id'), 'room block') as { id: string }[]
   if (!gone.length) throw new ApiError(404, 'Block not found (or it belongs to a hotel you do not manage)')
   return c.json(keysToCamel({ removed: id }))
@@ -2341,7 +2451,7 @@ app.get('/admin/reviews', async (c) => {
 app.patch('/admin/reviews/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Review id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await jsonBody(c)
   onlyFields(body, ['status', 'note'])
   const status = body.status as ReviewStatus
@@ -2396,11 +2506,28 @@ async function managedHotelIds(db: SupabaseClient, userId: string, role: Role): 
   return role === 'main_admin' ? null : await memberHotelIds(db, userId)
 }
 
-/** Staff manage only the hotels their memberships cover (Stage 18.2). */
-async function requireManagedHotel(db: SupabaseClient, userId: string, role: Role, hotelId: string) {
+const EDIT_ROLES: readonly OrgRole[] = ['owner', 'manager']
+const FRONT_DESK_REFUSAL = "Front desk can't change hotel details, rooms, prices, photos or reviews: ask an owner or manager"
+
+/** Staff work only on hotels their memberships cover (18.2); changing a hotel needs owner or manager (18.3). */
+async function requireManagedHotel(db: SupabaseClient, userId: string, role: Role, hotelId: string, opts: { edit?: boolean } = {}) {
   if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
-  const ids = await managedHotelIds(db, userId, role)
-  if (ids && !ids.includes(hotelId)) throw new ApiError(403, "You don't manage this hotel")
+  if (role === 'main_admin') return
+  const mine = (await memberHotels(db, userId)).find((h) => h.hotel_id === hotelId)
+  if (!mine) throw new ApiError(403, "You don't manage this hotel")
+  if (opts.edit && !EDIT_ROLES.includes(mine.role)) throw new ApiError(403, FRONT_DESK_REFUSAL)
+}
+
+/**
+ * For endpoints that change a room, room type, service, photo, block or review: the caller must be owner
+ * or manager somewhere, so front desk gets a clear answer. RLS (app.edits_hotel) then limits which rows.
+ */
+async function requireEditor(c: Context) {
+  const staff = await requireStaff(c)
+  if (staff.role === 'hotel_admin' && !(await memberHotels(staff.db, staff.user.id)).some((h) => EDIT_ROLES.includes(h.role))) {
+    throw new ApiError(403, FRONT_DESK_REFUSAL)
+  }
+  return staff
 }
 
 app.get('/admin/hotels', async (c) => {
@@ -2468,7 +2595,7 @@ const HOTEL_FIELDS: Record<string, FieldSpec> = {
 app.patch('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
   const body = await readFields(c, HOTEL_FIELDS)
   if (('isActive' in body || 'isFeatured' in body) && role !== 'main_admin') {
     throw new ApiError(403, 'Only the main admin can activate, deactivate or feature a hotel')
@@ -2496,7 +2623,7 @@ app.patch('/admin/hotels/:id', async (c) => {
 app.patch('/admin/hotels/:id/settings', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
   const body = await readFields(c, {
     checkInTime: { kind: 'time' },
     checkOutTime: { kind: 'time' },
@@ -2549,7 +2676,7 @@ const SERVICE_SELECT = 'id, hotel_id, name, description, price, pricing, is_acti
 app.post('/admin/hotels/:id/services', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
   const body = await readFields(c, SERVICE_FIELDS, ['name', 'price', 'pricing'])
   const row = must(await db.from('services').insert({ ...keysToSnake<Row>(body), hotel_id: id }).select(SERVICE_SELECT).single(), 'service')
   return c.json(keysToCamel(row), 201)
@@ -2558,7 +2685,7 @@ app.post('/admin/hotels/:id/services', async (c) => {
 app.patch('/admin/services/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Service id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await readFields(c, SERVICE_FIELDS)
   const row = must(await db.from('services').update(keysToSnake<Row>(body)).eq('id', id).select(SERVICE_SELECT).maybeSingle(), 'service')
   if (!row) throw new ApiError(404, 'Service not found (or it belongs to a hotel you do not manage)')
@@ -2568,7 +2695,7 @@ app.patch('/admin/services/:id', async (c) => {
 app.delete('/admin/services/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Service id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const res = await db.from('services').delete().eq('id', id).select('id').maybeSingle()
   if (res.error?.code === '23503') throw new ApiError(409, 'This service is on existing bookings. Deactivate it instead of deleting it.')
   if (!must(res, 'service')) throw new ApiError(404, 'Service not found (or it belongs to a hotel you do not manage)')
@@ -2587,7 +2714,7 @@ const PHOTO_MAX_BYTES = 5 * 1024 * 1024
 app.post('/admin/room-types/:id/images', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Room type id must be a UUID')
-  const { db, token } = await requireStaff(c)
+  const { db, token } = await requireEditor(c)
   if (!(c.req.header('Content-Type') ?? '').includes('multipart/form-data')) {
     throw new ApiError(400, 'Send the photo as multipart/form-data with a "file" field')
   }
@@ -2641,7 +2768,7 @@ async function renumberPhotos(db: SupabaseClient, roomTypeId: string, place?: { 
 app.patch('/admin/room-images/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Photo id must be a UUID')
-  const { db } = await requireStaff(c)
+  const { db } = await requireEditor(c)
   const body = await readFields(c, { sortOrder: { kind: 'int', min: 0, max: 999 }, alt: { kind: 'text', max: 200 } })
   const photo = must(await db.from('room_type_images').select('id, room_type_id').eq('id', id).maybeSingle(), 'photo') as
     { id: string; room_type_id: string } | null
@@ -2655,7 +2782,7 @@ app.patch('/admin/room-images/:id', async (c) => {
 app.delete('/admin/room-images/:id', async (c) => {
   const id = c.req.param('id')
   if (!UUID.test(id)) throw new ApiError(400, 'Photo id must be a UUID')
-  const { db, token } = await requireStaff(c)
+  const { db, token } = await requireEditor(c)
   const res = await db.from('room_type_images').delete().eq('id', id).select('storage_path, room_type_id').maybeSingle()
   const row = must(res, 'photo') as { storage_path: string | null; room_type_id: string } | null
   if (!row) throw new ApiError(404, 'Photo not found (or it belongs to a hotel you do not manage)')

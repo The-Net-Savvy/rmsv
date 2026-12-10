@@ -104,7 +104,13 @@ plain text input). Never block a page because a key is missing.
   Isolation (18.2): `app.manages_hotel` = super admin, or staff with a membership covering the hotel
   (`all_properties` or a `membership_hotels` row); `app.user_manages_hotel(user, hotel)` is the same rule for
   server code (notification recipients). Staff sessions see only their own hotels, even in the public catalogue
-  (`app.public_reader()`). Until 18.3, `admin_hotels` is mirrored into manager memberships by a trigger.
+  (`app.public_reader()`).
+  Roles (18.3): `app.user_hotel_role(user, hotel)` gives owner | manager | front_desk (the super admin counts as owner).
+  Catalogue writes (hotel, room types, prices, rooms, services, photos, settings, amenities, blocks, review moderation)
+  use `app.edits_hotel` (owner or manager); bookings, desk bookings, payments and guests stay on `app.manages_hotel`;
+  `admin_earnings` refuses front desk. The team is memberships: owners (`app.owns_organization`) use `admin_set_member` /
+  `admin_remove_member`; every organization keeps an owner (`RVS04`); `admin_set_staff` only makes or unmakes main admins;
+  `admin_hotels` is no longer written. The dashboard hides what a role can't do with `useStaffPermissions()` (`lib/permissions.ts`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

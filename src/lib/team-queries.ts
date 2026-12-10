@@ -27,7 +27,7 @@ function useInvalidating<A, R>(fn: (a: A) => Promise<R>, keys: string[][]) {
 
 export const useAddStaff = () => useInvalidating((input: StaffInput) => teamApi.addStaff(input), [['team']])
 export const useUpdateStaff = () => useInvalidating(({ id, patch }: { id: string; patch: StaffPatch }) => teamApi.updateStaff(id, patch), [['team']])
-export const useRemoveStaff = () => useInvalidating((id: string) => teamApi.removeStaff(id), [['team']])
+export const useRemoveStaff = () => useInvalidating(({ id, organizationId }: { id: string; organizationId?: string }) => teamApi.removeStaff(id, organizationId), [['team']])
 export const useResendInvite = () => useInvalidating((id: string) => teamApi.resendInvite(id), [['team']])
 // Settings feed the hold length, Pay now and the footer, all under ['config'].
 export const useUpdateSettings = () => useInvalidating((patch: PlatformSettingsPatch) => teamApi.updateSettings(patch), [['config'], ['cms']])

@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import { useStaffPermissions } from '../../lib/permissions'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Check, EyeOff, MessageSquareQuote, RotateCcw } from 'lucide-react'
 import { BannerBar, BannerStats, PageBanner } from '../../components/PageBanner'
@@ -89,6 +90,8 @@ export function ReviewsPage() {
 function ReviewRow({ review: r, onAct }: { review: StaffReview; onAct: (to: ReviewStatus) => void }) {
   const s = STATUS[r.status]
   const edited = r.updatedAt > r.createdAt
+  // Stage 18.3: owners and managers moderate; front desk reads.
+  const canModerate = useStaffPermissions().canEditHotel(r.hotel.id)
   return (
     <Card className="space-y-3 p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -103,11 +106,11 @@ function ReviewRow({ review: r, onAct }: { review: StaffReview; onAct: (to: Revi
             {r.booking && <> · {r.booking.guestName} · <span className="font-mono text-xs">{r.booking.reference}</span> · stayed {fmtDate(r.booking.checkIn, { day: 'numeric', month: 'short' })} – {fmtDate(r.booking.checkOut, { day: 'numeric', month: 'short', year: 'numeric' })}</>}
           </p>
         </div>
-        <div className="flex flex-wrap gap-2">
+        {canModerate && <div className="flex flex-wrap gap-2">
           {r.status !== 'approved' && <Button size="sm" variant="success" onClick={() => onAct('approved')}><Check className="size-4" />Publish</Button>}
           {r.status !== 'hidden' && <Button size="sm" variant="outline" onClick={() => onAct('hidden')}><EyeOff className="size-4" />Hide</Button>}
           {r.status === 'hidden' && <Button size="sm" variant="ghost" onClick={() => onAct('pending')}><RotateCcw className="size-4" />Back to waiting</Button>}
-        </div>
+        </div>}
       </div>
       {r.title && <p className="font-semibold text-strong">{r.title}</p>}
       {r.body ? <p className="whitespace-pre-line text-sm leading-relaxed text-text">{r.body}</p> : !r.title && <p className="text-sm italic text-subtle">A rating without words.</p>}

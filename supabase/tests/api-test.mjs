@@ -1082,45 +1082,51 @@ const staff14 = [] // emails of auth users this test creates (removed at the end
   const dbName = (() => { try { return execSync('docker ps --format "{{.Names}}"', { encoding: 'utf8' }).split(/\r?\n/).find((n) => n.startsWith('supabase_db')) } catch { return null } })()
   const dbq = (q) => dbName ? execSync(`docker exec -i ${dbName} psql -U postgres -d postgres -tA`, { input: q, encoding: 'utf8' }).trim() : null
 
+  const org14 = (await call('/me', { token: adminToken })).json.organizations?.[0]?.id
+  const frontDesk14 = { role: 'front_desk', organizationId: org14, allProperties: false, hotelIds: [harbour.id] }
   let r = await call('/admin/staff', { token: adminToken })
   check('GET /admin/staff lists the team for the main admin (can edit)', r.status === 200 && r.json.canEdit === true
     && r.json.items.some((x) => x.isMe && x.role === 'main_admin'), show(r))
   r = await call('/admin/staff', { token: guestToken })
   check("GET /admin/staff refuses guests (403)", isErr(r, 403), show(r))
-  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: 'nope', role: 'hotel_admin', hotelIds: [harbour.id] } })
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: 'nope', ...frontDesk14 } })
   check('POST /admin/staff needs an email (400)', isErr(r, 400, /email/), show(r))
-  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: GUEST.email, role: 'hotel_admin', hotelIds: [harbour.id] } })
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: GUEST.email, ...frontDesk14 } })
   check("POST /admin/staff won't turn a guest account into staff (409)", isErr(r, 409, /guest account/), show(r))
   r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: 'x@example.com', role: 'boss' } })
   check('POST /admin/staff checks the role (400)', isErr(r, 400, /role/), show(r))
   const email14 = `apitest-staff-${Date.now()}@example.com`
   staff14.push(email14)
-  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, fullName: 'Api Staff', role: 'hotel_admin', hotelIds: [harbour.id] } })
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, fullName: 'Api Staff', ...frontDesk14 } })
   const s14 = r.json
-  check('POST /admin/staff invites a new email as a hotel admin (201)', r.status === 201 && s14.invited === true && s14.role === 'hotel_admin'
+  check('POST /admin/staff invites a new email as front desk for one property (201)', r.status === 201 && s14.invited === true && s14.role === 'hotel_admin'
+    && s14.memberships?.[0]?.role === 'front_desk' && s14.memberships[0].organizationId === org14
     && s14.hotelIds?.length === 1 && s14.hotelIds[0] === harbour.id && s14.fullName === 'Api Staff', show(r))
   if (dbName) {
     check('… the invited account has no guest profile and is marked staff', dbq(`select count(*) from public.users where id = '${s14.id}'`) === '0'
       && dbq(`select raw_app_meta_data->>'staff' from auth.users where id = '${s14.id}'`) === 'true')
   }
-  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, role: 'hotel_admin', hotelIds: [harbour.id] } })
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, ...frontDesk14 } })
   check('… asking again says they are already on the team (409)', isErr(r, 409, /already on the team/), show(r))
   r = await call('/admin/staff', { token: adminToken })
   check('… and the list shows them as invited, not signed in yet', r.json.items?.find((x) => x.id === s14.id)?.invitePending === true, show(r))
   r = await call(`/admin/staff/${s14.id}/invite`, { method: 'POST', token: adminToken })
   check('POST /admin/staff/:id/invite sends the invite again', r.status === 200 && r.json.sent === true, show(r))
-  r = await call(`/admin/staff/${s14.id}`, { method: 'PATCH', token: adminToken, json: { hotelIds: [] } })
-  check('PATCH /admin/staff/:id keeps a hotel admin on at least one hotel (400)', isErr(r, 400, /at least one hotel/), show(r))
+  r = await call(`/admin/staff/${s14.id}`, { method: 'PATCH', token: adminToken, json: { allProperties: false, hotelIds: [] } })
+  check('PATCH /admin/staff/:id keeps a limited member on at least one property (400)', isErr(r, 400, /at least one property/), show(r))
+  r = await call(`/admin/staff/${s14.id}`, { method: 'PATCH', token: adminToken, json: { role: 'manager' } })
+  check('PATCH /admin/staff/:id changes their role, keeping their properties', r.status === 200 && r.json.memberships?.[0]?.role === 'manager'
+    && r.json.memberships[0].allProperties === false && r.json.hotelIds.join() === harbour.id, show(r))
   r = await call(`/admin/staff/${s14.id}`, { method: 'PATCH', token: adminToken, json: { role: 'main_admin' } })
   check('PATCH /admin/staff/:id makes them a main admin (hotels cleared)', r.status === 200 && r.json.role === 'main_admin' && r.json.hotelIds.length === 0, show(r))
   const self14 = (await call('/admin/staff', { token: adminToken })).json.items.find((x) => x.isMe)
-  r = await call(`/admin/staff/${self14.id}`, { method: 'PATCH', token: adminToken, json: { role: 'hotel_admin', hotelIds: [harbour.id] } })
+  r = await call(`/admin/staff/${self14.id}`, { method: 'PATCH', token: adminToken, json: { role: 'manager', organizationId: org14 } })
   check("PATCH /admin/staff/:id won't change your own role (409)", isErr(r, 409, /own role/), show(r))
   r = await call(`/admin/staff/${self14.id}`, { method: 'DELETE', token: adminToken })
   check("DELETE /admin/staff/:id won't remove yourself (409)", isErr(r, 409, /yourself/), show(r))
   r = await call(`/admin/staff/${s14.id}`, { method: 'DELETE', token: adminToken })
   check('DELETE /admin/staff/:id removes them (204)', r.status === 204, show(r))
-  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, role: 'hotel_admin', hotelIds: [harbour.id] } })
+  r = await call('/admin/staff', { method: 'POST', token: adminToken, json: { email: email14, ...frontDesk14 } })
   check('… and adding them back uses their existing account (no new invite)', r.status === 201 && r.json.invited === false && r.json.id === s14.id, show(r))
   await call(`/admin/staff/${s14.id}`, { method: 'DELETE', token: adminToken })
 
@@ -1346,11 +1352,12 @@ if (SERVICE_KEY) {
   const json = async (res) => { const t = await res.text(); try { return JSON.parse(t) } catch { return t } }
   const created = (path, row) => rest(path, { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(row) }).then(json).then((j) => j[0])
   const OWNER18 = { email: 'apitest-owner18@bayside.test', password: `Apitest-${crypto.randomUUID()}` }
-  let org18, hotel18, owner18
+  let org18, hotel18, owner18, desk18, type18
+  const DESK18 = { email: 'apitest-desk18@bayside.test', password: `Apitest-${crypto.randomUUID()}` }
   try {
     org18 = await created('organizations', { name: 'Apitest Bayside Hotels' })
     hotel18 = await created('hotels', { slug: 'apitest-bayside', name: 'Apitest Bayside', city: 'Lagos', country: 'Nigeria', organization_id: org18.id, currency: 'NGN' })
-    const type18 = await created('room_types', { hotel_id: hotel18.id, name: 'Apitest Double', base_price: 40000, max_adults: 2 })
+    type18 = await created('room_types', { hotel_id: hotel18.id, name: 'Apitest Double', base_price: 40000, max_adults: 2 })
     await created('rooms', { hotel_id: hotel18.id, room_type_id: type18.id, room_number: 'AB1' })
     const u = await fetch(`${API_URL}/auth/v1/admin/users`, { method: 'POST', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json' },
       body: JSON.stringify({ email: OWNER18.email, password: OWNER18.password, email_confirm: true, app_metadata: { staff: true } }) }).then(json)
@@ -1389,7 +1396,55 @@ if (SERVICE_KEY) {
     check('18.2 the super admin still sees every organization’s hotels', r.status === 200 && (r.json.items ?? r.json).some((h) => h.id === hotel18.id), show(r))
     r = await call('/hotels/apitest-bayside')
     check('18.2 visitors still see the new hotel’s public page', r.status === 200 && r.json.id === hotel18.id, show(r))
+
+    // --- 18.3 roles: the owner runs their team; front desk works bookings but changes no prices --------
+    r = await call('/me', { token: ownerToken })
+    check('18.3 GET /me: the owner’s role at their hotel and organization', JSON.stringify(r.json.hotelRoles) === JSON.stringify([{ hotelId: hotel18.id, role: 'owner' }])
+      && r.json.organizations?.[0]?.role === 'owner', show(r))
+    r = await call('/admin/staff', { token: ownerToken })
+    check('18.3 GET /admin/staff: an owner can edit their own organization’s team only', r.status === 200 && r.json.canEdit === true
+      && r.json.organizations.length === 1 && r.json.organizations[0].id === org18.id && r.json.canAddMainAdmins === false, show(r))
+    r = await call('/admin/staff', { method: 'POST', token: ownerToken, json: { email: 'apitest-nope18@bayside.test', role: 'main_admin' } })
+    check('18.3 an owner can’t add main admins (403, before any invite is sent)', isErr(r, 403, /main admin/), show(r))
+    r = await call('/admin/staff', { method: 'POST', token: ownerToken, json: { email: 'apitest-nope18@bayside.test', role: 'manager', organizationId: (await rest('organizations?is_default=eq.true&select=id').then(json))[0].id } })
+    check('18.3 an owner can’t add people to another organization (403)', isErr(r, 403), show(r))
+    const d = await fetch(`${API_URL}/auth/v1/admin/users`, { method: 'POST', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ email: DESK18.email, password: DESK18.password, email_confirm: true, app_metadata: { staff: true } }) }).then(json)
+    desk18 = d.id
+    r = await call('/admin/staff', { method: 'POST', token: ownerToken, json: { email: DESK18.email, fullName: 'Apitest Desk', role: 'front_desk' } })
+    check('18.3 an owner adds an existing account as front desk (201, no invite)', r.status === 201 && r.json.invited === false
+      && r.json.memberships?.[0]?.role === 'front_desk' && r.json.memberships[0].organizationId === org18.id, show(r))
+    const deskToken = await signIn(DESK18)
+    r = await call('/me', { token: deskToken })
+    check('18.3 GET /me: front desk at the hotel', JSON.stringify(r.json.hotelRoles) === JSON.stringify([{ hotelId: hotel18.id, role: 'front_desk' }]), show(r))
+    r = await call('/admin/bookings', { token: deskToken })
+    check('18.3 front desk reads bookings', r.status === 200, show(r))
+    r = await call(`/admin/hotels/${hotel18.id}`, { token: deskToken })
+    check('18.3 front desk reads their hotel', r.status === 200 && r.json.id === hotel18.id, show(r))
+    r = await call(`/admin/room-types/${type18.id}`, { method: 'PATCH', token: deskToken, json: { basePrice: 1 } })
+    check('18.3 front desk can’t change prices (403, says why)', isErr(r, 403, /Front desk can't change/), show(r))
+    r = await call(`/admin/hotels/${hotel18.id}`, { method: 'PATCH', token: deskToken, json: { name: 'Nope' } })
+    check('18.3 front desk can’t edit the hotel (403)', isErr(r, 403, /Front desk can't change/), show(r))
+    r = await call(`/admin/hotels/${hotel18.id}/settings`, { method: 'PATCH', token: deskToken, json: { taxRate: 0 } })
+    check('18.3 front desk can’t change settings (403)', isErr(r, 403, /Front desk can't change/), show(r))
+    r = await call('/admin/earnings', { token: deskToken })
+    check('18.3 front desk can’t see earnings (403)', isErr(r, 403, /owners and managers/), show(r))
+    r = await call('/admin/staff', { token: deskToken })
+    check('18.3 front desk sees the team but can’t edit it', r.status === 200 && r.json.canEdit === false && r.json.items.some((x) => x.id === owner18), show(r))
+    r = await call(`/admin/staff/${owner18}`, { method: 'DELETE', token: deskToken })
+    check('18.3 front desk can’t remove people (403)', isErr(r, 403), show(r))
+    r = await call(`/admin/staff/${owner18}`, { method: 'PATCH', token: ownerToken, json: { role: 'manager' } })
+    check('18.3 the owner can’t change their own role (409)', isErr(r, 409, /own role/), show(r))
+    r = await call(`/admin/staff/${desk18}`, { method: 'PATCH', token: ownerToken, json: { role: 'manager' } })
+    check('18.3 the owner makes them a manager', r.status === 200 && r.json.memberships?.[0]?.role === 'manager', show(r))
+    r = await call(`/admin/room-types/${type18.id}`, { method: 'PATCH', token: deskToken, json: { basePrice: 41000 } })
+    check('18.3 … who then changes prices', r.status === 200 && Number(r.json.basePrice) === 41000, show(r))
+    r = await call(`/admin/staff/${desk18}`, { method: 'DELETE', token: ownerToken })
+    check('18.3 the owner removes them (204)', r.status === 204, show(r))
+    r = await call('/admin/bookings', { token: deskToken })
+    check('18.3 … and their dashboard access ends', isErr(r, 403), show(r))
   } finally {
+    if (desk18) await fetch(`${API_URL}/auth/v1/admin/users/${desk18}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
     if (owner18) await fetch(`${API_URL}/auth/v1/admin/users/${owner18}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
     if (hotel18) await rest(`hotels?id=eq.${hotel18.id}`, { method: 'DELETE' })
     if (org18) await rest(`organizations?id=eq.${org18.id}`, { method: 'DELETE' })

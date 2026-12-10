@@ -131,7 +131,11 @@ await db.exec(`
   insert into admins (id, email, full_name, role) values
     ('${U.main}', 'admin@example.com', 'Main Admin', 'main_admin'),
     ('${U.ekoAdmin}', 'eko.admin@example.com', 'Eko Admin', 'hotel_admin');
-  insert into admin_hotels (admin_id, hotel_id) select '${U.ekoAdmin}', id from hotels where slug = 'eko-bay-suites';
+  -- Since 18.3 hotel staff belong to an organization: the Eko admin is a manager limited to Eko Bay Suites.
+  insert into memberships (user_id, organization_id, role, all_properties)
+    select '${U.ekoAdmin}', organization_id, 'manager', false from hotels where slug = 'eko-bay-suites';
+  insert into membership_hotels (user_id, organization_id, hotel_id)
+    select '${U.ekoAdmin}', organization_id, id from hotels where slug = 'eko-bay-suites';
   -- The sign-up trigger already created these profiles; give them proper names.
   update users set full_name = 'Alice Guest' where id = '${U.alice}';
   update users set full_name = 'Bob Guest' where id = '${U.bob}';
@@ -1402,47 +1406,125 @@ await db.exec(`insert into auth.users (id, email, invited_at) values ('${S2}', '
 const before14s = (await one(`select count(*)::int n from users where id = $1`, [S2])).n
 await db.exec(`update auth.users set raw_app_meta_data = '{"staff": true}' where id = '${S2}'`)
 check('marking an account staff removes the guest profile it was given', before14s === 1 && (await one(`select count(*)::int n from users where id = $1`, [S2])).n === 0, String(before14s))
-const setStaff = (uid, who, role, hotels = [], name = null) =>
-  keep12('authenticated', uid, `select admin_set_staff($1, $2::admin_role, $3::uuid[], $4) as s`, [who, role, `{${hotels.join(',')}}`, name])
-let s14 = await setStaff(U.ekoAdmin, S2, 'hotel_admin', [eko.id])
-check("a hotel admin can't add staff (42501)", !s14.ok && s14.code === '42501', s14.code)
-s14 = await setStaff(U.main, S2, 'hotel_admin', [])
-check('a hotel admin needs at least one hotel (22023)', !s14.ok && s14.code === '22023', s14.code)
-s14 = await setStaff(U.main, U.alice, 'hotel_admin', [eko.id])
+// Since 18.3 the team lives in organizations: owners (and the super admin) add people as owner, manager or
+// front desk, for every property or some of them. admin_set_staff only makes main admins.
+const org14 = (await one(`select id from organizations where is_default`)).id
+const S3 = '00000000-0000-4000-8000-0000000014b3'
+await db.exec(`insert into auth.users (id, email, raw_app_meta_data) values ('${S3}', 'third.staff@example.com', '{"staff": true}')`)
+const setMember = (uid, who, role, all = true, hotels = [], name = null, org = org14) =>
+  keep12('authenticated', uid, `select admin_set_member($1, $2, $3::org_role, $4, $5::uuid[], $6) as s`, [who, org, role, all, `{${hotels.join(',')}}`, name])
+const membership = (who, org = org14) => one(`select m.role, m.all_properties, coalesce((select array_agg(hotel_id) from membership_hotels mh
+  where mh.user_id = m.user_id and mh.organization_id = m.organization_id), '{}') as hotels from memberships m where m.user_id = $1 and m.organization_id = $2`, [who, org])
+let s14 = await setMember(U.ekoAdmin, S2, 'front_desk', false, [eko.id])
+check("a manager can't add staff (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await setMember(U.main, S2, 'front_desk', false, [])
+check('a member limited to some properties needs at least one (22023)', !s14.ok && s14.code === '22023', s14.code)
+s14 = await setMember(U.main, U.alice, 'front_desk')
 check("a guest account can't be made staff (RVS01)", !s14.ok && s14.code === 'RVS01' && /guest account/.test(s14.message), s14.code)
-s14 = await setStaff(U.main, S2, 'hotel_admin', [eko.id, eko.id], 'New Staff')
-check('the main admin adds a hotel admin for a hotel', s14.ok && s14.rows[0].s.created === true && s14.rows[0].s.role === 'hotel_admin'
-  && JSON.stringify(s14.rows[0].s.hotel_ids) === JSON.stringify([eko.id]), s14.message ?? JSON.stringify(s14.rows?.[0]))
+s14 = await setMember(U.main, S2, 'front_desk', false, [eko.id, eko.id], 'New Staff')
+check('the super admin adds front desk staff for one property', s14.ok && s14.rows[0].s.created === true && s14.rows[0].s.role === 'hotel_admin'
+  && s14.rows[0].s.memberships?.[0]?.role === 'front_desk' && JSON.stringify(s14.rows[0].s.hotel_ids) === JSON.stringify([eko.id]), s14.message ?? JSON.stringify(s14.rows?.[0]))
 const r14b = await one(`select a.role, a.invited_by, a.full_name from admins a where a.id = $1`, [S2])
 check('… recorded with who added them', r14b?.invited_by === U.main && r14b.full_name === 'New Staff', JSON.stringify(r14b))
 s14 = await keep12('authenticated', S2, `select count(*)::int n from bookings where hotel_id = $1`, [valletta.id])
 check("… who then sees nothing of other hotels", s14.ok && s14.rows[0].n === 0)
-s14 = await setStaff(U.main, S2, 'hotel_admin', [valletta.id])
-check('changing their hotels replaces the old ones', s14.ok && (await db.query(`select hotel_id from admin_hotels where admin_id = $1`, [S2])).rows.map((r) => r.hotel_id).join() === valletta.id)
-s14 = await setStaff(U.main, S2, 'hotel_admin', [eko.id])
-s14 = await setStaff(U.main, U.main, 'hotel_admin', [eko.id])
+s14 = await setMember(U.main, S2, 'front_desk', false, [valletta.id])
+check('changing their properties replaces the old ones', s14.ok && (await membership(S2)).hotels.join() === valletta.id, JSON.stringify(await membership(S2)))
+s14 = await setMember(U.main, S2, 'front_desk', false, [eko.id])
+
+// What front desk can and can't do (Eko Bay Suites).
+s14 = await keep12('authenticated', S2, `select count(*)::int n from bookings where hotel_id = $1`, [eko.id])
+check('front desk sees their hotel’s bookings', s14.ok && s14.rows[0].n === (await one(`select count(*)::int n from bookings where hotel_id = $1`, [eko.id])).n, JSON.stringify(s14.rows))
+s14 = await keep12('authenticated', S2, `select admin_create_booking($1, current_date + 300, current_date + 302, 1, '{}', 'Desk Guest', 'desk.guest@example.com') as b`, [ekoRoom.id])
+const fd14 = s14.rows?.[0]?.b
+check('front desk books at the desk', s14.ok && !!fd14, s14.message)
+s14 = await keep12('authenticated', S2, `select admin_record_payment($1, 1, 'cash')`, [fd14?.id ?? fd14?.booking?.id])
+check('front desk takes a payment', s14.ok, s14.message)
+s14 = await keep12('authenticated', S2, `update room_types set base_price = base_price + 1 where hotel_id = $1`, [eko.id])
+check("front desk can't change prices", s14.ok && s14.affected === 0, s14.message)
+s14 = await keep12('authenticated', S2, `update hotel_settings set tax_rate = tax_rate where hotel_id = $1`, [eko.id])
+check("front desk can't change hotel settings", s14.ok && s14.affected === 0, s14.message)
+s14 = await keep12('authenticated', S2, `update hotels set name = name where id = $1`, [eko.id])
+check("front desk can't edit the hotel", s14.ok && s14.affected === 0, s14.message)
+s14 = await keep12('authenticated', S2, `update rooms set status = 'maintenance' where id = $1`, [ekoRoom.id])
+check("front desk can't take rooms out of service", s14.ok && s14.affected === 0, s14.message)
+s14 = await keep12('authenticated', S2, `insert into room_blocks (hotel_id, room_id, starts_on, ends_on) values ($1, $2, current_date + 400, current_date + 401)`, [eko.id, ekoRoom.id])
+check("front desk can't block rooms (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', S2, `select count(*)::int n from room_blocks where hotel_id = $1`, [eko.id])
+check('front desk still sees blocked dates', s14.ok, s14.message)
+s14 = await keep12('authenticated', S2, `update reviews set status = 'hidden' where hotel_id = $1`, [eko.id])
+check("front desk can't moderate reviews", s14.ok && s14.affected === 0, s14.message)
+s14 = await keep12('authenticated', S2, `select admin_earnings(current_date - 30, current_date) as e`)
+check("front desk can't see earnings (42501)", !s14.ok && s14.code === '42501' && /owners and managers/.test(s14.message), s14.code)
+s14 = await keep12('authenticated', S2, `select admin_earnings(current_date - 30, current_date, $1) as e`, [eko.id])
+check("… not even for their own hotel (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', U.ekoAdmin, `update room_types set base_price = base_price where hotel_id = $1`, [eko.id])
+check('a manager changes prices', s14.ok && s14.affected > 0, s14.message)
+s14 = await keep12('authenticated', U.ekoAdmin, `select admin_earnings(current_date - 30, current_date) as e`)
+check('a manager sees earnings', s14.ok, s14.message)
+s14 = await keep12('authenticated', U.ekoAdmin, `insert into membership_hotels (user_id, organization_id, hotel_id) values ($1, $2, $3)`, [U.ekoAdmin, org14, valletta.id])
+check("a manager can't widen their own properties (42501)", !s14.ok && s14.code === '42501', s14.code)
+
+// Owners run their organization's team; nobody changes their own role; an organization keeps an owner.
+s14 = await setMember(U.main, S2, 'owner', false, [eko.id])
+check('owners always cover every property', s14.ok && (await membership(S2)).all_properties === true && (await membership(S2)).hotels.length === 0, JSON.stringify(await membership(S2)))
+s14 = await setMember(S2, S3, 'manager', true, [], 'Third Staff')
+check('an owner adds a manager to their organization', s14.ok && (await membership(S3))?.role === 'manager', s14.message)
+s14 = await setMember(S2, S2, 'manager')
+check('nobody changes their own role (RVS02)', !s14.ok && s14.code === 'RVS02', s14.code)
+s14 = await setMember(S2, U.main, 'manager')
+check("an owner can't change a main admin (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await setMember(S3, S2, 'front_desk')
+check("a manager can't change the team (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', U.main, `update memberships set role = 'manager' where organization_id = $1 and role = 'owner'`, [org14])
+check('an organization always keeps an owner (RVS04)', !s14.ok && s14.code === 'RVS04', s14.code)
+s14 = await keep12('authenticated', U.ekoAdmin, `select admin_staff_list() as l`)
+const eko14 = s14.rows?.[0]?.l ?? []
+check('staff see themselves and the members of their own organization', s14.ok && [U.ekoAdmin, S2, S3].every((id) => eko14.some((x) => x.id === id))
+  && eko14.every((x) => x.id === U.ekoAdmin || x.memberships.length > 0), JSON.stringify(eko14.map((x) => x.email)))
+s14 = await keep12('authenticated', U.main, `select admin_staff_list() as l`)
+const list14 = s14.rows?.[0]?.l ?? []
+check('the super admin sees the whole team, with who is themselves and who has not signed in yet', s14.ok && [U.main, U.ekoAdmin, S2, S3].every((id) => list14.some((x) => x.id === id))
+  && list14.find((x) => x.id === U.main)?.is_me === true && list14.find((x) => x.id === S3)?.invite_pending === true, JSON.stringify(list14).slice(0, 300))
+s14 = await keep12('authenticated', U.alice, `select admin_staff_list()`)
+check("guests can't see the team (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', S3, `select admin_remove_member($1, $2)`, [S2, org14])
+check("a manager can't remove people (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', S2, `select admin_remove_member($1, $2)`, [S2, org14])
+check('nobody removes themselves (RVS02)', !s14.ok && s14.code === 'RVS02', s14.code)
+s14 = await keep12('authenticated', S2, `select admin_remove_member($1, $2)`, [S3, org14])
+check('an owner removes someone; with no organization left they leave the staff side', s14.ok && !(await membership(S3))
+  && (await one(`select count(*)::int n from admins where id = $1`, [S3])).n === 0, s14.message)
+
+// Main admins: the super admin's own team (admin_set_staff).
+s14 = await keep12('authenticated', U.main, `select admin_set_staff($1, 'hotel_admin') as s`, [S3])
+check('admin_set_staff no longer adds hotel staff (22023)', !s14.ok && s14.code === '22023', s14.code)
+s14 = await keep12('authenticated', U.ekoAdmin, `select admin_set_staff($1, 'main_admin') as s`, [S3])
+check("a manager can't make main admins (42501)", !s14.ok && s14.code === '42501', s14.code)
+s14 = await keep12('authenticated', U.main, `select admin_set_staff($1, 'main_admin') as s`, [S2])
+check('the super admin makes an owner a main admin', s14.ok && (await one(`select role from admins where id = $1`, [S2])).role === 'main_admin', s14.message)
+s14 = await keep12('authenticated', U.main, `select admin_set_staff($1, 'hotel_admin') as s`, [S2])
+check('… and back to organization staff (they keep their membership)', s14.ok && (await one(`select role from admins where id = $1`, [S2])).role === 'hotel_admin'
+  && (await membership(S2))?.role === 'owner', s14.message)
+s14 = await keep12('authenticated', U.main, `select admin_set_staff($1, 'hotel_admin')`, [U.main])
 check("nobody changes their own role (RVS02)", !s14.ok && s14.code === 'RVS02', s14.code)
 s14 = await keep12('authenticated', U.main, `update admins set role = 'hotel_admin' where role = 'main_admin'`)
 check('the last main admin can never be demoted, whatever the path (RVS03)', !s14.ok && s14.code === 'RVS03', s14.code)
 s14 = await keep12('authenticated', U.ekoAdmin, `update admins set role = 'main_admin' where id = $1`, [U.ekoAdmin])
 check("a hotel admin can't promote themselves (no rows)", s14.ok && s14.affected === 0 && (await one(`select role from admins where id = $1`, [U.ekoAdmin])).role === 'hotel_admin', s14.code)
-s14 = await keep12('authenticated', U.main, `select admin_staff_list() as l`)
-const list14 = s14.rows?.[0]?.l ?? []
-check('the main admin sees the whole team, with who is themselves and who has not signed in yet', s14.ok && [U.main, U.ekoAdmin, S2].every((id) => list14.some((x) => x.id === id))
-  && list14.find((x) => x.id === U.main)?.is_me === true && list14.find((x) => x.id === S2)?.invite_pending === true, JSON.stringify(list14).slice(0, 300))
-s14 = await keep12('authenticated', U.ekoAdmin, `select admin_staff_list() as l`)
-const eko14 = s14.rows?.[0]?.l ?? []
-check('a hotel admin sees main admins and the staff of their hotels only', s14.ok && eko14.some((x) => x.id === U.main)
-  && eko14.filter((x) => x.role !== 'main_admin').map((x) => x.id).sort().join() === [U.ekoAdmin, S2].sort().join(), JSON.stringify(eko14.map((x) => x.email)))
-s14 = await keep12('authenticated', U.alice, `select admin_staff_list()`)
-check("guests can't see the team (42501)", !s14.ok && s14.code === '42501', s14.code)
 s14 = await keep12('authenticated', U.main, `select admin_remove_staff($1)`, [U.main])
 check("nobody removes themselves (RVS02)", !s14.ok && s14.code === 'RVS02', s14.code)
 s14 = await keep12('authenticated', U.ekoAdmin, `select admin_remove_staff($1)`, [S2])
 check("a hotel admin can't remove staff (42501)", !s14.ok && s14.code === '42501', s14.code)
-s14 = await keep12('authenticated', U.main, `select admin_remove_staff($1)`, [S2])
-check('the main admin removes a staff member and their hotels', s14.ok && (await one(`select count(*)::int n from admin_hotels where admin_id = $1`, [S2])).n === 0
-  && (await one(`select count(*)::int n from admins where id = $1`, [S2])).n === 0, s14.message)
+// The last-owner rule, in an organization where S2 really is the only owner (the demo one may have others).
+const solo14 = (await one(`insert into organizations (name) values ('Solo Owner Ltd') returning id`)).id
+await db.query(`insert into memberships (user_id, organization_id, role) values ($1, $2, 'owner')`, [S2, solo14])
+s14 = await keep12('authenticated', U.main, `select admin_remove_member($1, $2)`, [S2, solo14])
+check("an organization's last owner can't be removed (RVS04)", !s14.ok && s14.code === 'RVS04', s14.code)
+await setMember(U.main, U.main, 'owner')
+s14 = await keep12('authenticated', U.main, `select admin_remove_member($1, $2)`, [S2, org14])
+check('the super admin removes a member from one organization (they stay staff of the other)', s14.ok && !(await membership(S2))
+  && (await one(`select count(*)::int n from admins where id = $1`, [S2])).n === 1, s14.message)
 s14 = await attempt('service_role', null, `select staff_lookup_email('ALICE@example.com') as l`)
 check('the invite lookup knows a guest account (service role only)', s14.ok && s14.rows[0].l.is_guest === true && s14.rows[0].l.is_staff === false, JSON.stringify(s14.rows?.[0]))
 
@@ -1776,7 +1858,7 @@ await db.exec(`insert into auth.users (id, email, raw_app_meta_data) values ('${
   insert into admins (id, email, full_name, role) values ('${ownerB}', 'owner@bayside.example', 'Bayside Owner', 'hotel_admin');
   insert into memberships (user_id, organization_id, role) values ('${ownerB}', '${orgB}', 'owner')`)
 
-check('hotel admins moved over are managers limited to their hotels (admin_hotels mirrored into memberships)',
+check('the Eko admin is a manager limited to Eko Bay Suites',
   (await one(`select m.role, m.all_properties, array_agg(mh.hotel_id) as hotels from memberships m
     join membership_hotels mh on mh.user_id = m.user_id and mh.organization_id = m.organization_id
     where m.user_id = $1 group by m.role, m.all_properties`, [U.ekoAdmin]))?.hotels?.join() === eko.id)
@@ -1858,9 +1940,9 @@ g18 = await attempt('authenticated', U.alice, `select id from hotels where id in
 check('signed-in guests still see both active hotels', g18.ok && g18.rows.length === 2, JSON.stringify(g18.rows))
 
 // A membership limited to some properties stays limited, even if its last property goes away.
-await db.exec(`delete from admin_hotels where admin_id = '${U.ekoAdmin}'`)
-check('removing a hotel admin’s last hotel removes their membership (no widening to the whole organization)',
-  (await one(`select count(*)::int n from memberships where user_id = $1`, [U.ekoAdmin])).n === 0)
+await db.exec(`delete from membership_hotels where user_id = '${U.ekoAdmin}'`)
+check('a limited membership with no property left covers nothing (no widening to the whole organization)',
+  (await one(`select all_properties from memberships where user_id = $1`, [U.ekoAdmin])).all_properties === false)
 g18 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from bookings`)
 check('…and they then see no bookings at all', g18.ok && g18.rows[0].n === 0, JSON.stringify(g18.rows))
 await db.exec('rollback to savepoint isolation18')
@@ -1880,6 +1962,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'admin_create_booking', 'admin_record_payment', 'admin_update_guest',
   // Stage 14b: the team (main admin manages, staff read) and earnings (runs as the caller, RLS-scoped)
   'admin_staff_list', 'admin_set_staff', 'admin_remove_staff', 'admin_earnings',
+  // Stage 18.3: owners manage their organization's team (each checks app.owns_organization itself)
+  'admin_set_member', 'admin_remove_member',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
