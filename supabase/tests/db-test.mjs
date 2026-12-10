@@ -1652,6 +1652,112 @@ check('the brand-assets bucket is public, 2 MB, raster images only (no SVG)', bu
   && !bucket15.allowed_mime_types.includes('image/svg+xml'), JSON.stringify(bucket15))
 await db.exec('rollback to savepoint cms15')
 
+// --- Stage 18.1: tenancy schema (organizations, memberships, hotel status, organization_id) ------------
+await db.exec('savepoint tenancy18')
+const org18 = await one(`select id, name, is_default from organizations where is_default`)
+// (Seeded after the migration: "Roomsville Demo"; migrated with hotels already there: the site name.)
+check('there is one organization, the default one', org18?.is_default === true
+  && (await one(`select count(*)::int n from organizations`)).n === 1, JSON.stringify(org18))
+const orgMismatch = await one(`select
+  (select count(*)::int from hotels where organization_id is distinct from $1) as hotels,
+  (select count(*)::int from room_types t join hotels h on h.id = t.hotel_id where t.organization_id <> h.organization_id) as room_types,
+  (select count(*)::int from rooms t join hotels h on h.id = t.hotel_id where t.organization_id <> h.organization_id) as rooms,
+  (select count(*)::int from services t join hotels h on h.id = t.hotel_id where t.organization_id <> h.organization_id) as services,
+  (select count(*)::int from bookings t join hotels h on h.id = t.hotel_id where t.organization_id <> h.organization_id) as bookings`, [org18.id])
+check('every hotel is in the default organization, and its room types, rooms, services and bookings carry the same one',
+  Object.values(orgMismatch).every((n) => n === 0), JSON.stringify(orgMismatch))
+const status18 = await one(`select count(*) filter (where status = 'active')::int active, count(*) filter (where status = 'suspended')::int suspended,
+  count(*) filter (where (status = 'active') <> is_active)::int out_of_step from hotels`)
+// The inactive hotel is pending when seeded after the migration (never approved) and suspended when it
+// existed before it (it had been switched off).
+check('hotel status follows is_active (8 active; the inactive one pending or suspended)',
+  status18.active === 8 && ['pending', 'suspended'].includes((await one(`select status from hotels where id = $1`, [marrakech.id])).status)
+  && status18.out_of_step === 0, JSON.stringify(status18))
+check('existing bookings are direct bookings', (await one(`select count(*) filter (where source <> 'direct')::int n from bookings`)).n === 0)
+
+// New hotels: default organization, status from is_active or as given, status ⇄ is_active in step.
+let h18 = await attempt('authenticated', U.main, `insert into hotels (slug, name, city, country) values ('lekki-lofts', 'Lekki Lofts', 'Lagos', 'Nigeria')
+  returning organization_id, status, is_active`)
+check('a hotel added without an organization joins the default one, active', h18.ok && h18.rows[0].organization_id === org18.id
+  && h18.rows[0].status === 'active' && h18.rows[0].is_active === true, h18.message ?? JSON.stringify(h18.rows))
+await db.exec(`insert into hotels (slug, name, city, country, status) values ('ikoyi-pending', 'Ikoyi Pending', 'Lagos', 'Nigeria', 'pending')`)
+const pending18 = await one(`select id, is_active from hotels where slug = 'ikoyi-pending'`)
+check('a pending hotel is not active (not bookable or public)', pending18.is_active === false)
+h18 = await attempt('authenticated', U.ekoAdmin, `update hotels set status = 'suspended' where id = '${eko.id}'`)
+check('a hotel admin cannot change a hotel status (42501)', !h18.ok && h18.code === '42501', h18.code)
+h18 = await attempt('authenticated', U.ekoAdmin, `update hotels set is_active = true where id = '${pending18.id}'`)
+check('a hotel admin cannot approve a hotel through is_active either', h18.ok ? h18.affected === 0 : h18.code === '42501', h18.code ?? h18.affected)
+h18 = await attempt('authenticated', U.main, `update hotels set is_active = true where id = '${pending18.id}' returning status`)
+check('the super admin activating a pending hotel makes it active', h18.ok && h18.rows[0]?.status === 'active', h18.message ?? JSON.stringify(h18.rows))
+// A sequence of changes (kept, unlike attempt(), which rolls back): suspend, reactivate, deactivate.
+await db.exec(`insert into hotels (slug, name, city, country) values ('lekki-lofts', 'Lekki Lofts', 'Lagos', 'Nigeria') on conflict do nothing;
+  update hotels set is_featured = true where slug = 'lekki-lofts'`)
+let lekki18 = await one(`update hotels set status = 'suspended' where slug = 'lekki-lofts' returning is_active, is_featured`)
+check('suspending a hotel deactivates and unfeatures it', lekki18?.is_active === false && lekki18.is_featured === false, JSON.stringify(lekki18))
+lekki18 = await one(`update hotels set is_active = true where slug = 'lekki-lofts' returning status`)
+check('reactivating a suspended hotel through is_active makes it active', lekki18?.status === 'active', JSON.stringify(lekki18))
+lekki18 = await one(`update hotels set is_active = false where slug = 'lekki-lofts' returning status`)
+check('deactivating an active hotel suspends it', lekki18?.status === 'suspended', JSON.stringify(lekki18))
+lekki18 = await one(`update hotels set is_active = false where id = $1 returning status`, [pending18.id])
+check('deactivating a pending hotel leaves it pending', lekki18?.status === 'pending', JSON.stringify(lekki18))
+
+// Organization ids come from the hotel and can't be pointed elsewhere.
+const otherOrg = (await one(`insert into organizations (name) values ('Other Hotels Ltd') returning id`)).id
+const room18 = await one(`insert into rooms (hotel_id, room_type_id, room_number, organization_id)
+  select hotel_id, id, '18-1', '${otherOrg}' from room_types where hotel_id = $1 limit 1 returning organization_id`, [eko.id])
+check('a room gets its hotel’s organization, whatever the insert says', room18.organization_id === org18.id, JSON.stringify(room18))
+await db.query(`update bookings set organization_id = $1 where id = $2`, [otherOrg, ekoBooking.id])
+check('a booking’s organization cannot be changed', (await one(`select organization_id from bookings where id = $1`, [ekoBooking.id])).organization_id === org18.id)
+h18 = await attempt('authenticated', U.ekoAdmin, `update hotels set organization_id = '${otherOrg}' where id = '${eko.id}'`)
+check('a hotel admin cannot move a hotel to another organization (42501)', !h18.ok && h18.code === '42501', h18.code)
+h18 = await attempt('authenticated', U.main, `update hotels set organization_id = '${otherOrg}' where id = '${eko.id}'`)
+check('a hotel with rooms and bookings cannot move to another organization (23503)', !h18.ok && h18.code === '23503', h18.code)
+h18 = await attempt('authenticated', U.main, `update hotels set organization_id = '${otherOrg}' where id = '${pending18.id}' returning organization_id`)
+check('the super admin can move an empty hotel to another organization', h18.ok && h18.rows[0]?.organization_id === otherOrg, h18.message)
+await db.query(`update hotels set organization_id = $1 where id = $2`, [otherOrg, pending18.id])
+await db.exec('savepoint no_default')
+await db.exec(`update organizations set is_default = false`)
+h18 = await attempt('authenticated', U.main, `insert into hotels (slug, name, city, country) values ('orphan', 'Orphan', 'X', 'Y')`)
+check('with no default organization a hotel must name one (23502)', !h18.ok && h18.code === '23502', h18.code)
+await db.exec('rollback to savepoint no_default')
+
+// Memberships and who can read them.
+const owner18 = '00000000-0000-4000-8000-000000001801'
+const desk18 = '00000000-0000-4000-8000-000000001802'
+await db.exec(`insert into auth.users (id, email, raw_app_meta_data) values
+  ('${owner18}', 'owner@other-hotels.example', '{"staff": true}'), ('${desk18}', 'desk@other-hotels.example', '{"staff": true}');
+  insert into memberships (user_id, organization_id, role) values ('${owner18}', '${otherOrg}', 'owner'), ('${desk18}', '${otherOrg}', 'front_desk')`)
+h18 = await attempt('anon', null, `select id from organizations`)
+check('anon cannot read organizations (42501)', !h18.ok && h18.code === '42501', h18.code)
+h18 = await attempt('anon', null, `select user_id from memberships`)
+check('anon cannot read memberships (42501)', !h18.ok && h18.code === '42501', h18.code)
+h18 = await attempt('authenticated', U.alice, `select id from organizations`)
+check('a guest sees no organizations', h18.ok && h18.rows.length === 0, JSON.stringify(h18.rows))
+h18 = await attempt('authenticated', owner18, `select id from organizations`)
+check('an owner sees only their own organization', h18.ok && h18.rows.length === 1 && h18.rows[0].id === otherOrg, JSON.stringify(h18.rows))
+h18 = await attempt('authenticated', owner18, `select user_id from memberships order by role`)
+check('an owner sees their organization’s memberships only', h18.ok && h18.rows.length === 2 && h18.rows.every((m) => [owner18, desk18].includes(m.user_id)), JSON.stringify(h18.rows))
+h18 = await attempt('authenticated', desk18, `select user_id from memberships`)
+check('front desk sees only their own membership', h18.ok && h18.rows.length === 1 && h18.rows[0].user_id === desk18, JSON.stringify(h18.rows))
+h18 = await attempt('authenticated', U.main, `select count(*)::int n from organizations`)
+check('the super admin sees every organization', h18.ok && h18.rows[0].n === 2, JSON.stringify(h18.rows))
+h18 = await attempt('authenticated', owner18, `insert into memberships (user_id, organization_id, role) values ('${U.alice}', '${otherOrg}', 'manager')`)
+check('an owner cannot add memberships directly yet (42501)', !h18.ok && h18.code === '42501', h18.code)
+h18 = await attempt('authenticated', owner18, `update memberships set role = 'owner' where user_id = '${desk18}'`)
+check('an owner cannot change roles directly yet', h18.ok && h18.affected === 0, h18.message)
+h18 = await attempt('authenticated', desk18, `update organizations set name = 'Mine now' where id = '${otherOrg}'`)
+check('a member cannot rename or change the organization directly', h18.ok && h18.affected === 0, h18.message)
+h18 = await attempt('authenticated', U.main, `insert into membership_hotels (user_id, organization_id, hotel_id) values ('${desk18}', '${otherOrg}', '${eko.id}')`)
+check('a property limit must be a hotel of the same organization (23503)', !h18.ok && h18.code === '23503', h18.code)
+h18 = await attempt('authenticated', U.main, `insert into membership_hotels (user_id, organization_id, hotel_id) values ('${desk18}', '${otherOrg}', '${pending18.id}')`)
+check('the super admin limits a membership to one property', h18.ok, h18.message)
+const helpers18 = await as('authenticated', owner18, async (tx) => (await tx.query(`select app.is_member($1) as member, app.is_member($1, array['manager']::org_role[]) as manager,
+  app.is_member($2) as other, app.is_super_admin() as superadmin`, [otherOrg, org18.id])).rows[0])
+check('app.is_member checks the organization and role; app.is_super_admin is the main admin only',
+  helpers18.member && !helpers18.manager && !helpers18.other && !helpers18.superadmin, JSON.stringify(helpers18))
+check('app.is_super_admin() is true for the main admin', (await as('authenticated', U.main, async (tx) => (await tx.query(`select app.is_super_admin() as s`)).rows[0])).s === true)
+await db.exec('rollback to savepoint tenancy18')
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

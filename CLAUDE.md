@@ -92,6 +92,15 @@ plain text input). Never block a page because a key is missing.
   (rate limit `RVE01`, honeypot `website`), which notifies staff; staff change only an enquiry's status.
   Public CMS reads are `no-cache` with a 6 s browser timeout, and every public page falls back to
   `lib/site-defaults.ts` through `useSite()`; keep that file in step with the migration's seed content.
+- Tenancy (Stage 18): every hotel (a "property" on screen) belongs to an organization (`hotels.organization_id`);
+  `hotels.status` (pending | active | suspended) is kept in step with `is_active` by the `hotel_tenancy` trigger, and
+  only the super admin changes it or moves a hotel. `room_types`, `rooms`, `services` and `bookings` carry
+  `organization_id`, filled from the hotel by `app.fill_organization_id`: never set it from the client, and never
+  add a second foreign key to `hotels` (PostgREST embeds then fail with PGRST201). Staff belong to organizations
+  through `memberships` (owner | manager | front_desk), optionally limited to some properties by
+  `membership_hotels`; moving people into memberships must never widen what they could see. The super admin is the
+  main admin (`app.is_super_admin()`); check membership with `app.is_member(org, roles)`. Every Stage 18 migration
+  has a rollback script in `supabase/rollbacks/`, tested up → down → up on the local stack with existing data.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
@@ -185,5 +194,9 @@ Stages, in order (one per branch):
 13. Notifications (Realtime)
 14. Admin panel: KPIs, bookings, guests, hotels, rooms, staff roles, earnings, settings
 15. Brand and content CMS
-16. Environments and deployment
+16. Environments and deployment (paused after the Vercel config; resumes after Stage 18)
 17. Hardening review
+18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
+    18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
+    18.7 guest manage-booking link · 18.8 super-admin panel. The pre-SaaS product is frozen as tag
+    `v1.0-standalone` / branch `standalone` for hotels hosted on their own.
