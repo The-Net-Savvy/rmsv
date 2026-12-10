@@ -139,7 +139,7 @@ Grants: **anon**: SELECT · **authenticated**: SELECT, UPDATE
 | --- | --- | --- |
 | main admin deletes hotels | DELETE | authenticated |
 | main admin creates hotels | INSERT | authenticated |
-| active hotels are public; staff see theirs | SELECT | anon, authenticated |
+| active hotels are public; staff see their own | SELECT | anon, authenticated |
 | staff update their hotels | UPDATE | authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
@@ -284,7 +284,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | Policy | Command | Roles |
 | --- | --- | --- |
 | staff manage room types | ALL | authenticated |
-| active room types are public; staff see theirs | SELECT | anon, authenticated |
+| active room types are public; staff see their own | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
@@ -293,7 +293,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | Policy | Command | Roles |
 | --- | --- | --- |
 | staff manage rooms | ALL | authenticated |
-| active rooms are public; staff see theirs | SELECT | anon, authenticated |
+| active rooms are public; staff see their own | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
@@ -302,7 +302,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | Policy | Command | Roles |
 | --- | --- | --- |
 | staff manage services | ALL | authenticated |
-| active services are public; staff see theirs | SELECT | anon, authenticated |
+| active services are public; staff see their own | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 

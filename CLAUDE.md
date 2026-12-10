@@ -101,6 +101,10 @@ plain text input). Never block a page because a key is missing.
   `membership_hotels`; moving people into memberships must never widen what they could see. The super admin is the
   main admin (`app.is_super_admin()`); check membership with `app.is_member(org, roles)`. Every Stage 18 migration
   has a rollback script in `supabase/rollbacks/`, tested up → down → up on the local stack with existing data.
+  Isolation (18.2): `app.manages_hotel` = super admin, or staff with a membership covering the hotel
+  (`all_properties` or a `membership_hotels` row); `app.user_manages_hotel(user, hotel)` is the same rule for
+  server code (notification recipients). Staff sessions see only their own hotels, even in the public catalogue
+  (`app.public_reader()`). Until 18.3, `admin_hotels` is mirrored into manager memberships by a trigger.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

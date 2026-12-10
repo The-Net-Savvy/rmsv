@@ -1339,6 +1339,63 @@ try {
 } catch (e) {
   console.log(`! could not remove test payments: ${e.message}`)
 }
+// --- Stage 18.2: tenant isolation through the dashboard API ------------------------------------------
+// A second company (organization B) with one hotel and an owner. Its owner must see only that hotel in
+// every dashboard endpoint, and the demo organization's data must stay invisible to them.
+if (SERVICE_KEY) {
+  const json = async (res) => { const t = await res.text(); try { return JSON.parse(t) } catch { return t } }
+  const created = (path, row) => rest(path, { method: 'POST', headers: { Prefer: 'return=representation' }, body: JSON.stringify(row) }).then(json).then((j) => j[0])
+  const OWNER18 = { email: 'apitest-owner18@bayside.test', password: `Apitest-${crypto.randomUUID()}` }
+  let org18, hotel18, owner18
+  try {
+    org18 = await created('organizations', { name: 'Apitest Bayside Hotels' })
+    hotel18 = await created('hotels', { slug: 'apitest-bayside', name: 'Apitest Bayside', city: 'Lagos', country: 'Nigeria', organization_id: org18.id, currency: 'NGN' })
+    const type18 = await created('room_types', { hotel_id: hotel18.id, name: 'Apitest Double', base_price: 40000, max_adults: 2 })
+    await created('rooms', { hotel_id: hotel18.id, room_type_id: type18.id, room_number: 'AB1' })
+    const u = await fetch(`${API_URL}/auth/v1/admin/users`, { method: 'POST', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ email: OWNER18.email, password: OWNER18.password, email_confirm: true, app_metadata: { staff: true } }) }).then(json)
+    owner18 = u.id
+    await created('admins', { id: owner18, email: OWNER18.email, full_name: 'Apitest Owner', role: 'hotel_admin' })
+    await created('memberships', { user_id: owner18, organization_id: org18.id, role: 'owner' })
+    const ownerToken = await signIn(OWNER18)
+    const aRoom = (await rest(`rooms?hotel_id=eq.${harbour.id}&select=id,room_type_id&limit=1`).then(json))[0]
+
+    r = await call('/me', { token: ownerToken })
+    check('18.2 GET /me: an owner’s hotels are their organization’s', r.status === 200 && JSON.stringify(r.json.hotelIds) === JSON.stringify([hotel18.id]), show(r))
+    r = await call('/admin/rooms', { token: ownerToken })
+    check('18.2 GET /admin/rooms: only their own hotel’s rooms', r.status === 200 && r.json.items.length === 1 && r.json.items.every((x) => x.hotel.id === hotel18.id), show(r))
+    r = await call(`/admin/rooms/${aRoom.id}`, { token: ownerToken })
+    check('18.2 GET /admin/rooms/:id of another organization → 404', isErr(r, 404), show(r))
+    r = await call('/admin/hotels', { token: ownerToken })
+    const hotelList = r.json.items ?? r.json
+    check('18.2 GET /admin/hotels: only their own hotel', r.status === 200 && hotelList.length === 1 && hotelList[0].id === hotel18.id, show(r))
+    r = await call(`/admin/hotels/${harbour.id}`, { token: ownerToken })
+    check('18.2 GET /admin/hotels/:id of another organization is refused (403/404)', isErr(r, 403) || isErr(r, 404), show(r))
+    r = await call(`/admin/room-types/${aRoom.room_type_id}`, { method: 'PATCH', token: ownerToken, json: { basePrice: 1 } })
+    check('18.2 PATCH another organization’s room price → 404', isErr(r, 404), show(r))
+    r = await call('/admin/bookings', { token: ownerToken })
+    check('18.2 GET /admin/bookings: none of another organization’s', r.status === 200 && (r.json.items ?? r.json).every((b) => (b.hotel?.id ?? b.hotelId) === hotel18.id), show(r))
+    r = await call('/admin/guests', { token: ownerToken })
+    check('18.2 GET /admin/guests: nobody who only booked elsewhere', r.status === 200 && (r.json.items ?? r.json).length === 0, show(r))
+    r = await call('/admin/reviews?status=all', { token: ownerToken })
+    check('18.2 GET /admin/reviews: none of another organization’s', r.status === 200 && r.json.items.length === 0, show(r))
+    r = await call('/admin/enquiries?status=all', { token: ownerToken })
+    check('18.2 GET /admin/enquiries: none of another organization’s', r.status === 200 && r.json.items.every((e) => e.hotelId === hotel18.id), show(r))
+    r = await call('/admin/transactions', { token: ownerToken })
+    check('18.2 GET /admin/transactions: none of another organization’s', r.status === 200 && r.json.items.length === 0, show(r))
+    r = await call('/admin/earnings', { token: ownerToken })
+    check('18.2 GET /admin/earnings: no other organization’s hotels', r.status === 200 && (r.json.byHotel ?? []).every((h) => (h.hotelId ?? h.id) === hotel18.id), show(r))
+    r = await call('/admin/hotels', { token: adminToken })
+    check('18.2 the super admin still sees every organization’s hotels', r.status === 200 && (r.json.items ?? r.json).some((h) => h.id === hotel18.id), show(r))
+    r = await call('/hotels/apitest-bayside')
+    check('18.2 visitors still see the new hotel’s public page', r.status === 200 && r.json.id === hotel18.id, show(r))
+  } finally {
+    if (owner18) await fetch(`${API_URL}/auth/v1/admin/users/${owner18}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
+    if (hotel18) await rest(`hotels?id=eq.${hotel18.id}`, { method: 'DELETE' })
+    if (org18) await rest(`organizations?id=eq.${org18.id}`, { method: 'DELETE' })
+  }
+}
+
 // Leave no test bookings behind.
 if (SERVICE_KEY) {
   for (const email of staff14) {
