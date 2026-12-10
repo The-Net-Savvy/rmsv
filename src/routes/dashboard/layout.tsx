@@ -13,6 +13,7 @@ import { resetDemoAdmin } from '../../lib/demo-admin'
 import { resetDemoCms } from '../../lib/cms-api'
 import { brandTokens, DEFAULT_BRAND } from '../../lib/theme-tokens'
 import { useStaffAuth } from '../../lib/auth'
+import { useStaffPermissions } from '../../lib/permissions'
 import { NotificationProvider } from '../../lib/notifications'
 import { cn } from '../../lib/utils'
 import { toast } from '../../lib/toast'
@@ -32,12 +33,16 @@ const NAV = [
   { to: '/dashboard/settings', label: 'Settings', icon: Settings, exact: false },
 ] as const
 
-/** The phone tab bar shows these; the rest sit behind "More". */
-const MAIN_NAV = NAV.slice(0, 4)
-const MORE_NAV = NAV.slice(4)
+/** The phone tab bar shows the first four; the rest sit behind "More". */
+const FIRST = 4
 
 export function DashboardLayout() {
   const { user, logout } = useStaffAuth()
+  // Stage 18.3: earnings are for owners and managers (Postgres refuses front desk anyway).
+  const can = useStaffPermissions()
+  const NAV_FOR_ME = NAV.filter((n) => n.to !== '/dashboard/earnings' || can.canSeeEarnings)
+  const MAIN_NAV = NAV_FOR_ME.slice(0, FIRST)
+  const MORE_NAV = NAV_FOR_ME.slice(FIRST)
   const navigate = useNavigate()
   const qc = useQueryClient()
   const [resetting, setResetting] = useState(false)
@@ -76,7 +81,7 @@ export function DashboardLayout() {
         <div className="flex h-full flex-col rounded-[32px] bg-surface p-5 shadow-card">
           <Link to="/" className="px-1"><Logo /></Link>
           <nav className="-mx-1 mt-8 min-h-0 space-y-1.5 overflow-y-auto px-1">
-            {NAV.map(({ to, label, icon: Icon, exact }) => (
+            {NAV_FOR_ME.map(({ to, label, icon: Icon, exact }) => (
               <Link
                 key={to}
                 to={to}

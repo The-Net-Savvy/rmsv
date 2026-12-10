@@ -204,6 +204,10 @@ export interface SessionUser {
   profile: Profile | null
   /** Staff only: the hotels a hotel admin manages (null = all, for the main admin). */
   hotelIds: string[] | null
+  /** Staff only (Stage 18.3): their role at each hotel they work on (null = owner of every hotel, for the main admin). */
+  hotelRoles?: Record<string, OrgRole> | null
+  /** Staff only: the organizations they belong to, with their role in each. */
+  organizations?: { id: string; name: string; role: OrgRole }[]
   isDemo: boolean
 }
 
@@ -225,6 +229,8 @@ export interface MeResponse {
   role: Role | null
   profile: (Profile & { role?: Role }) | null
   hotelIds: string[] | null
+  hotelRoles?: { hotelId: string; role: OrgRole }[] | null
+  organizations?: { id: string; name: string; role: OrgRole }[] | null
 }
 
 /* ------------------------------------------------------------ staff API shapes (Stage 4) */
@@ -841,6 +847,18 @@ export type GuestPatch = Partial<Pick<Guest, 'fullName' | 'phone' | 'addressLine
 /* ---------------------------------------------------------------- Stage 14b: team, money, settings */
 
 export type StaffRole = 'main_admin' | 'hotel_admin'
+/** Stage 18.3: a staff member's role inside an organization. */
+export type OrgRole = 'owner' | 'manager' | 'front_desk'
+/** What the team form sets: a main admin (the super admin's team) or a role in an organization. */
+export type TeamRole = 'main_admin' | OrgRole
+export interface StaffMembership {
+  organizationId: string
+  organizationName: string
+  role: OrgRole
+  /** Every property of the organization, or only hotelIds. Owners always have every property. */
+  allProperties: boolean
+  hotelIds: string[]
+}
 export interface StaffMember {
   id: string
   email: string
@@ -853,10 +871,27 @@ export interface StaffMember {
   lastSignInAt: string | null
   /** Invited but never signed in. */
   invitePending: boolean
+  /** Their organizations (as many as the caller may see), with their role in each. */
+  memberships: StaffMembership[]
 }
-export interface StaffInput { email: string; fullName?: string; role: StaffRole; hotelIds: string[] }
-export type StaffPatch = Partial<Pick<StaffInput, 'fullName' | 'role' | 'hotelIds'>>
-export interface Team { items: StaffMember[]; canEdit: boolean }
+export interface StaffInput {
+  email: string
+  fullName?: string
+  role: TeamRole
+  /** For organization roles: which organization (the caller's only one if left out). */
+  organizationId?: string
+  allProperties?: boolean
+  hotelIds: string[]
+}
+export type StaffPatch = Partial<Pick<StaffInput, 'fullName' | 'role' | 'hotelIds' | 'organizationId' | 'allProperties'>>
+export interface Team {
+  items: StaffMember[]
+  /** May the caller change the team (owner of an organization, or the super admin)? */
+  canEdit: boolean
+  canAddMainAdmins: boolean
+  /** The organizations whose team the caller runs. */
+  organizations: { id: string; name: string }[]
+}
 
 export interface EarningsTotals {
   currency: string

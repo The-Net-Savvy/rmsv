@@ -149,6 +149,8 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
       role: me.role,
       profile,
       hotelIds: me.hotelIds,
+      hotelRoles: me.hotelRoles ? Object.fromEntries(me.hotelRoles.map((h) => [h.hotelId, h.role])) : null,
+      organizations: me.organizations ?? [],
       isDemo: [DEMO_GUEST.email, DEMO_STAFF.email].includes((session.user.email ?? '').toLowerCase()),
     }
   }

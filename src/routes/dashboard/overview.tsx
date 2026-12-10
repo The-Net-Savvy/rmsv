@@ -9,6 +9,7 @@ import { Avatar, Button, Card, StatusBadge } from '../../components/ui'
 import { BannerButtonInner, PageBanner, bannerButtonClass } from '../../components/PageBanner'
 import { IMG } from '../../lib/seed'
 import { useStaffAuth } from '../../lib/auth'
+import { useStaffPermissions } from '../../lib/permissions'
 import { bookingsQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/queries'
 import type { BookingWithRelations } from '../../lib/types'
 import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
@@ -18,6 +19,7 @@ const isActive = (b: BookingWithRelations) => b.status !== 'cancelled' && b.stat
 
 export function OverviewPage() {
   const { user } = useStaffAuth()
+  const can = useStaffPermissions()
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const { data: bookings } = useSuspenseQuery(bookingsQuery())
   const today = todayISO()
@@ -69,7 +71,8 @@ export function OverviewPage() {
         <Stat icon={TrendingUp} label="Revenue this month" value={revenue} hint="by check-in date" tone="violet" />
       </div>
 
-      <RevenueCard />
+      {/* Earnings are for owners and managers (Stage 18.3). */}
+      {can.canSeeEarnings && <RevenueCard />}
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <Card className="p-6">

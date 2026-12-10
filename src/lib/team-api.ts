@@ -8,15 +8,16 @@ import { demoHotelOf } from './admin-api'
 import { staffAuth } from './auth'
 import { demoCatalog } from './content-api'
 import {
-  readAllDemoDeskPayments, readDemoSettings, readDemoStaff, writeDemoSettings, writeDemoStaff, type DemoStaff,
+  DEMO_ORG, demoMembership, readAllDemoDeskPayments, readDemoSettings, readDemoStaff, writeDemoSettings, writeDemoStaff, type DemoStaff,
 } from './demo-admin'
+import { ORG_ROLE_LABEL } from './permissions'
 import { demoHoldMinutes, setDemoHoldMinutes } from './demo-holds'
 import { logDemoEmail } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { DEMO_GUEST, isSupabaseConfigured } from './supabase'
 import type {
-  Booking, Earnings, EarningsDay, EarningsQuery, LedgerProvider, PlatformSettings, PlatformSettingsPatch, StaffInput, StaffMember,
-  StaffPatch, Team, LedgerTransaction, TransactionPage, TransactionQuery,
+  Booking, Earnings, EarningsDay, EarningsQuery, LedgerProvider, OrgRole, PlatformSettings, PlatformSettingsPatch, StaffInput, StaffMember,
+  StaffPatch, Team, TeamRole, LedgerTransaction, TransactionPage, TransactionQuery,
 } from './types'
 import { uid } from './utils'
 
@@ -24,7 +25,8 @@ export interface TeamApi {
   team(): Promise<Team>
   addStaff(input: StaffInput): Promise<StaffMember & { invited: boolean }>
   updateStaff(id: string, patch: StaffPatch): Promise<StaffMember>
-  removeStaff(id: string): Promise<void>
+  /** Take them out of an organization (their only one if left out), or a main admin off the team. */
+  removeStaff(id: string, organizationId?: string): Promise<void>
   resendInvite(id: string): Promise<{ email: string }>
   earnings(q: EarningsQuery): Promise<Earnings>
   transactions(q: TransactionQuery): Promise<TransactionPage>
@@ -32,7 +34,9 @@ export interface TeamApi {
   updateSettings(patch: PlatformSettingsPatch): Promise<PlatformSettings>
 }
 
-export const ROLE_LABEL = { main_admin: 'Main admin', hotel_admin: 'Hotel admin' } as const
+export const TEAM_ROLE_LABEL: Record<TeamRole, string> = { main_admin: 'Main admin', ...ORG_ROLE_LABEL }
+/** A person's role as one label: main admin, or their role in the organization shown. */
+export const roleOf = (s: Pick<StaffMember, 'role' | 'memberships'>): TeamRole => (s.role === 'main_admin' ? 'main_admin' : s.memberships[0]?.role ?? 'manager')
 export const PROVIDER_LABEL: Record<LedgerProvider, string> = { paystack: 'Paystack', simulated: 'Simulated (test)', desk: 'At the desk' }
 
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]+$/
@@ -47,13 +51,26 @@ const withMe = (s: DemoStaff): StaffMember => ({ ...s, isMe: s.email.toLowerCase
 function mustBeMain(action: string) {
   if (!isMainAdmin()) throw problem(403, `Only the main admin can ${action}`)
 }
-function checkHotels(role: StaffMember['role'], hotelIds: string[]) {
-  if (role === 'main_admin') return []
+/** Same rules as admin_set_member: a limited member needs at least one property; owners cover every property. */
+function checkProperties(role: OrgRole, allProperties: boolean, hotelIds: string[]) {
+  if (role === 'owner' || allProperties) return []
   const ids = [...new Set(hotelIds)]
-  if (!ids.length) throw problem(400, 'A hotel admin needs at least one hotel')
+  if (!ids.length) throw problem(400, 'Choose at least one property, or give them every property')
   const known = new Set(demoCatalog().hotels.map((h) => h.id))
-  if (ids.some((id) => !known.has(id))) throw problem(404, 'One of those hotels does not exist')
+  if (ids.some((id) => !known.has(id))) throw problem(400, 'Those properties are not all in this organization')
   return ids
+}
+/** A demo person placed as a main admin or with a role in the demo organization. */
+function placed(row: DemoStaff, role: TeamRole, allProperties: boolean, hotelIds: string[]): DemoStaff {
+  if (role === 'main_admin') return { ...row, role: 'main_admin', hotelIds: [], memberships: row.memberships.length ? row.memberships : demoMembership('owner') }
+  const ids = checkProperties(role, allProperties, hotelIds)
+  return { ...row, role: row.role === 'main_admin' ? 'main_admin' : 'hotel_admin', hotelIds: ids, memberships: demoMembership(role, ids) }
+}
+/** An organization keeps an owner (RVS04 in Postgres). */
+function keepsAnOwner(rows: DemoStaff[]) {
+  if (!rows.some((r) => r.memberships.some((m) => m.role === 'owner'))) {
+    throw problem(409, 'Every organization needs at least one owner: make someone else owner first')
+  }
 }
 /** Guest accounts in demo mode: registered guests in the bookings DB and guest sign-ups in this browser. */
 function isDemoGuestEmail(email: string) {
@@ -65,10 +82,10 @@ function isDemoGuestEmail(email: string) {
     return accounts[e]?.role === 'user'
   } catch { return false }
 }
-function inviteEmail(email: string, name: string, role: StaffMember['role']) {
+function inviteEmail(email: string, name: string, role: TeamRole) {
   logDemoEmail(email, "You're invited to the Roomsville team", [
     `Hi ${name || email},`,
-    `${me().name} added you to Roomsville as a ${ROLE_LABEL[role].toLowerCase()}.`,
+    `${me().name} added you to Roomsville as ${TEAM_ROLE_LABEL[role].toLowerCase()}.`,
     `Choose a password to sign in: ${location.origin}/admin/accept-invite`,
     '(Demo mode: no email is sent, and the demo manager signs in with one click.)',
   ])
@@ -110,7 +127,8 @@ function demoSettings(): PlatformSettings {
 
 const localTeam: TeamApi = {
   async team() {
-    return latency({ items: readDemoStaff(me()).map(withMe), canEdit: isMainAdmin() })
+    return latency({ items: readDemoStaff(me()).map(withMe), canEdit: isMainAdmin(), canAddMainAdmins: isMainAdmin(),
+      organizations: isMainAdmin() ? [DEMO_ORG] : [] })
   },
 
   async addStaff(input) {
@@ -118,11 +136,12 @@ const localTeam: TeamApi = {
     const email = input.email.trim().toLowerCase()
     if (!EMAIL_RE.test(email)) throw problem(400, '"email" must be an email address')
     const rows = readDemoStaff(me())
-    if (rows.some((r) => r.email.toLowerCase() === email)) throw problem(409, `${email} is already on the team: change their role or hotels instead`)
+    if (rows.some((r) => r.email.toLowerCase() === email)) throw problem(409, `${email} is already on the team: change their role or properties instead`)
     if (isDemoGuestEmail(email)) throw problem(409, `${email} is a guest account: staff need their own work email`)
     const fullName = input.fullName?.trim() || email.split('@')[0]!
-    const row: DemoStaff = { id: `st-${uid()}`, email, fullName, role: input.role, hotelIds: checkHotels(input.role, input.hotelIds),
+    const blank: DemoStaff = { id: `st-${uid()}`, email, fullName, role: 'hotel_admin', hotelIds: [], memberships: [],
       createdAt: new Date().toISOString(), lastSignInAt: null, invitePending: true }
+    const row = placed(blank, input.role, input.allProperties ?? input.hotelIds.length === 0, input.hotelIds)
     writeDemoStaff([...rows, row])
     inviteEmail(email, fullName, input.role)
     return latency({ ...withMe(row), invited: true })
@@ -133,13 +152,22 @@ const localTeam: TeamApi = {
     const rows = readDemoStaff(me())
     const row = rows.find((r) => r.id === id)
     if (!row) throw problem(404, 'That person is not on the team')
-    const role = patch.role ?? row.role
-    if (withMe(row).isMe && role !== row.role) throw problem(409, "You can't change your own role: ask another main admin")
+    const current = roleOf(row)
+    const role = patch.role ?? current
+    if (withMe(row).isMe && role !== current) throw problem(409, "You can't change your own role: ask another owner")
     if (row.role === 'main_admin' && role !== 'main_admin' && rows.filter((r) => r.role === 'main_admin').length === 1) {
       throw problem(409, 'Roomsville needs at least one main admin')
     }
-    const next: DemoStaff = { ...row, role, fullName: patch.fullName?.trim() || row.fullName, hotelIds: checkHotels(role, patch.hotelIds ?? row.hotelIds) }
-    writeDemoStaff(rows.map((r) => (r.id === id ? next : r)))
+    const m = row.memberships[0]
+    const hotelIds = patch.hotelIds ?? m?.hotelIds ?? []
+    const all = patch.allProperties ?? (patch.hotelIds !== undefined ? patch.hotelIds.length === 0 : m?.allProperties ?? true)
+    let next = placed(row, role, all, hotelIds)
+    // A main admin given an organization role becomes organization staff (as admin_set_staff does).
+    if (row.role === 'main_admin' && role !== 'main_admin') next = { ...next, role: 'hotel_admin' }
+    next = { ...next, fullName: patch.fullName?.trim() || row.fullName }
+    const after = rows.map((r) => (r.id === id ? next : r))
+    keepsAnOwner(after)
+    writeDemoStaff(after)
     return latency(withMe(next))
   },
 
@@ -148,8 +176,10 @@ const localTeam: TeamApi = {
     const rows = readDemoStaff(me())
     const row = rows.find((r) => r.id === id)
     if (!row) throw problem(404, 'That person is not on the team')
-    if (withMe(row).isMe) throw problem(409, "You can't remove yourself: ask another main admin")
-    writeDemoStaff(rows.filter((r) => r.id !== id))
+    if (withMe(row).isMe) throw problem(409, "You can't remove yourself: ask another owner")
+    const after = rows.filter((r) => r.id !== id)
+    keepsAnOwner(after)
+    writeDemoStaff(after)
     await latency(null)
   },
 
@@ -158,7 +188,7 @@ const localTeam: TeamApi = {
     const row = readDemoStaff(me()).find((r) => r.id === id)
     if (!row) throw problem(404, 'That person is not on the team')
     if (!row.invitePending) throw problem(409, `${row.email} has already signed in: they can reset their password from the staff login`)
-    inviteEmail(row.email, row.fullName, row.role)
+    inviteEmail(row.email, row.fullName, roleOf(row))
     return latency({ email: row.email })
   },
 
@@ -268,7 +298,9 @@ const supabaseTeam: TeamApi = {
   async team() { return call<Team>('/admin/staff') },
   async addStaff(input) { return call<StaffMember & { invited: boolean }>('/admin/staff', { method: 'POST', body: input }) },
   async updateStaff(id, patch) { return call<StaffMember>(`/admin/staff/${id}`, { method: 'PATCH', body: patch }) },
-  async removeStaff(id) { await call(`/admin/staff/${id}`, { method: 'DELETE' }) },
+  async removeStaff(id, organizationId) {
+    await call(`/admin/staff/${id}${organizationId ? `?organizationId=${encodeURIComponent(organizationId)}` : ''}`, { method: 'DELETE' })
+  },
   async resendInvite(id) { return call<{ email: string }>(`/admin/staff/${id}/invite`, { method: 'POST' }) },
   async earnings({ from, to, hotelId }) {
     const e = await call<Earnings>(`/admin/earnings?${qs({ from, to, hotelId })}`)

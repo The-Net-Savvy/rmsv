@@ -16,6 +16,8 @@ import {
   useUpdateSettings, useUploadPhoto,
 } from '../../lib/content-queries'
 import { useStaffAuth } from '../../lib/auth'
+import { useStaffPermissions } from '../../lib/permissions'
+import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 import { toast } from '../../lib/toast'
 import {
   SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
@@ -29,6 +31,8 @@ export function HotelDetailPage() {
   const { hotelId } = routeApi.useParams()
   const { data: hotel } = useSuspenseQuery(hotelQuery(hotelId))
   const { user } = useStaffAuth()
+  // Stage 18.3: front desk sees the hotel but changes nothing on it (Postgres refuses it too).
+  const canEdit = useStaffPermissions().canEditHotel(hotel.id)
 
   return (
     <div className="space-y-6">
@@ -39,13 +43,16 @@ export function HotelDetailPage() {
         {hotel.isFeatured && <ToneBadge tone="accent">Featured</ToneBadge>}
       </header>
 
-      <div className="grid gap-6 xl:grid-cols-2">
-        <DetailsCard hotel={hotel} canToggle={user?.role === 'main_admin'} />
-        <PoliciesCard hotelId={hotel.id} currency={hotel.currency} settings={hotel.settings} />
-      </div>
-      <RoomTypesCard hotel={hotel} />
-      <ServicesCard hotel={hotel} />
-      <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
+      {!canEdit && <ViewOnlyNote>You can see this hotel but not change it: details, rooms, prices, services and photos are for owners and managers.</ViewOnlyNote>}
+      <fieldset disabled={!canEdit} className="min-w-0 space-y-6">
+        <div className="grid gap-6 xl:grid-cols-2">
+          <DetailsCard hotel={hotel} canToggle={user?.role === 'main_admin'} />
+          <PoliciesCard hotelId={hotel.id} currency={hotel.currency} settings={hotel.settings} />
+        </div>
+        <RoomTypesCard hotel={hotel} />
+        <ServicesCard hotel={hotel} />
+        <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
+      </fieldset>
     </div>
   )
 }

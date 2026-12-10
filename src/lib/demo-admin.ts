@@ -3,7 +3,7 @@
  * desk and room blocks; and (Stage 14b) the team and platform settings. Kept apart from api.ts /
  * hold.ts so both can use them without an import cycle.
  */
-import type { ActorKind, ContactSettings, DeskPaymentMethod, DeskStatus, RoomBlock, StaffMember } from './types'
+import type { ActorKind, ContactSettings, DeskPaymentMethod, DeskStatus, OrgRole, RoomBlock, StaffMember, StaffMembership } from './types'
 import { uid } from './utils'
 
 const LOG_KEY = 'roomsville:demo-status-log'
@@ -46,24 +46,36 @@ export const demoRoomBlocked = (roomId: string, from: string, to: string) =>
 
 /* ---------------------------------------------------------------- team (Stage 14b) */
 
-/** Demo staff (the signed-in demo manager is added as the main admin on first read). */
+/**
+ * Demo staff (the signed-in demo manager is added as the main admin, and owner of the demo organization, on
+ * first read). Demo mode has one organization, like a fresh install (Stage 18.3).
+ */
 export type DemoStaff = Omit<StaffMember, 'isMe'>
+export const DEMO_ORG = { id: 'org-demo', name: 'Roomsville Demo' }
+const member = (role: OrgRole, hotelIds: string[] = []): StaffMembership[] => [{
+  organizationId: DEMO_ORG.id, organizationName: DEMO_ORG.name, role, allProperties: role === 'owner' || hotelIds.length === 0,
+  hotelIds: role === 'owner' ? [] : hotelIds,
+}]
 const DEMO_TEAM: DemoStaff[] = [
   { id: 'st-valletta', email: 'maria.vella@roomsville.test', fullName: 'Maria Vella', role: 'hotel_admin', hotelIds: ['h-valletta'],
-    createdAt: '2026-02-03T09:00:00.000Z', lastSignInAt: '2026-12-06T08:12:00.000Z', invitePending: false },
+    memberships: member('manager', ['h-valletta']), createdAt: '2026-02-03T09:00:00.000Z', lastSignInAt: '2026-12-06T08:12:00.000Z', invitePending: false },
   { id: 'st-eko', email: 'tunde.bakare@roomsville.test', fullName: 'Tunde Bakare', role: 'hotel_admin', hotelIds: ['h-eko'],
-    createdAt: '2026-04-21T09:00:00.000Z', lastSignInAt: '2026-12-05T17:40:00.000Z', invitePending: false },
+    memberships: member('front_desk', ['h-eko']), createdAt: '2026-04-21T09:00:00.000Z', lastSignInAt: '2026-12-05T17:40:00.000Z', invitePending: false },
 ]
 export function readDemoStaff(me: { email: string; name: string }): DemoStaff[] {
   const raw = localStorage.getItem(STAFF_KEY)
-  let rows: DemoStaff[] = raw ? read<DemoStaff>(STAFF_KEY) : DEMO_TEAM
+  // Rows saved before Stage 18.3 have no memberships: hotel admins become managers of their hotels.
+  let rows: DemoStaff[] = (raw ? read<DemoStaff>(STAFF_KEY) : DEMO_TEAM).map((r) => (r.memberships ? r
+    : { ...r, memberships: r.role === 'main_admin' ? member('owner') : member('manager', r.hotelIds) }))
   if (!rows.some((r) => r.email.toLowerCase() === me.email.toLowerCase())) {
-    rows = [{ id: 'st-me', email: me.email, fullName: me.name, role: 'main_admin', hotelIds: [], createdAt: '2026-01-09T23:00:00.000Z',
-      lastSignInAt: new Date().toISOString(), invitePending: false }, ...rows]
+    rows = [{ id: 'st-me', email: me.email, fullName: me.name, role: 'main_admin', hotelIds: [], memberships: member('owner'),
+      createdAt: '2026-01-09T23:00:00.000Z', lastSignInAt: new Date().toISOString(), invitePending: false }, ...rows]
     write(STAFF_KEY, rows)
   }
   return rows
 }
+/** Build a demo membership (exported for the demo team API). */
+export const demoMembership = member
 export const writeDemoStaff = (rows: DemoStaff[]) => write(STAFF_KEY, rows)
 
 /* ---------------------------------------------------------------- platform settings (Stage 14b) */

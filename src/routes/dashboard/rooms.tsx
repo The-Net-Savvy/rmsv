@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { useStaffPermissions } from '../../lib/permissions'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { BedDouble, Plus, Search } from 'lucide-react'
 import { RoomCard } from '../../components/RoomCard'
@@ -12,6 +13,7 @@ import { cn, moneyTotals } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 
 export function RoomsPage() {
+  const canAdd = useStaffPermissions().canEditAnyHotel // Stage 18.3: not front desk
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const [cat, setCat] = useState<RoomCategory | 'all'>('all')
   const [q, setQ] = useState('')
@@ -39,7 +41,7 @@ export function RoomsPage() {
         title="Every room,"
         accent="ready to book."
         subtitle={`${rooms.length} rooms across ${new Set(rooms.map((r) => r.location)).size} locations, from courtyard standards to overwater villas.`}
-        action={api.supports.editRooms && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add room</BannerButton>}
+        action={api.supports.editRooms && canAdd && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add room</BannerButton>}
         aside={<BannerStats items={[
           { label: 'Rooms', value: rooms.length },
           { label: 'Avg / night', value: avgRate },

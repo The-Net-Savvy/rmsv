@@ -119,7 +119,7 @@ Grants: **authenticated**: SELECT
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage hotel amenities | ALL | authenticated |
+| owners and managers manage hotel amenities | ALL | authenticated |
 | hotel amenities follow hotel visibility | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
@@ -129,7 +129,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 | Policy | Command | Roles |
 | --- | --- | --- |
 | settings follow hotel visibility | SELECT | anon, authenticated |
-| staff update their hotels' settings | UPDATE | authenticated |
+| owners and managers update their hotels' settings | UPDATE | authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: SELECT, UPDATE
 
@@ -140,7 +140,7 @@ Grants: **anon**: SELECT · **authenticated**: SELECT, UPDATE
 | main admin deletes hotels | DELETE | authenticated |
 | main admin creates hotels | INSERT | authenticated |
 | active hotels are public; staff see their own | SELECT | anon, authenticated |
-| staff update their hotels | UPDATE | authenticated |
+| owners and managers update their hotels | UPDATE | authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
@@ -244,12 +244,12 @@ Grants: **anon**: SELECT · **authenticated**: SELECT
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| guests delete own reviews; staff remove reviews of their hotels | DELETE | authenticated |
+| guests delete own reviews; owners and managers remove reviews | DELETE | authenticated |
 | guests review their completed stays | INSERT | authenticated |
 | anyone reads approved reviews | SELECT | anon |
 | approved reviews, your own, and your hotels' reviews | SELECT | authenticated |
 | guests edit own reviews | UPDATE | authenticated |
-| staff moderate reviews of their hotels | UPDATE | authenticated |
+| owners and managers moderate reviews | UPDATE | authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
@@ -257,7 +257,8 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage room blocks | ALL | authenticated |
+| owners and managers manage room blocks | ALL | authenticated |
+| staff see their hotels' room blocks | SELECT | authenticated |
 
 Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
@@ -265,7 +266,7 @@ Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage room type amenities | ALL | authenticated |
+| owners and managers manage room type amenities | ALL | authenticated |
 | room type amenities follow room type visibility | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
@@ -274,7 +275,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage their hotels' images | ALL | authenticated |
+| owners and managers manage their hotels' images | ALL | authenticated |
 | images follow room type visibility | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
@@ -283,7 +284,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage room types | ALL | authenticated |
+| owners and managers manage room types | ALL | authenticated |
 | active room types are public; staff see their own | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
@@ -292,7 +293,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage rooms | ALL | authenticated |
+| owners and managers manage rooms | ALL | authenticated |
 | active rooms are public; staff see their own | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
@@ -301,7 +302,7 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| staff manage services | ALL | authenticated |
+| owners and managers manage services | ALL | authenticated |
 | active services are public; staff see their own | SELECT | anon, authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE

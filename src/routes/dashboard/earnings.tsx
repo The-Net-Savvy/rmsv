@@ -12,10 +12,21 @@ import { PROVIDER_LABEL } from '../../lib/team-api'
 import { earningsQuery, transactionsQuery } from '../../lib/team-queries'
 import type { LedgerProvider } from '../../lib/types'
 import { addDays, cn, money, toISO, todayISO } from '../../lib/utils'
+import { useStaffPermissions } from '../../lib/permissions'
+import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 
 const PRESETS = [{ id: 7, label: '7 days' }, { id: 30, label: '30 days' }, { id: 90, label: '90 days' }] as const
 
+/** Stage 18.3: earnings are for owners and managers; front desk gets the reason instead of a failing report. */
 export function EarningsPage() {
+  const can = useStaffPermissions()
+  if (!can.canSeeEarnings) {
+    return <div className="space-y-4 pt-2"><ViewOnlyNote>Earnings are for owners and managers. Bookings and payments taken at the desk are on the Bookings page.</ViewOnlyNote></div>
+  }
+  return <EarningsReport />
+}
+
+function EarningsReport() {
   const [to, setTo] = useState(todayISO())
   const [from, setFrom] = useState(toISO(addDays(new Date(), -29)))
   const [hotelId, setHotelId] = useState<string | null>(null)
