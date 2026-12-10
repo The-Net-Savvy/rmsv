@@ -247,7 +247,9 @@ r = await attempt('authenticated', U.ekoAdmin, `update room_types set base_price
 check('hotel admin cannot change another hotel’s prices', r.ok && r.affected === 0)
 r = await attempt('authenticated', U.ekoAdmin, `update rooms set status = 'maintenance' where hotel_id = '${eko.id}' and room_number = '201'`)
 check('hotel admin can put their own room into maintenance', r.ok && r.affected === 1, r.message)
-r = await attempt('authenticated', U.ekoAdmin, `insert into rooms (hotel_id, room_type_id, room_number) select '${valletta.id}', id, '999' from room_types where hotel_id = '${valletta.id}' limit 1`)
+// (Since 18.2 staff can't even see another hotel's room types, so the id is looked up outside the role.)
+const vallettaTypeId = await one(`select id from room_types where hotel_id = $1 limit 1`, [valletta.id])
+r = await attempt('authenticated', U.ekoAdmin, `insert into rooms (hotel_id, room_type_id, room_number) values ('${valletta.id}', '${vallettaTypeId.id}', '999')`)
 check('hotel admin cannot add rooms to another hotel', !r.ok && r.code === '42501', r.code)
 r = await attempt('authenticated', U.ekoAdmin, `insert into hotels (slug, name, city, country) values ('new-hotel', 'New Hotel', 'Abuja', 'Nigeria')`)
 check('hotel admin cannot create hotels', !r.ok && r.code === '42501', r.code)
@@ -1757,6 +1759,111 @@ check('app.is_member checks the organization and role; app.is_super_admin is the
   helpers18.member && !helpers18.manager && !helpers18.other && !helpers18.superadmin, JSON.stringify(helpers18))
 check('app.is_super_admin() is true for the main admin', (await as('authenticated', U.main, async (tx) => (await tx.query(`select app.is_super_admin() as s`)).rows[0])).s === true)
 await db.exec('rollback to savepoint tenancy18')
+
+// --- Stage 18.2: tenant isolation (hotel A's staff never see hotel B's data, and back) --------------
+// Organization A = the demo organization (Eko Bay Suites' admin works there, limited to Eko).
+// Organization B = a second company with one hotel, whose owner runs it through the dashboard RPCs.
+await db.exec('savepoint isolation18')
+const orgA = (await one(`select id from organizations where is_default`)).id
+const orgB = (await one(`insert into organizations (name) values ('Bayside Hotels Ltd') returning id`)).id
+const hotelB = (await one(`insert into hotels (slug, name, city, country, organization_id, currency)
+  values ('bayside-ikeja', 'Bayside Ikeja', 'Lagos', 'Nigeria', $1, 'NGN') returning id`, [orgB])).id
+const typeB = (await one(`insert into room_types (hotel_id, name, base_price, max_adults) values ($1, 'Bayside Double', 50000, 2) returning id`, [hotelB])).id
+const roomB = (await one(`insert into rooms (hotel_id, room_type_id, room_number) values ($1, $2, 'B1') returning id`, [hotelB, typeB])).id
+await db.query(`insert into services (hotel_id, name, price) values ($1, 'Bayside breakfast', 5000)`, [hotelB])
+const ownerB = '00000000-0000-4000-8000-000000001821'
+await db.exec(`insert into auth.users (id, email, raw_app_meta_data) values ('${ownerB}', 'owner@bayside.example', '{"staff": true}');
+  insert into admins (id, email, full_name, role) values ('${ownerB}', 'owner@bayside.example', 'Bayside Owner', 'hotel_admin');
+  insert into memberships (user_id, organization_id, role) values ('${ownerB}', '${orgB}', 'owner')`)
+
+check('hotel admins moved over are managers limited to their hotels (admin_hotels mirrored into memberships)',
+  (await one(`select m.role, m.all_properties, array_agg(mh.hotel_id) as hotels from memberships m
+    join membership_hotels mh on mh.user_id = m.user_id and mh.organization_id = m.organization_id
+    where m.user_id = $1 group by m.role, m.all_properties`, [U.ekoAdmin]))?.hotels?.join() === eko.id)
+
+// B's owner works their own hotel through the same RPCs staff use (kept until the rollback at the end).
+await db.exec(`set local role authenticated`)
+await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [ownerB])
+const kept = (await db.query(`select admin_create_booking($1, current_date + 30, current_date + 32, 2, '{}', 'Bob Guest', 'bob@example.com', null, $2) as b`,
+  [roomB, U.bob])).rows[0].b
+const keptId = kept?.id ?? kept?.booking?.id
+await db.query(`select admin_record_payment($1, 5000, 'cash')`, [keptId])
+await db.exec(`reset role`)
+await db.query(`select set_config('request.jwt.claim.sub', '', true)`)
+check('an owner books their own hotel at the desk and takes a payment (membership gives access)', !!keptId, JSON.stringify(kept)?.slice(0, 200))
+await db.exec(`set local role anon`)
+await db.query(`select submit_enquiry('Dana', 'dana@example.com', 'Do you have parking at Bayside?', 'hotel', null, $1, null, 'isolation-18')`, [hotelB])
+await db.exec(`reset role`)
+
+/** How many rows of `table` the user sees that belong to hotels outside `hotels` (and how many inside). */
+async function seen(uid, table, hotels, col = 'hotel_id') {
+  const r = await attempt('authenticated', uid, `select count(*) filter (where not (${col} = any ($1::uuid[])))::int as foreign_rows,
+    count(*) filter (where ${col} = any ($1::uuid[]))::int as own_rows from ${table}`, [hotels])
+  return r.ok ? r.rows[0] : { error: r.code }
+}
+const aHotels = (await db.query(`select array_agg(id) as ids from hotels where organization_id = $1`, [orgA])).rows[0].ids
+const tenantTables = ['hotels:id', 'room_types', 'rooms', 'services', 'hotel_settings', 'hotel_amenities', 'room_blocks', 'bookings',
+  'booking_status_logs', 'payment_transactions', 'refunds', 'reviews', 'contact_enquiries', 'notifications']
+for (const spec of tenantTables) {
+  const [table, col = 'hotel_id'] = spec.split(':')
+  const b = await seen(ownerB, table, [hotelB], col)
+  check(`organization B's owner sees no ${table} of organization A`, b.foreign_rows === 0, JSON.stringify(b))
+  const a = await seen(U.ekoAdmin, table, [eko.id], col)
+  check(`organization A's hotel admin sees no ${table} outside Eko Bay Suites (so none of B's)`, a.foreign_rows === 0, JSON.stringify(a))
+}
+const ownB = await one(`select (select count(*)::int from bookings where hotel_id = $1) as bookings, (select count(*)::int from payment_transactions where hotel_id = $1) as payments,
+  (select count(*)::int from contact_enquiries where hotel_id = $1) as enquiries`, [hotelB])
+const bSees = await as('authenticated', ownerB, async (tx) => (await tx.query(`select (select count(*)::int from bookings) as bookings,
+  (select count(*)::int from payment_transactions) as payments, (select count(*)::int from contact_enquiries) as enquiries,
+  (select count(*)::int from rooms) as rooms, (select count(*)::int from room_types) as room_types, (select count(*)::int from services) as services`)).rows[0])
+check('organization B’s owner sees all of their own bookings, payments, enquiries, rooms, room types and services',
+  bSees.bookings === ownB.bookings && ownB.bookings === 1 && bSees.payments === ownB.payments && ownB.payments >= 1 && bSees.enquiries === 1
+  && bSees.rooms === 1 && bSees.room_types === 1 && bSees.services === 1, JSON.stringify({ bSees, ownB }))
+let g18 = await attempt('authenticated', ownerB, `select id from users`)
+check('organization B’s owner sees only guests who booked with them (Bob, not Alice)', g18.ok && g18.rows.length === 1 && g18.rows[0].id === U.bob, JSON.stringify(g18.rows))
+g18 = await attempt('authenticated', U.ekoAdmin, `select id from users where id = '${U.bob}'`)
+check('organization A’s hotel admin cannot see a guest who only booked with B', g18.ok && g18.rows.length === 0, JSON.stringify(g18.rows))
+const notesB = await one(`select (select count(*)::int from notifications where user_id = $1 and hotel_id = $2) as owner_b,
+  (select count(*)::int from notifications where user_id = $3 and hotel_id = $2) as eko_admin,
+  (select count(*)::int from notifications where user_id = $4 and hotel_id = $2) as main_admin`, [ownerB, hotelB, U.ekoAdmin, U.main])
+check('staff notifications about hotel B reach B’s owner and the super admin, never A’s staff',
+  notesB.owner_b >= 1 && notesB.eko_admin === 0 && notesB.main_admin >= 1, JSON.stringify(notesB))
+const earnB = await as('authenticated', ownerB, async (tx) => (await tx.query(`select admin_earnings(current_date - 1, current_date + 1) as e`)).rows[0].e)
+const earnA = await as('authenticated', U.ekoAdmin, async (tx) => (await tx.query(`select admin_earnings(current_date - 1, current_date + 1) as e`)).rows[0].e)
+const hotelsIn = (e) => (e?.byHotel ?? e?.by_hotel ?? []).map((h) => h.hotel_id ?? h.hotelId ?? h.id)
+check('earnings: B’s owner gets only hotel B, A’s admin never gets hotel B',
+  hotelsIn(earnB).every((id) => id === hotelB) && hotelsIn(earnB).includes(hotelB) && !hotelsIn(earnA).includes(hotelB),
+  JSON.stringify({ b: hotelsIn(earnB), a: hotelsIn(earnA) }))
+
+// Writes across organizations are refused or change nothing.
+g18 = await attempt('authenticated', ownerB, `update room_types set base_price = 1 where hotel_id = '${eko.id}'`)
+check('B’s owner cannot change A’s prices', g18.ok && g18.affected === 0, g18.message)
+g18 = await attempt('authenticated', U.ekoAdmin, `update room_types set base_price = 1 where hotel_id = '${hotelB}'`)
+check('A’s hotel admin cannot change B’s prices', g18.ok && g18.affected === 0, g18.message)
+g18 = await attempt('authenticated', ownerB, `update bookings set notes = 'x' where hotel_id = '${eko.id}'`)
+check('B’s owner cannot touch A’s bookings', g18.ok && g18.affected === 0, g18.message)
+g18 = await attempt('authenticated', ownerB, `select admin_create_booking('${ekoRoom.id}', current_date + 40, current_date + 41, 1)`)
+check('B’s owner cannot book A’s rooms at the desk', !g18.ok, g18.code)
+g18 = await attempt('authenticated', U.ekoAdmin, `select admin_record_payment('${keptId}', 1, 'cash')`)
+check('A’s hotel admin cannot record a payment on B’s booking', !g18.ok, g18.code)
+g18 = await attempt('authenticated', ownerB, `insert into room_blocks (hotel_id, room_id, starts_on, ends_on) values ('${eko.id}', '${ekoRoom.id}', current_date + 50, current_date + 51)`)
+check('B’s owner cannot block A’s rooms (42501)', !g18.ok && g18.code === '42501', g18.code)
+
+// The super admin sees both; guests still see the public catalogue of both.
+const mainSees = await as('authenticated', U.main, async (tx) => (await tx.query(`select count(distinct organization_id)::int as orgs from bookings`)).rows[0])
+check('the super admin sees bookings of both organizations', mainSees.orgs === 2, JSON.stringify(mainSees))
+g18 = await attempt('anon', null, `select hotel_id from room_types where hotel_id in ('${eko.id}', '${hotelB}')`)
+check('visitors still see both hotels’ public room types', g18.ok && new Set(g18.rows.map((r) => r.hotel_id)).size === 2, JSON.stringify(g18.rows))
+g18 = await attempt('authenticated', U.alice, `select id from hotels where id in ('${eko.id}', '${hotelB}')`)
+check('signed-in guests still see both active hotels', g18.ok && g18.rows.length === 2, JSON.stringify(g18.rows))
+
+// A membership limited to some properties stays limited, even if its last property goes away.
+await db.exec(`delete from admin_hotels where admin_id = '${U.ekoAdmin}'`)
+check('removing a hotel admin’s last hotel removes their membership (no widening to the whole organization)',
+  (await one(`select count(*)::int n from memberships where user_id = $1`, [U.ekoAdmin])).n === 0)
+g18 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from bookings`)
+check('…and they then see no bookings at all', g18.ok && g18.rows[0].n === 0, JSON.stringify(g18.rows))
+await db.exec('rollback to savepoint isolation18')
 
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`

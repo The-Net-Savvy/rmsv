@@ -265,6 +265,29 @@ app.get('/health', async (c) => {
 
 // --- who am I --------------------------------------------------------------
 
+/**
+ * The hotels a staff member works on (Stage 18.2): every hotel of an organization they belong to with
+ * all_properties, plus the ones their limited memberships list. Same rule as app.manages_hotel; read as
+ * the caller (RLS shows people their own memberships and limits).
+ */
+async function memberHotelIds(db: SupabaseClient, userId: string): Promise<string[]> {
+  const memberships = must(await db.from('memberships').select('organization_id, all_properties').eq('user_id', userId), 'memberships') as
+    { organization_id: string; all_properties: boolean }[]
+  const wholeOrgs = memberships.filter((m) => m.all_properties).map((m) => m.organization_id)
+  const limitedOrgs = memberships.filter((m) => !m.all_properties).map((m) => m.organization_id)
+  const ids = new Set<string>()
+  if (wholeOrgs.length) {
+    const rows = must(await db.from('hotels').select('id').in('organization_id', wholeOrgs), 'hotels') as { id: string }[]
+    rows.forEach((r) => ids.add(r.id))
+  }
+  if (limitedOrgs.length) {
+    const rows = must(await db.from('membership_hotels').select('hotel_id').eq('user_id', userId).in('organization_id', limitedOrgs), 'hotel scope') as
+      { hotel_id: string }[]
+    rows.forEach((r) => ids.add(r.hotel_id))
+  }
+  return [...ids].sort()
+}
+
 app.get('/me', async (c) => {
   const { user, token } = await requireUser(c)
   const role = await getUserRole(user.id)
@@ -274,9 +297,7 @@ app.get('/me', async (c) => {
     : role
       ? must(await db.from('admins').select('*').eq('id', user.id).single(), 'profile')
       : null
-  const hotelIds = role === 'hotel_admin'
-    ? (must(await db.from('admin_hotels').select('hotel_id').eq('admin_id', user.id), 'hotel scope') as { hotel_id: string }[]).map((r) => r.hotel_id)
-    : undefined
+  const hotelIds = role === 'hotel_admin' ? await memberHotelIds(db, user.id) : undefined
   return c.json(keysToCamel({ user: { id: user.id, email: user.email ?? null }, role, profile, hotel_ids: hotelIds ?? null }))
 })
 
@@ -2372,12 +2393,10 @@ async function requireMainAdmin(c: Context, action: string) {
 
 /** The hotels this staff member manages: null = all (main admin). */
 async function managedHotelIds(db: SupabaseClient, userId: string, role: Role): Promise<string[] | null> {
-  if (role === 'main_admin') return null
-  const rows = must(await db.from('admin_hotels').select('hotel_id').eq('admin_id', userId), 'hotel scope') as { hotel_id: string }[]
-  return rows.map((r) => r.hotel_id)
+  return role === 'main_admin' ? null : await memberHotelIds(db, userId)
 }
 
-/** Staff may read any active hotel (it's public), but manage only their own. */
+/** Staff manage only the hotels their memberships cover (Stage 18.2). */
 async function requireManagedHotel(db: SupabaseClient, userId: string, role: Role, hotelId: string) {
   if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
   const ids = await managedHotelIds(db, userId, role)
