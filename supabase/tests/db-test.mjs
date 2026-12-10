@@ -1947,6 +1947,80 @@ g18 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from bo
 check('…and they then see no bookings at all', g18.ok && g18.rows[0].n === 0, JSON.stringify(g18.rows))
 await db.exec('rollback to savepoint isolation18')
 
+// --- Stage 18.4: owner self-signup -------------------------------------------------------------
+const slugOf = async (role, s) => (await attempt(role, null, `select slug_available($1) v`, [s])).rows?.[0]?.v
+let v184 = await slugOf('anon', 'harbour-house-valletta')
+check('slug_available: anyone may ask; a used address is taken', v184?.available === false && v184.reason === 'taken', JSON.stringify(v184))
+v184 = await slugOf('anon', 'for-hotels')
+check('slug_available: reserved addresses are refused', v184?.available === false && v184.reason === 'reserved', JSON.stringify(v184))
+v184 = await slugOf('authenticated', 'ab')
+check('slug_available: too short or badly shaped is invalid', v184?.available === false && v184.reason === 'invalid', JSON.stringify(v184))
+v184 = await slugOf('anon', '  Sunrise-Lekki ')
+check('slug_available: a free address is available (trimmed, lowercased)', v184?.available === true && v184.slug === 'sunrise-lekki', JSON.stringify(v184))
+
+const owner184 = '00000000-0000-4000-8000-000000018401'
+const meta184 = (extra = {}) => JSON.stringify({ signup: 'owner', full_name: 'Ada Sunrise', organization_name: 'Sunrise Hotels', property_name: 'Sunrise Lekki',
+  slug: 'sunrise-lekki', city: 'Lagos', country: 'Nigeria', currency: 'ngn', ...extra })
+const signup184 = async (id, email, meta) => {
+  await db.exec('savepoint s184')
+  try {
+    await db.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1, $2, $3::jsonb)`, [id, email, meta])
+    await db.exec('release savepoint s184')
+    return { ok: true }
+  } catch (e) {
+    await db.exec('rollback to savepoint s184')
+    return { ok: false, code: e.code, message: e.message }
+  }
+}
+let r184 = await signup184(owner184, 'ada@sunrise.test', meta184())
+check('owner signup succeeds', r184.ok, r184.message)
+const made184 = await one(`select o.name org, o.owner_user_id = $1 owns, h.slug, h.status, h.is_active, h.currency, h.organization_id = o.id in_org,
+  m.role, m.all_properties, a.role admin_role, a.full_name,
+  (select raw_app_meta_data ->> 'staff' from auth.users where id = $1) staff,
+  (select count(*)::int from users where id = $1) guest_rows
+  from hotels h join organizations o on o.id = h.organization_id
+  join memberships m on m.organization_id = o.id and m.user_id = $1 join admins a on a.id = $1 where h.slug = 'sunrise-lekki'`, [owner184])
+check('… creates the organization, a pending property (inactive, its currency), the owner membership and a staff profile',
+  made184?.org === 'Sunrise Hotels' && made184.owns && made184.status === 'pending' && made184.is_active === false && made184.currency === 'NGN' &&
+  made184.role === 'owner' && made184.all_properties && made184.admin_role === 'hotel_admin' && made184.full_name === 'Ada Sunrise', JSON.stringify(made184))
+check('… the account is staff (app_metadata) and gets no guest profile', made184?.staff === 'true' && made184.guest_rows === 0, JSON.stringify(made184))
+const hotel184 = (await one(`select id from hotels where slug = 'sunrise-lekki'`)).id
+check("… the new owner manages and edits their property, and can't see other organizations' hotels",
+  (await as('authenticated', owner184, (tx) => tx.query(`select app.edits_hotel($1) e, app.manages_hotel($2) m`, [hotel184, valletta.id]))).rows[0].e === true &&
+  (await as('authenticated', owner184, (tx) => tx.query(`select app.manages_hotel($1) m`, [valletta.id]))).rows[0].m === false)
+const pub184 = await attempt('anon', null, `select count(*)::int n from hotels where slug = 'sunrise-lekki'`)
+check('… guests do not see a pending property', pub184.ok && pub184.rows[0].n === 0, JSON.stringify(pub184))
+r184 = await attempt('authenticated', owner184, `update hotels set status = 'active' where id = $1`, [hotel184])
+const still184 = await one(`select status from hotels where id = $1`, [hotel184])
+check("… the owner can't approve their own property", (!r184.ok || r184.affected === 0 || still184.status === 'pending') && still184.status === 'pending', JSON.stringify(r184))
+
+const counts184 = async () => (await one(`select (select count(*) from auth.users)::int u, (select count(*) from organizations)::int o, (select count(*) from hotels)::int h,
+  (select count(*) from memberships)::int m, (select count(*) from admins)::int a`))
+const before184 = await counts184()
+r184 = await signup184('00000000-0000-4000-8000-000000018402', 'b@sunrise.test', meta184({ slug: 'sunrise-lekki' }))
+check('a taken address refuses the whole signup (RVO02)', !r184.ok && r184.code === 'RVO02', r184.code + ' ' + r184.message)
+r184 = await signup184('00000000-0000-4000-8000-000000018403', 'c@sunrise.test', meta184({ slug: 'admin' }))
+check('a reserved address refuses the whole signup (RVO01)', !r184.ok && r184.code === 'RVO01', r184.code)
+r184 = await signup184('00000000-0000-4000-8000-000000018404', 'd@sunrise.test', meta184({ slug: 'Bad Slug' }))
+check('a badly shaped address is refused', !r184.ok && r184.code === '22023', r184.code)
+r184 = await signup184('00000000-0000-4000-8000-000000018405', 'e@sunrise.test', meta184({ city: '' }))
+check('missing details are refused', !r184.ok && r184.code === '22023', r184.code)
+r184 = await signup184('00000000-0000-4000-8000-000000018406', 'f@sunrise.test', meta184({ slug: 'sunrise-two', currency: 'naira' }))
+check('a bad currency is refused', !r184.ok && r184.code === '22023', r184.code)
+check('… and a refused signup leaves nothing behind (no account, organization, property, membership or staff row)',
+  JSON.stringify(await counts184()) === JSON.stringify(before184), JSON.stringify([before184, await counts184()]))
+r184 = await signup184('00000000-0000-4000-8000-000000018407', 'guest184@example.com', JSON.stringify({ full_name: 'Plain Guest', slug: 'whatever' }))
+const g184 = await one(`select (select count(*)::int from users where id = $1) guest, (select count(*)::int from admins where id = $1) staff,
+  (select raw_app_meta_data ->> 'staff' from auth.users where id = $1) flag`, ['00000000-0000-4000-8000-000000018407'])
+check('a guest signup is unchanged: guest profile, not staff', r184.ok && g184.guest === 1 && g184.staff === 0 && g184.flag == null, JSON.stringify(g184))
+
+r184 = await attempt('postgres', null, `update hotels set slug = 'api' where id = $1`, [hotel184])
+check('no hotel may take a reserved address, even by update', !r184.ok && r184.code === '23514', r184.code)
+r184 = await attempt('postgres', null, `update hotels set slug = 'ab' where id = $1`, [hotel184])
+check('addresses are at least 3 characters', !r184.ok && r184.code === '23514', r184.code)
+r184 = await attempt('anon', null, `select app.slug_problem('x')`)
+check('app.slug_problem is not callable by guests', !r184.ok, r184.code)
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -1964,6 +2038,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'admin_staff_list', 'admin_set_staff', 'admin_remove_staff', 'admin_earnings',
   // Stage 18.3: owners manage their organization's team (each checks app.owns_organization itself)
   'admin_set_member', 'admin_remove_member',
+  // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
+  'slug_available',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace

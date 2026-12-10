@@ -323,6 +323,87 @@ app.get('/me', async (c) => {
   }))
 })
 
+// --- Stage 18.4: owner self-signup ------------------------------------------------------------------
+
+const SLUG_REASON: Record<string, string> = {
+  invalid: 'The address must be 3–63 lowercase letters, numbers and single hyphens',
+  reserved: 'That address is reserved: choose another',
+  taken: 'That address is already taken: choose another',
+}
+async function slugCheck(slug: string) {
+  const res = must(await clientFor().rpc('slug_available', { p_slug: slug }), 'address') as { slug: string; available: boolean; reason: string | null }
+  return res
+}
+
+/** Is a property address free? (For the signup form; anyone may ask.) */
+app.get('/signup/slug/:slug', async (c) => {
+  const slug = c.req.param('slug')
+  if (slug.length > 100) throw new ApiError(400, 'That address is too long')
+  const res = await slugCheck(slug)
+  return c.json(keysToCamel({ ...res, message: res.reason ? SLUG_REASON[res.reason] : null }))
+})
+
+const OWNER_SIGNUP_FIELDS: Record<string, FieldSpec> = {
+  fullName: { kind: 'text', min: 1, max: 120 },
+  organizationName: { kind: 'text', max: 120, nullable: true },
+  propertyName: { kind: 'text', min: 1, max: 120 },
+  slug: { kind: 'text', min: 3, max: 63 },
+  city: { kind: 'text', min: 1, max: 80 },
+  country: { kind: 'text', min: 1, max: 80 },
+  phone: { kind: 'text', max: 40, nullable: true },
+  currency: { kind: 'text', min: 3, max: 3, nullable: true },
+}
+
+/**
+ * A hotel owner signs up: their account, organization, pending property and owner membership are created
+ * together by Postgres (create_owner_signup, in the same transaction as the account). Supabase Auth sends
+ * the confirmation email; they sign in at the staff login once confirmed. Everything is checked here first
+ * so each problem gets its own message; Postgres checks it all again.
+ */
+app.post('/signup/owner', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['email', 'password', ...Object.keys(OWNER_SIGNUP_FIELDS)])
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254) throw new ApiError(400, '"email" must be an email address')
+  const password = typeof body.password === 'string' ? body.password : ''
+  if (password.length < 8 || password.length > 72) throw new ApiError(400, 'The password must be 8 to 72 characters')
+  const f = readFieldsFrom({ ...body, email: undefined, password: undefined }, OWNER_SIGNUP_FIELDS,
+    ['fullName', 'propertyName', 'slug', 'city', 'country']) as Record<string, string | null | undefined>
+  const slug = String(f.slug).trim().toLowerCase()
+  const currency = f.currency ? String(f.currency).toUpperCase() : 'USD'
+  if (!/^[A-Z]{3}$/.test(currency)) throw new ApiError(400, '"currency" must be a 3-letter code like USD')
+
+  const check = await slugCheck(slug)
+  if (!check.available) throw new ApiError(check.reason === 'invalid' ? 400 : 409, SLUG_REASON[check.reason ?? 'invalid'])
+  // Whether the email is already an account needs the service role (auth.users isn't readable otherwise).
+  const found = must(await admin.rpc('staff_lookup_email', { p_email: email }), 'account') as { id: string } | null
+  if (found) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your hotel.')
+
+  // Sign up as the owner would from the browser (anon key), so Supabase Auth sends its confirmation email.
+  const { data, error } = await clientFor().auth.signUp({
+    email, password,
+    options: {
+      emailRedirectTo: `${SITE_URL()}/admin/login?verified=1`,
+      data: {
+        signup: 'owner', full_name: f.fullName, organization_name: f.organizationName ?? null, property_name: f.propertyName,
+        slug, city: f.city, country: f.country, phone: f.phone ?? null, currency,
+      },
+    },
+  })
+  if (error) {
+    const status = (error as { status?: number }).status
+    if (status === 429 || /rate limit/i.test(error.message)) throw new ApiError(429, 'Too many sign-up emails were sent just now. Wait a few minutes, then try again.')
+    if (/password/i.test(error.message)) throw new ApiError(400, error.message)
+    if (/already registered|already exists/i.test(error.message)) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your hotel.')
+    // Postgres refused the signup (create_owner_signup): most likely the address was taken a moment ago.
+    const again = await slugCheck(slug)
+    if (!again.available) throw new ApiError(409, SLUG_REASON[again.reason ?? 'taken'])
+    throw new ApiError(502, `Your account could not be created: ${error.message}`)
+  }
+  if (!data.user) throw new ApiError(502, 'Your account could not be created: the sign-up service returned no account')
+  return c.json(keysToCamel({ email, slug, needs_confirmation: !data.session }), 201)
+})
+
 // --- /seed: default auth users (idempotent) ----------------------------------
 
 interface SeedAccount {

@@ -55,6 +55,24 @@ async function signIn({ email, password }) {
   return j.access_token
 }
 
+/**
+ * A guest signs up the way the register page does. Since Stage 18.4 the local stack confirms email (as
+ * hosted projects do), so the account is confirmed through the admin API, then signs in.
+ */
+async function signUpConfirmed(email, password, data) {
+  const res = await fetch(`${API_URL}/auth/v1/signup`, {
+    method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password, data }),
+  }).then((x) => x.json())
+  const id = res.user?.id ?? res.id
+  let token = res.access_token ?? res.session?.access_token
+  if (id && !token && SERVICE_KEY) {
+    await fetch(`${API_URL}/auth/v1/admin/users/${id}`, { method: 'PUT', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ email_confirm: true }) })
+    token = await signIn({ email, password })
+  }
+  return { id, token, raw: res }
+}
+
 // --- health, routing, CORS ----------------------------------------------------------
 let r = await call('/health')
 check('GET /health → 200 ok with version', r.status === 200 && r.json.status === 'ok' && /^\d+\.\d+\.\d+$/.test(r.json.version), show(r))
@@ -172,16 +190,11 @@ check('PATCH /me as staff → 403 (managed in the admin panel)', isErr(r, 403, /
 
 // --- registration: metadata becomes the users row (sign-up trigger) ------------------------
 const regEmail = `reg-${Date.now()}@roomsville.test`
-const signup = await fetch(`${API_URL}/auth/v1/signup`, {
-  method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' },
-  body: JSON.stringify({
-    email: regEmail, password: 'register-test-1',
-    data: { full_name: 'Reg Tester', phone: '+234 803 000 1111', address_line: '9 Broad Street', city: 'Lagos', state: 'Lagos', postal_code: '100001', country: 'Nigeria' },
-  }),
-}).then((x) => x.json())
-const regToken = signup.access_token ?? signup.session?.access_token
-const regId = signup.user?.id ?? signup.id
-check('sign-up returns a session (email confirmation off locally)', !!regToken, JSON.stringify(signup).slice(0, 160))
+const signup = await signUpConfirmed(regEmail, 'register-test-1',
+  { full_name: 'Reg Tester', phone: '+234 803 000 1111', address_line: '9 Broad Street', city: 'Lagos', state: 'Lagos', postal_code: '100001', country: 'Nigeria' })
+const regToken = signup.token
+const regId = signup.id
+check('sign-up waits for email confirmation, then signs in', !signup.raw.access_token && !!regToken, JSON.stringify(signup.raw).slice(0, 160))
 if (regToken) {
   r = await call('/me', { token: regToken })
   check('new account → role user with phone and address from registration', r.status === 200 && r.json.role === 'user' &&
@@ -790,12 +803,9 @@ r = await call('/me', { method: 'PATCH', token: guestToken, json: { defaultPayme
 check("… a card that isn't yours as default → 404", isErr(r, 404, /not saved on this account/), show(r))
 
 const email11 = `user11-${Date.now()}@roomsville.test`
-const signup11 = await fetch(`${API_URL}/auth/v1/signup`, {
-  method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' },
-  body: JSON.stringify({ email: email11, password: 'user-area-test-1', data: { full_name: 'Area Tester', phone: '+234 803 000 2222' } }),
-}).then((x) => x.json())
-const t11 = signup11.access_token ?? signup11.session?.access_token
-const id11 = signup11.user?.id ?? signup11.id
+const signup11 = await signUpConfirmed(email11, 'user-area-test-1', { full_name: 'Area Tester', phone: '+234 803 000 2222' })
+const t11 = signup11.token
+const id11 = signup11.id
 r = await call('/me', { method: 'PATCH', token: t11, json: { settings: { theme: 'dark', marketingEmails: true } } })
 check('PATCH /me saves settings', r.status === 200 && r.json.profile?.settings?.theme === 'dark' && r.json.profile.settings.marketingEmails === true, show(r))
 r = await call('/me', { method: 'PATCH', token: t11, json: { settings: { tripReminders: false } } })
@@ -1321,6 +1331,80 @@ const enquiry15 = [] // emails used for test enquiries (removed at the end)
       delete from public.cms_pages where slug like 'apitest-%';
       begin; set local session_replication_role = replica;
       update public.site_settings set promo = jsonb_set(promo, '{version}', '${Number(before15.promo.version)}'); commit;`)
+  }
+}
+
+// --- Stage 18.4: owner self-signup --------------------------------------------------------------
+if (SERVICE_KEY) {
+  const json184 = async (res) => { const t = await res.text(); try { return JSON.parse(t) } catch { return t } }
+  const stamp184 = Date.now().toString(36)
+  const email184 = `apitest-owner184-${stamp184}@sunrise.test`
+  const slug184 = `apitest-sunrise-${stamp184}`
+  const pass184 = `pw-${crypto.randomUUID()}`
+  const body184 = (extra = {}) => ({ email: email184, password: pass184, fullName: 'Apitest Sunrise', organizationName: 'Apitest Sunrise Hotels',
+    propertyName: 'Apitest Sunrise Lekki', slug: slug184, city: 'Lagos', country: 'Nigeria', currency: 'NGN', ...extra })
+  let owner184 = null
+  let hotel184 = null
+  try {
+    r = await call(`/signup/slug/${slug184}`)
+    check('18.4 GET /signup/slug: a free address', r.status === 200 && r.json.available === true && r.json.reason === null, show(r))
+    r = await call('/signup/slug/harbour-house-valletta')
+    check('18.4 … a used address is taken', r.status === 200 && r.json.available === false && r.json.reason === 'taken' && /taken/.test(r.json.message), show(r))
+    r = await call('/signup/slug/partners')
+    check('18.4 … a reserved address', r.status === 200 && r.json.reason === 'reserved', show(r))
+
+    r = await call('/signup/owner', { method: 'POST', json: body184({ password: 'short' }) })
+    check('18.4 POST /signup/owner: a short password → 400', isErr(r, 400, /8 to 72/), show(r))
+    r = await call('/signup/owner', { method: 'POST', json: body184({ city: '' }) })
+    check('18.4 … a missing city → 400', isErr(r, 400), show(r))
+    r = await call('/signup/owner', { method: 'POST', json: body184({ role: 'main_admin' }) })
+    check('18.4 … unknown fields (a role) → 400', isErr(r, 400), show(r))
+    r = await call('/signup/owner', { method: 'POST', json: body184({ slug: 'admin' }) })
+    check('18.4 … a reserved address → 409 with its own message', isErr(r, 409, /reserved/), show(r))
+    r = await call('/signup/owner', { method: 'POST', json: body184({ slug: 'harbour-house-valletta' }) })
+    check('18.4 … a taken address → 409', isErr(r, 409, /taken/), show(r))
+    r = await call('/signup/owner', { method: 'POST', json: body184({ email: 'guest@roomsville.test' }) })
+    check('18.4 … an email that already has an account → 409', isErr(r, 409, /already exists/), show(r))
+
+    r = await call('/signup/owner', { method: 'POST', json: body184() })
+    check('18.4 a valid signup → 201, waiting for email confirmation', r.status === 201 && r.json.needsConfirmation === true && r.json.slug === slug184, show(r))
+    owner184 = (await rest(`admins?email=eq.${encodeURIComponent(email184)}&select=id`).then(json184))?.[0]?.id ?? null
+    hotel184 = (await rest(`hotels?slug=eq.${slug184}&select=id,status,is_active,organization_id,currency`).then(json184))?.[0] ?? null
+    check('18.4 … the property exists, pending and inactive, in its own organization', hotel184?.status === 'pending' && hotel184.is_active === false
+      && hotel184.currency === 'NGN' && !!hotel184.organization_id && !!owner184, JSON.stringify(hotel184))
+    try {
+      const mail = await fetch(`http://127.0.0.1:54324/api/v1/search?query=${encodeURIComponent(`to:${email184}`)}`).then(json184)
+      check('18.4 … Supabase Auth sent the confirmation email (Mailpit)', (mail?.messages ?? []).length >= 1, JSON.stringify(mail).slice(0, 160))
+    } catch { console.log('! Mailpit not reachable: confirmation email not checked') }
+
+    const early = await fetch(`${API_URL}/auth/v1/token?grant_type=password`, {
+      method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ email: email184, password: pass184 }),
+    }).then(json184)
+    check("18.4 … they can't sign in before confirming", !early.access_token && /not confirmed/i.test(`${early.msg ?? ''} ${early.error_description ?? ''} ${early.error_code ?? ''}`), JSON.stringify(early).slice(0, 160))
+    r = await call('/signup/owner', { method: 'POST', json: body184({ email: `apitest-other184-${stamp184}@sunrise.test` }) })
+    check('18.4 … and nobody else can take the same address now (409)', isErr(r, 409, /taken/), show(r))
+
+    await fetch(`${API_URL}/auth/v1/admin/users/${owner184}`, { method: 'PUT', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ email_confirm: true }) })
+    const t184 = await signIn({ email: email184, password: pass184 })
+    r = await call('/me', { token: t184 })
+    check('18.4 once confirmed: /me is hotel staff, owner of the new organization and property', r.status === 200 && r.json.role === 'hotel_admin'
+      && r.json.organizations?.length === 1 && r.json.organizations[0].role === 'owner' && r.json.organizations[0].name === 'Apitest Sunrise Hotels'
+      && r.json.hotelRoles?.some((x) => x.hotelId === hotel184.id && x.role === 'owner'), show(r))
+    r = await call('/admin/bookings', { token: t184 })
+    check('18.4 … the dashboard works for them', r.status === 200, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}`, { method: 'PATCH', token: t184, json: { description: 'Sea views in Lekki.' } })
+    check('18.4 … they can edit their pending property', r.status === 200, show(r))
+    r = await call(`/admin/hotels/${harbour.id}`, { method: 'PATCH', token: t184, json: { description: 'nope' } })
+    check("18.4 … but not another organization's hotel", isErr(r, 403) || isErr(r, 404), show(r))
+    r = await call(`/hotels/${slug184}`)
+    check('18.4 … guests can’t see the property until it is approved', isErr(r, 404), show(r))
+  } finally {
+    if (owner184) await fetch(`${API_URL}/auth/v1/admin/users/${owner184}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
+    if (hotel184) {
+      await rest(`hotels?id=eq.${hotel184.id}`, { method: 'DELETE' })
+      await rest(`organizations?id=eq.${hotel184.organization_id}`, { method: 'DELETE' })
+    }
   }
 }
 
