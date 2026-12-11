@@ -206,8 +206,8 @@ export interface SessionUser {
   hotelIds: string[] | null
   /** Staff only (Stage 18.3): their role at each hotel they work on (null = owner of every hotel, for the main admin). */
   hotelRoles?: Record<string, OrgRole> | null
-  /** Staff only: the organizations they belong to, with their role in each. */
-  organizations?: { id: string; name: string; role: OrgRole }[]
+  /** Staff only: the organizations they belong to, with their role in each and (Stage 18.10) their trial. */
+  organizations?: StaffOrganization[]
   isDemo: boolean
 }
 
@@ -230,7 +230,20 @@ export interface MeResponse {
   profile: (Profile & { role?: Role }) | null
   hotelIds: string[] | null
   hotelRoles?: { hotelId: string; role: OrgRole }[] | null
-  organizations?: { id: string; name: string; role: OrgRole }[] | null
+  organizations?: StaffOrganization[] | null
+}
+
+/** Stage 18.10: an organization on a free trial is locked once trialEndsAt has passed, until it subscribes. */
+export type Subscription = 'trial' | 'active'
+export type PlanName = 'starter' | 'group' | 'enterprise'
+export interface StaffOrganization {
+  id: string
+  name: string
+  role: OrgRole
+  subscription?: Subscription
+  trialEndsAt?: string | null
+  plan?: PlanName | null
+  locked?: boolean
 }
 
 /* ------------------------------------------------------------ staff API shapes (Stage 4) */
@@ -431,7 +444,15 @@ export interface PlatformOrganization {
   owner: { id: string; email: string; name: string | null } | null
   members: number
   properties: PlatformProperty[]
+  /** Stage 18.10 */
+  subscription: Subscription
+  plan: PlanName | null
+  trialEndsAt: string | null
+  subscribedAt: string | null
+  removalHeldAt: string | null
+  locked: boolean
 }
+export interface SubscriptionResult { id: string; subscription: Subscription; plan: PlanName | null; trialEndsAt: string | null; subscribedAt: string | null; locked: boolean }
 export interface PlatformOverview {
   totals: {
     organizations: number
@@ -443,13 +464,15 @@ export interface PlatformOverview {
     suspended: number
     bookings30d: number
     staff: number
+    onTrial: number
+    trialEnded: number
   }
   organizations: PlatformOrganization[]
 }
 export interface PropertyStatusResult { hotelId: string; status: PropertyStatus; isActive: boolean; reason: string | null }
 
 /** Stage 18.6: what a property address shows (GET /site/:slug). */
-export interface SiteStatus { slug: string; name: string; status: 'pending' | 'active' | 'suspended' }
+export interface SiteStatus { slug: string; name: string; status: 'pending' | 'active' | 'suspended'; /** Stage 18.10: free trial over */ locked?: boolean }
 
 export interface HotelSetup {
   step: SetupStep
@@ -793,11 +816,13 @@ export type PaymentResult =
 export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
   | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
   | 'property_submitted' | 'property_approved' | 'property_suspended' | 'property_reactivated'
+  | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
  * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
  * aren't switchable. */
 export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted'
-  | 'property_approved' | 'property_suspended' | 'property_reactivated'>
+  | 'property_approved' | 'property_suspended' | 'property_reactivated'
+  | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
 ]

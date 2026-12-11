@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.2'
+export const VERSION = '0.18.3'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -154,6 +154,8 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO07':
     case 'RVO08':
     case 'RVO09': return new ApiError(409, err.message ?? 'That property change is not possible')
+    // Stage 18.10: the organization's free trial has ended (no bookings, no new properties).
+    case 'RVO10': return new ApiError(409, err.message ?? 'The free trial has ended: subscribe to continue')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
@@ -316,7 +318,10 @@ app.get('/health', async (c) => {
 // --- who am I --------------------------------------------------------------
 
 interface MemberHotel { hotel_id: string; organization_id: string; role: OrgRole }
-interface MyMembership { organization_id: string; role: OrgRole; all_properties: boolean; organization: { name: string } | null }
+interface MyMembership {
+  organization_id: string; role: OrgRole; all_properties: boolean
+  organization: { name: string; subscription?: string; trial_ends_at?: string | null; plan?: string | null } | null
+}
 
 /**
  * The hotels a staff member works on, with their role at each (Stages 18.2–18.3): every hotel of an
@@ -357,12 +362,21 @@ app.get('/me', async (c) => {
     : role
       ? must(await db.from('admins').select('*').eq('id', user.id).single(), 'profile')
       : null
-  let organizations: { id: string; name: string; role: OrgRole }[] | null = null
+  let organizations: { id: string; name: string; role: OrgRole; subscription: string; trial_ends_at: string | null; plan: string | null; locked: boolean }[] | null = null
   let hotels: MemberHotel[] | null = null
   if (role === 'main_admin' || role === 'hotel_admin') {
-    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name)')
+    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name, subscription, trial_ends_at, plan)')
       .eq('user_id', user.id), 'memberships') as unknown as MyMembership[]
-    organizations = mine.map((m) => ({ id: m.organization_id, name: m.organization?.name ?? '', role: m.role })).sort((a, b) => a.name.localeCompare(b.name))
+    // Stage 18.10: each organization's trial, and whether it has run out (Postgres locks it either way).
+    organizations = mine.map((m) => {
+      const o = m.organization
+      const trialEnds = o?.trial_ends_at ?? null
+      const subscription = o?.subscription ?? 'active'
+      return {
+        id: m.organization_id, name: o?.name ?? '', role: m.role, subscription, trial_ends_at: trialEnds, plan: o?.plan ?? null,
+        locked: subscription === 'trial' && !!trialEnds && new Date(trialEnds).getTime() <= Date.now(),
+      }
+    }).sort((a, b) => a.name.localeCompare(b.name))
     if (role === 'hotel_admin') hotels = await memberHotels(db, user.id, mine)
   }
   return c.json(keysToCamel({
@@ -1400,7 +1414,49 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
   return { subject, text, html }
 }
 
-interface OutboxRow { id: string; kind: string; booking_reference: string; to_email: string; payload: Record<string, unknown> }
+interface OutboxRow { id: string; kind: string; booking_reference: string | null; to_email: string; payload: Record<string, unknown> }
+
+const fmtWhen = (d: unknown) => new Date(String(d)).toLocaleString('en-GB', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
+
+/**
+ * Stage 18.10: emails to an organization's owners about its free trial (ending soon, ended, removal soon, removed).
+ * The payload is what sweep_trials stored: organization, trial_ends_at, removal_at, properties [{ name, slug }].
+ */
+export function renderTrialEmail(kind: string, payload: Record<string, unknown>, appUrl = APP_URL()) {
+  const org = String(payload.organization ?? 'your hotel')
+  const props = Array.isArray(payload.properties) ? (payload.properties as { name?: string; slug?: string }[]) : []
+  const sites = props.map((p) => `${p.name ?? ''} (${propertyUrl(p.slug)})`).join(', ')
+  const ends = fmtWhen(payload.trial_ends_at)
+  const removal = fmtWhen(payload.removal_at)
+  let subject: string
+  let lines: string[]
+  let action = 'Subscribe'
+  if (kind === 'trial_ending') {
+    subject = `Your Roomsville free trial ends ${ends}`
+    lines = ['Hello,', `The free trial for ${org} ends on ${ends}.`,
+      'Subscribe before then to keep taking bookings. When the trial ends without a subscription, your booking site is paused.',
+      sites ? `Your booking sites: ${sites}.` : '']
+  } else if (kind === 'trial_ended') {
+    subject = 'Your Roomsville free trial has ended'
+    lines = ['Hello,', `The free trial for ${org} ended on ${ends}, so your booking site is paused and isn't taking bookings.`,
+      `Subscribe to open it again. If you don't, ${org} and its details will be removed on ${removal}.`]
+  } else if (kind === 'trial_removal_soon') {
+    subject = `${org} will be removed on ${removal}`
+    lines = ['Hello,', `Your free trial for ${org} has ended and there is no subscription yet.`,
+      `On ${removal} we will remove ${org}, its properties and their details from Roomsville. Subscribe before then to keep them.`]
+  } else {
+    subject = `${org} has been removed from Roomsville`
+    lines = ['Hello,', `The free trial for ${org} ended without a subscription, so ${org} and its properties have been removed.`,
+      'You are welcome to sign up again whenever you are ready.']
+    action = 'Sign up again'
+  }
+  lines = lines.filter(Boolean)
+  const link = kind === 'trial_removed' ? `${appUrl}/signup` : `${appUrl}/dashboard`
+  const text = [...lines, '', `${action}: ${link}`].join('\n')
+  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
+    `<p><a href="${esc(link)}">${esc(action)}</a></p></div>`
+  return { subject, text, html }
+}
 
 /** Send queued emails: Resend when RESEND_API_KEY is set, otherwise log them (local dev, demo projects). */
 let lastSweep = 0
@@ -1415,8 +1471,47 @@ export async function sweepExpiredHolds(force = false): Promise<number> {
   return Number(must(await admin.rpc('sweep_expired_holds', { p_limit: 100 }), 'expired holds') ?? 0)
 }
 
+/**
+ * Stage 18.10: trial reminders and removal. At most every 10 minutes per instance unless forced. Service role: the
+ * sweep is server-only. For what it removed it also deletes the properties' room photos and the accounts of owners
+ * left with nothing (Auth Admin API; only this server can).
+ */
+let lastTrialSweep = 0
+export interface TrialSweep { reminded: number; ended: number; warned: number; held: number; removed: number; removedHotels: number; removedAccounts: number }
+export async function sweepTrials(force = false): Promise<TrialSweep | null> {
+  if (!force && Date.now() - lastTrialSweep < 600_000) return null
+  lastTrialSweep = Date.now()
+  const r = must(await admin.rpc('sweep_trials', { p_limit: 50 }), 'trials') as unknown as {
+    reminded: number; ended: number; warned: number; held: number; removed: number; removed_hotels: string[]; removed_owners: string[]
+  }
+  for (const hotelId of r.removed_hotels ?? []) {
+    try {
+      const bucket = admin.storage.from('room-images')
+      const folders = must(await bucket.list(hotelId, { limit: 1000 }), 'photos') as unknown as { name: string; id: string | null }[]
+      const paths: string[] = []
+      for (const f of folders) {
+        if (f.id) { paths.push(`${hotelId}/${f.name}`); continue }
+        const files = must(await bucket.list(`${hotelId}/${f.name}`, { limit: 1000 }), 'photos') as unknown as { name: string }[]
+        paths.push(...files.map((x) => `${hotelId}/${f.name}/${x.name}`))
+      }
+      if (paths.length) must(await bucket.remove(paths), 'photos')
+    } catch (e) {
+      console.error('Photos of a removed property were not deleted', hotelId, e)
+    }
+  }
+  let removedAccounts = 0
+  for (const userId of r.removed_owners ?? []) {
+    const res = await admin.auth.admin.deleteUser(userId)
+    if (res.error) console.error('Account of a removed organization was not deleted', userId, res.error.message)
+    else removedAccounts++
+  }
+  return { reminded: r.reminded, ended: r.ended, warned: r.warned, held: r.held, removed: r.removed,
+    removedHotels: r.removed_hotels?.length ?? 0, removedAccounts }
+}
+
 export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logged: number; failed: number }> {
   await sweepExpiredHolds().catch((e) => console.error('Hold sweep failed', e))
+  await sweepTrials().catch((e) => console.error('Trial sweep failed', e))
   // Service role: the outbox is server-only (guests and staff can read their own rows at most).
   const rows = must(await admin.rpc('claim_emails', { p_limit: limit }), 'emails') as unknown as OutboxRow[]
   const out = { sent: 0, logged: 0, failed: 0 }
@@ -1425,12 +1520,17 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
     let providerId: string | null = null
     let error: string | null = null
     try {
-      const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
-      if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
-      // A fresh manage link for this email (Stage 18.7). Service role: links are issued only by this server.
-      const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
-      if (token.error) console.error('Manage link not issued', token.error.message)
-      const mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null)
+      let mail: { subject: string; text: string; html: string }
+      if (row.kind.startsWith('trial_')) {
+        mail = renderTrialEmail(row.kind, row.payload ?? {})
+      } else {
+        const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
+        if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
+        // A fresh manage link for this email (Stage 18.7). Service role: links are issued only by this server.
+        const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
+        if (token.error) console.error('Manage link not issued', token.error.message)
+        mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null)
+      }
       const key = env('RESEND_API_KEY')
       if (!key) {
         console.log(`[email:logged] to=${row.to_email} subject="${mail.subject}"\n${mail.text}`)
@@ -1525,8 +1625,9 @@ app.post('/admin/outbox/run', async (c) => {
   await requireMainAdmin(c, 'run the refund and email queues')
   const refunds = await processRefunds(50)
   const expiredHolds = await sweepExpiredHolds(true)
+  const trials = await sweepTrials(true)
   const emails = await sendQueuedEmails(50)
-  return c.json({ refunds, emails, expiredHolds, emailMode: emailMode() })
+  return c.json({ refunds, emails, expiredHolds, trials, emailMode: emailMode() })
 })
 
 /** Reopen a confirmation: ?reference=RV-…&email=… (email optional for the signed-in guest who booked). */
@@ -1615,6 +1716,25 @@ app.post('/admin/properties/:id/status', async (c) => {
   }, ['status'])
   const res = await db.rpc('admin_set_property_status', { p_hotel: id, p_status: body.status, p_reason: body.reason ?? null })
   return c.json(keysToCamel(must(res, 'property')))
+})
+
+/**
+ * Stage 18.10: the super admin marks an organization subscribed ({ action: 'activate', plan }) or gives it more
+ * trial ({ action: 'extend', days }). As the caller: Postgres checks it is the super admin.
+ */
+app.post('/admin/organizations/:id/subscription', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Organization id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'change subscriptions')
+  const body = await readFields(c, {
+    action: { kind: 'enum', values: ['activate', 'extend'] },
+    plan: { kind: 'enum', values: ['starter', 'group', 'enterprise'] },
+    days: { kind: 'int', min: 1, max: 90, nullable: true },
+  }, ['action'])
+  if (body.action === 'activate' && !body.plan) throw new ApiError(400, 'Pick a plan: starter, group or enterprise')
+  if (body.action === 'extend' && !body.days) throw new ApiError(400, 'Say how many days to extend the trial by (1 to 90)')
+  const res = await db.rpc('admin_set_subscription', { p_organization: id, p_action: body.action, p_plan: body.plan ?? null, p_days: body.days ?? null })
+  return c.json(keysToCamel(must(res, 'subscription')))
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
