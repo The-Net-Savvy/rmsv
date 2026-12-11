@@ -5,13 +5,14 @@
  * In demo mode the property is added (inactive) to the demo catalogue and the email is logged.
  */
 import { latency } from './api'
+import { readDemoSettings } from './demo-admin'
 import { demoAddPendingHotel, demoCatalog } from './content-api'
 import { logDemoEmail } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
 
-/** Mirrors app.reserved_slugs() in supabase/migrations/20261210180000_owner_signup.sql. */
-export const RESERVED_SLUGS = ['www', 'app', 'admin', 'api', 'partners', 'help', 'blog', 'mail', 'hotels', 'book', 'for-hotels']
+import { RESERVED_SLUGS } from './tenant'
+export { RESERVED_SLUGS }
 
 export type SlugReason = 'invalid' | 'reserved' | 'taken'
 export const SLUG_MESSAGE: Record<SlugReason, string> = {
@@ -69,6 +70,12 @@ export function validateOwnerSignup(f: OwnerSignupInput): string | null {
   return null
 }
 
+/** Stage 18.6: may owners sign up here? Off on a single hotel group's own site (platform setting owner_signup). */
+export async function ownerSignupOpen(): Promise<boolean> {
+  if (!isSupabaseConfigured) return readDemoSettings().ownerSignup !== 'off'
+  return (await fetchAPI<{ ownerSignup?: boolean }>('/config', { timeoutMs: 8000 })).ownerSignup !== false
+}
+
 export interface OwnerSignupResult { email: string; slug: string; needsConfirmation: boolean }
 
 export async function signUpOwner(f: OwnerSignupInput): Promise<OwnerSignupResult> {
@@ -86,6 +93,7 @@ export async function signUpOwner(f: OwnerSignupInput): Promise<OwnerSignupResul
     }
   }
   await latency(null)
+  if (readDemoSettings().ownerSignup === 'off') throw new ApiRequestError(403, 'Hotel sign-ups are closed on this site')
   demoAddPendingHotel({ name: body.propertyName, slug: body.slug, city: body.city, country: body.country, currency: body.currency })
   logDemoEmail(body.email, 'Confirm your email to finish signing up', [
     `Hi ${body.fullName},`, '',

@@ -7,6 +7,7 @@ import './lib/theme-tokens' // apply the cached brand colours before first rende
 import { BrandWebsiteProvider } from './lib/site'
 import { AppToaster } from './components/AppToaster'
 import { SeedLoader } from './components/SeedLoader'
+import { SiteGate } from './components/public/SiteGate'
 import { queryClient, router } from './router'
 import './styles.css'
 
@@ -28,7 +29,9 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrandWebsiteProvider>
-        <RouterProvider router={router} />
+        <SiteGate>
+          <RouterProvider router={router} />
+        </SiteGate>
       </BrandWebsiteProvider>
       <AppToaster />
       <SeedLoader />

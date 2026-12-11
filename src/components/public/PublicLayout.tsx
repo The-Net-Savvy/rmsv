@@ -10,6 +10,7 @@ import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
 import { useSite } from '../../lib/site'
 import { SmartLink } from './SmartLink'
+import { isCataloguePath, site as tenant } from '../../lib/tenant'
 
 const PROMO_KEY = 'roomsville:promo:dismissed'
 
@@ -19,6 +20,8 @@ function PromoBanner() {
   const promo = site.promo
   const [dismissed, setDismissed] = useState(() => { try { return Number(localStorage.getItem(PROMO_KEY)) || 0 } catch { return 0 } })
   if (!promo.enabled || !promo.message.trim() || dismissed >= promo.version) return null
+  // A promo for the all-hotels catalogue has nothing to point at where it is off (Stage 18.6).
+  if (!tenant.catalogue && promo.linkHref && isCataloguePath(promo.linkHref)) return null
   return (
     <div className="bg-primary text-white">
       <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2 text-sm sm:px-8">
@@ -57,7 +60,7 @@ export function PublicLayout() {
       <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto"><Logo /></Link>
-          <nav aria-label="Main" className="flex items-center gap-1">
+          {tenant.catalogue && <nav aria-label="Main" className="flex items-center gap-1">
             <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>
             <Link to="/compare" className={navLink} aria-label={`Compare rooms${comparing.length ? ` (${comparing.length})` : ''}`}>
               <Rows3 className="size-4" /><span className="hidden sm:inline">Compare</span><Count n={comparing.length} />
@@ -65,7 +68,7 @@ export function PublicLayout() {
             <Link to="/wishlist" className={navLink} aria-label={`Wishlist${saved.length ? ` (${saved.length})` : ''}`}>
               <Heart className="size-4" /><span className="hidden sm:inline">Wishlist</span><Count n={saved.length} />
             </Link>
-          </nav>
+          </nav>}
           {/* On phones a signed-in guest has the bell instead; the theme is also under Account → Settings. */}
           <ThemeToggle className={user ? 'max-sm:hidden' : undefined} />
           {user && <NotificationBell allTo="/account/notifications" />}
@@ -94,7 +97,14 @@ function Footer() {
   const col = 'space-y-2 text-sm'
   const a = 'text-muted hover:text-strong'
   const { site } = useSite()
-  const { footer, contact } = site
+  const { footer: all, contact } = site
+  // Where the all-hotels catalogue is off (Stage 18.6), its links are left out of the footer.
+  const keep = (l: { href: string }) => tenant.catalogue || !isCataloguePath(l.href)
+  const footer = {
+    ...all,
+    columns: all.columns.map((c) => ({ ...c, links: c.links.filter(keep) })).filter((c) => c.links.length > 0),
+    bottomLinks: all.bottomLinks.filter(keep),
+  }
   const hasContact = !!(contact.email || contact.phone || contact.address)
   const cols = footer.columns.length + (hasContact ? 1 : 0)
   return (

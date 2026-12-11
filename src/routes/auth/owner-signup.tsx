@@ -1,10 +1,12 @@
 import { useEffect, useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, Check, Loader2, MailCheck, X } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
+import { ArrowRight, Check, Loader2, Lock, MailCheck, X } from 'lucide-react'
 import { Button, ErrorNote, Field, Input, Select } from '../../components/ui'
-import { checkSlug, signUpOwner, slugShapeProblem, SLUG_MESSAGE, toSlug, validateOwnerSignup, type OwnerSignupInput, type SlugCheck } from '../../lib/signup-api'
+import { checkSlug, ownerSignupOpen, signUpOwner, slugShapeProblem, SLUG_MESSAGE, toSlug, validateOwnerSignup, type OwnerSignupInput, type SlugCheck } from '../../lib/signup-api'
 import { isSupabaseConfigured } from '../../lib/supabase'
 import { CURRENCIES } from '../../lib/utils'
+import { site } from '../../lib/tenant'
 import { AuthShell, InfoNote } from './AuthShell'
 
 const EMPTY: OwnerSignupInput = {
@@ -22,6 +24,8 @@ export function OwnerSignupPage() {
   const [error, setError] = useState<string | null>(null)
   const [sent, setSent] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
+  // A single hotel group's own site may close sign-ups (Stage 18.6); the server refuses them too.
+  const open = useQuery({ queryKey: ['owner-signup-open'], queryFn: ownerSignupOpen, staleTime: 60_000 })
 
   const set = <K extends keyof OwnerSignupInput>(k: K) => (e: { target: { value: string } }) =>
     setForm((f) => ({ ...f, [k]: e.target.value, ...(k === 'propertyName' && !slugEdited ? { slug: toSlug(e.target.value) } : {}) }))
@@ -74,6 +78,18 @@ export function OwnerSignupPage() {
     )
   }
 
+  if (open.data === false) {
+    return (
+      <AuthShell variant="staff" title="Sign-ups are closed" subtitle="This site doesn't take new hotels.">
+        <div className="flex flex-col items-center gap-4 text-center">
+          <span className="grid size-14 place-items-center rounded-2xl bg-surface-2 text-muted"><Lock className="size-7" /></span>
+          <p className="text-sm text-muted">If you work at a hotel here, ask its owner to add you to the team.</p>
+          <Link to="/admin/login" search={{}} className="font-semibold text-primary hover:underline">Staff sign-in</Link>
+        </div>
+      </AuthShell>
+    )
+  }
+
   const slugOk = slugState && slugState !== 'checking' && slugState.available
   const slugBad = slugState && slugState !== 'checking' && !slugState.available
 
@@ -112,7 +128,9 @@ export function OwnerSignupPage() {
           <Field label="Property name">
             <Input required value={form.propertyName} onChange={set('propertyName')} placeholder="Sunrise Lekki" maxLength={120} />
           </Field>
-          <Field label="Web address" hint="Lowercase letters, numbers and hyphens. This becomes your booking site's address.">
+          <Field label="Web address" hint={site.root
+            ? `Lowercase letters, numbers and hyphens. Guests will book at ${form.slug || 'your-hotel'}.${site.root}.`
+            : "Lowercase letters, numbers and hyphens. This becomes your booking site's address."}>
             <Input
               required value={form.slug} maxLength={63} placeholder="sunrise-lekki" aria-invalid={slugBad || undefined} aria-describedby="slug-status"
               onChange={(e) => { setSlugEdited(true); setForm((f) => ({ ...f, slug: e.target.value.toLowerCase().replace(/\s+/g, '-') })) }}

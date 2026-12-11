@@ -3,6 +3,7 @@ import { BedDouble, Check, Maximize2, Plus, Rows3, Users } from 'lucide-react'
 import { Img, Modal } from '../ui'
 import { ImageSlider } from '../shared'
 import { useCompare } from '../../lib/compare'
+import { site } from '../../lib/tenant'
 import type { StaySearch } from '../../lib/search'
 import type { PublicRoomType, Stay } from '../../lib/types'
 import { cn, money, nightsBetween } from '../../lib/utils'
@@ -26,6 +27,7 @@ export function AvailabilityBadge({ type, stay, className }: { type: PublicRoomT
 export function CompareToggle({ type, className }: { type: Pick<PublicRoomType, 'id' | 'name'>; className?: string }) {
   const { has, toggle } = useCompare()
   const on = has(type.id)
+  if (!site.catalogue) return null // comparing belongs to the all-hotels catalogue (Stage 18.6)
   return (
     <button type="button" aria-pressed={on} onClick={() => toggle(type.id, type.name)}
       className={cn('inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition',

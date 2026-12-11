@@ -161,7 +161,8 @@ site_url = "http://localhost:5173"
 # external_url = ""
 # A list of *exact* URLs that auth providers are permitted to redirect to post authentication.
 # Email links and OAuth return to /auth/callback on the Vite dev server (Stage 4).
-additional_redirect_urls = ["http://localhost:5173/**", "http://127.0.0.1:5173/**"]
+# Stage 18.6: every *.localhost:5173 address too (app., admin. and each property's subdomain).
+additional_redirect_urls = ["http://localhost:5173/**", "http://127.0.0.1:5173/**", "http://*.localhost:5173/**"]
 # How long tokens are valid for, in seconds. Defaults to 3600 (1 hour), maximum 604,800 (1 week).
 jwt_expiry = 3600
 # JWT issuer URL. If not set, defaults to auth.external_url.

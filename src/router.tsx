@@ -5,6 +5,8 @@ import {
 import { customerAuth, staffAuth } from './lib/auth'
 import { ApiRequestError } from './lib/http'
 import { LandingPage } from './routes/landing'
+import { MarketingPage } from './routes/marketing'
+import { hrefOn, site } from './lib/tenant'
 import { PublicLayout } from './components/public/PublicLayout'
 import { HotelsPage as PublicHotelsPage } from './routes/public/hotels'
 import { HotelPage } from './routes/public/hotel'
@@ -66,14 +68,50 @@ const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
 
 // --- public site (header, footer, promo banner) ---------------------------------------
 
-const publicRoute = createRoute({ getParentRoute: () => rootRoute, id: '_public', component: PublicLayout })
+/**
+ * Stage 18.6: send this request to another kind of address (SaaS mode only). A full page load: each address
+ * is its own site with its own sessions.
+ */
+function leaveFor(target: Parameters<typeof hrefOn>[0], href: string): Promise<never> {
+  window.location.replace(hrefOn(target, href))
+  return new Promise<never>(() => {})
+}
+/** Staff pages live on app.<root> (and admin.<root>); guest pages on the marketing and property sites. */
+const staffOnly = ({ location }: { location: { href: string } }) => (site.staffArea ? undefined : leaveFor('app', location.href))
+const guestsOnly = ({ location }: { location: { href: string } }) => (site.guestArea ? undefined : leaveFor('marketing', location.href))
 
-const landingRoute = createRoute({ getParentRoute: () => publicRoute, path: '/', component: LandingPage })
+const publicRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  id: '_public',
+  beforeLoad: ({ location }) => {
+    if (site.guestArea) return
+    if (location.pathname === '/') throw redirect({ to: '/dashboard' })
+    return leaveFor('marketing', location.href)
+  },
+  component: PublicLayout,
+})
+
+/** Home: the property's own page on {slug}.<root>, the Roomsville placeholder on the root, else the catalogue home. */
+const landingRoute = createRoute({
+  getParentRoute: () => publicRoute,
+  path: '/',
+  validateSearch: parseStaySearch,
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient: qc }, deps }) =>
+    site.kind === 'property' && site.slug ? qc.ensureQueryData(publicHotelQuery(site.slug, stayFromSearch(deps))) : undefined,
+  component: site.kind === 'property' ? function PropertyHome() { return <HotelPage slug={site.slug!} /> }
+    : site.kind === 'marketing' ? MarketingPage : LandingPage,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
+})
+
+/** The all-hotels catalogue is single-tenant only (until the Phase 2 marketplace): elsewhere these go home. */
+const catalogueOnly = () => { if (!site.catalogue) throw redirect({ to: '/' }) }
 
 const publicHotelsRoute = createRoute({
   getParentRoute: () => publicRoute,
   path: '/hotels',
   validateSearch: parseHotelsSearch,
+  beforeLoad: catalogueOnly,
   component: PublicHotelsPage,
 })
 
@@ -81,6 +119,12 @@ const publicHotelRoute = createRoute({
   getParentRoute: () => publicRoute,
   path: '/hotels/$slug',
   validateSearch: parseStaySearch,
+  // A hotel's page is its own site in SaaS mode: this one's home, or the other property's address.
+  beforeLoad: ({ params, search, location }) => {
+    if (site.catalogue) return
+    if (site.kind === 'property' && params.slug === site.slug) throw redirect({ to: '/', search })
+    return leaveFor({ slug: params.slug }, `/${location.searchStr}`)
+  },
   loaderDeps: ({ search }) => search,
   loader: ({ context: { queryClient: qc }, params, deps }) =>
     qc.ensureQueryData(publicHotelQuery(params.slug, stayFromSearch(deps))),
@@ -93,14 +137,18 @@ const publicRoomRoute = createRoute({
   path: '/rooms/$roomTypeId',
   validateSearch: parseStaySearch,
   loaderDeps: ({ search }) => search,
-  loader: ({ context: { queryClient: qc }, params, deps }) =>
-    qc.ensureQueryData(roomTypeQuery(params.roomTypeId, stayFromSearch(deps))),
+  loader: async ({ context: { queryClient: qc }, params, deps, location }) => {
+    const room = await qc.ensureQueryData(roomTypeQuery(params.roomTypeId, stayFromSearch(deps)))
+    // In SaaS mode a room is shown only on its own property's site.
+    if (!site.catalogue && room.hotel.slug !== site.slug) return leaveFor({ slug: room.hotel.slug }, location.href)
+    return room
+  },
   component: RoomPage,
   errorComponent: ({ error }) => <ListingMissing error={error} noun="room" />,
 })
 
-const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', component: ComparePage })
-const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', component: WishlistPage })
+const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', beforeLoad: catalogueOnly, component: ComparePage })
+const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', beforeLoad: catalogueOnly, component: WishlistPage })
 
 /** The booking page for a hold: `/book?hold=<hold group>`. */
 const bookRoute = createRoute({
@@ -134,7 +182,8 @@ const loginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
   validateSearch: redirectSearch,
-  beforeLoad: async ({ search }) => {
+  beforeLoad: async ({ search, location }) => {
+    await guestsOnly({ location })
     await customerAuth.ready()
     if (customerAuth.user) throw redirect({ to: search.redirect ?? '/account' })
   },
@@ -145,14 +194,15 @@ const registerRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/register',
   validateSearch: redirectSearch,
-  beforeLoad: async ({ search }) => {
+  beforeLoad: async ({ search, location }) => {
+    await guestsOnly({ location })
     await customerAuth.ready()
     if (customerAuth.user) throw redirect({ to: search.redirect ?? '/account' })
   },
   component: RegisterPage,
 })
 
-const forgotPasswordRoute = createRoute({ getParentRoute: () => rootRoute, path: '/forgot-password', component: ForgotPasswordPage })
+const forgotPasswordRoute = createRoute({ getParentRoute: () => rootRoute, path: '/forgot-password', beforeLoad: guestsOnly, component: ForgotPasswordPage })
 
 const resetPasswordRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -190,7 +240,8 @@ const adminLoginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin/login',
   validateSearch: (s: Record<string, unknown>): { verified?: boolean } => (s.verified === 1 || s.verified === '1' || s.verified === true ? { verified: true } : {}),
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
+    await staffOnly({ location })
     await staffAuth.ready()
     if (staffAuth.user) throw redirect({ to: '/dashboard' })
   },
@@ -201,7 +252,8 @@ const adminLoginRoute = createRoute({
 const ownerSignupRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/signup',
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
+    await staffOnly({ location })
     await staffAuth.ready()
     if (staffAuth.user) throw redirect({ to: '/dashboard' })
   },
@@ -211,7 +263,8 @@ const ownerSignupRoute = createRoute({
 const dashboardRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/dashboard',
-  beforeLoad: async () => {
+  beforeLoad: async ({ location }) => {
+    await staffOnly({ location })
     await staffAuth.ready()
     if (!staffAuth.user) throw redirect({ to: '/admin/login' })
   },
@@ -358,13 +411,17 @@ const brandContentRoute = createRoute({
 const adminBrandContentRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin/brand-content',
-  beforeLoad: ({ search }) => { throw redirect({ to: '/dashboard/brand-content', search: search as never }) },
+  beforeLoad: async ({ search, location }) => {
+    await staffOnly({ location })
+    throw redirect({ to: '/dashboard/brand-content', search: search as never })
+  },
 })
 
 /** Staff invite emails land here (the staff client reads the invite session from the URL). */
 const acceptInviteRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin/accept-invite',
+  beforeLoad: staffOnly,
   component: AcceptInvitePage,
 })
 

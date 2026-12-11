@@ -44,6 +44,24 @@ const SERVICE_KEY = env('SUPABASE_SERVICE_ROLE_KEY') ?? firstKey('SUPABASE_SECRE
 const ALLOWED_ORIGINS = (env('ALLOWED_ORIGINS') ?? 'http://localhost:5173,http://127.0.0.1:5173')
   .split(',').map((o) => o.trim()).filter(Boolean)
 
+/**
+ * Stage 18.6: with ROOT_DOMAIN set (e.g. roomsville.com, or localhost:5173 locally) Roomsville runs as a SaaS:
+ * the marketing site on the root, staff on app.<root>, each property on <slug>.<root>. Without it, one site at
+ * PUBLIC_SITE_URL serves everything (single-tenant, as before). Local roots (localhost, *.localhost) use http.
+ */
+export function rootDomain(): string | null {
+  const r = (env('ROOT_DOMAIN') ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '')
+  return r || null
+}
+const schemeFor = (host: string) => (/^(localhost|127\.0\.0\.1)(:|$)|\.localhost(:|$)/.test(host) ? 'http' : 'https')
+/** Where an origin is one of this deployment's own addresses: the root or any subdomain of it. */
+export function ownOrigin(origin: string, root = rootDomain()): boolean {
+  if (!root) return false
+  const m = /^(https?):\/\/([a-z0-9.-]+(?::\d+)?)$/.exec(origin.toLowerCase())
+  if (!m || m[1] !== schemeFor(root)) return false
+  return m[2] === root || (m[2]!.endsWith(`.${root}`) && /^[a-z0-9-]+$/.test(m[2]!.slice(0, -root.length - 1)))
+}
+
 const noSession = { auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false } }
 /** Bypasses RLS. Only for work the caller can't do as themselves. */
 const admin = createClient(SUPABASE_URL, SERVICE_KEY, noSession)
@@ -127,6 +145,7 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO02':
     case 'RVO03':
     case 'RVO04': return new ApiError(409, err.message ?? 'That property change is not possible')
+    case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
     // and built-in pages that keep their address. Too many contact messages is a 429.
@@ -249,7 +268,7 @@ const safeLike = (s: string) => s.replace(/[%_,()*\\"]/g, ' ').trim()
 const app = new Hono().basePath('/server')
 
 app.use('*', cors({
-  origin: (origin) => (ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin) ? origin : null),
+  origin: (origin) => (ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin) || ownOrigin(origin) ? origin : null),
   allowHeaders: ['authorization', 'apikey', 'content-type', 'x-client-info'],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   maxAge: 86400,
@@ -343,6 +362,18 @@ async function slugCheck(slug: string) {
 }
 
 /** Is a property address free? (For the signup form; anyone may ask.) */
+/**
+ * Stage 18.6: what a property address shows. { slug, name, status: active | pending | suspended }, or 404 for an
+ * address no property uses. Public: whether an address is taken was already public (/signup/slug).
+ */
+app.get('/site/:slug', async (c) => {
+  const slug = c.req.param('slug').toLowerCase()
+  if (slug.length > 63 || !SLUG.test(slug)) throw new ApiError(404, 'No property uses this address')
+  const row = must(await clientFor().rpc('site_status', { p_slug: slug }), 'property') as Row | null
+  if (!row) throw new ApiError(404, 'No property uses this address')
+  return c.json(keysToCamel(row))
+})
+
 app.get('/signup/slug/:slug', async (c) => {
   const slug = c.req.param('slug')
   if (slug.length > 100) throw new ApiError(400, 'That address is too long')
@@ -380,6 +411,7 @@ app.post('/signup/owner', async (c) => {
   const currency = f.currency ? String(f.currency).toUpperCase() : 'USD'
   if (!/^[A-Z]{3}$/.test(currency)) throw new ApiError(400, '"currency" must be a 3-letter code like USD')
 
+  if ((await readConfig(clientFor())).ownerSignup === 'off') throw new ApiError(403, 'Hotel sign-ups are closed on this site')
   const check = await slugCheck(slug)
   if (!check.available) throw new ApiError(check.reason === 'invalid' ? 400 : 409, SLUG_REASON[check.reason ?? 'invalid'])
   // Whether the email is already an account needs the service role (auth.users isn't readable otherwise).
@@ -390,7 +422,7 @@ app.post('/signup/owner', async (c) => {
   const { data, error } = await clientFor().auth.signUp({
     email, password,
     options: {
-      emailRedirectTo: `${SITE_URL()}/admin/login?verified=1`,
+      emailRedirectTo: `${APP_URL()}/admin/login?verified=1`,
       data: {
         signup: 'owner', full_name: f.fullName, organization_name: f.organizationName ?? null, property_name: f.propertyName,
         slug, city: f.city, country: f.country, phone: f.phone ?? null, currency,
@@ -401,6 +433,7 @@ app.post('/signup/owner', async (c) => {
     const status = (error as { status?: number }).status
     if (status === 429 || /rate limit/i.test(error.message)) throw new ApiError(429, 'Too many sign-up emails were sent just now. Wait a few minutes, then try again.')
     if (/password/i.test(error.message)) throw new ApiError(400, error.message)
+    if (/closed on this site/i.test(error.message)) throw new ApiError(403, 'Hotel sign-ups are closed on this site')
     if (/already registered|already exists/i.test(error.message)) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your hotel.')
     // Postgres refused the signup (create_owner_signup): most likely the address was taken a moment ago.
     const again = await slugCheck(slug)
@@ -1267,6 +1300,13 @@ async function refundEvent(kind: string, data: RefundEventData | undefined) {
 // Emails ------------------------------------------------------------------------------------------
 
 const SITE_URL = () => (env('PUBLIC_SITE_URL') ?? 'http://localhost:5173').replace(/\/$/, '')
+/** Staff links (sign-up confirmation, invites): app.<root> in SaaS mode, else the one site. */
+const APP_URL = () => { const r = rootDomain(); return r ? `${schemeFor(r)}://app.${r}` : SITE_URL() }
+/** A property's own booking site: <slug>.<root> in SaaS mode, else the one site. */
+export const propertyUrl = (slug: string | null | undefined) => {
+  const r = rootDomain()
+  return r && slug && SLUG.test(slug) ? `${schemeFor(r)}://${slug}.${r}` : SITE_URL()
+}
 const EMAIL_FROM = () => env('EMAIL_FROM') ?? 'Roomsville <onboarding@resend.dev>'
 export function emailMode(): 'resend' | 'log' {
   return env('RESEND_API_KEY') ? 'resend' : 'log'
@@ -1284,13 +1324,13 @@ const fmtDay = (d: unknown) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en
 
 export interface EmailBooking {
   reference: string; references: string[]; status: string; payment_status: string; payment_method: string | null
-  hotel: { name: string; check_in_time: string | null }; room_type: { name: string }
+  hotel: { name: string; slug?: string; check_in_time: string | null }; room_type: { name: string }
   check_in: string; check_out: string; rooms: number; total: number; currency: string
   guest: { name: string }; cancellation?: { free_until?: string; late_refund_percent?: number }
 }
 
 /** Subject, HTML and text for one outbox email. The link never carries the guest's email. */
-export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = SITE_URL()) {
+export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = propertyUrl(b.hotel.slug)) {
   const link = `${siteUrl}/booking/${encodeURIComponent(b.reference)}`
   const refs = b.references?.length ? b.references.join(', ') : b.reference
   const stay = `${fmtDay(b.check_in)} to ${fmtDay(b.check_out)} · ${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}`
@@ -1438,7 +1478,7 @@ app.get('/bookings/lookup', async (c) => {
 
 // --- platform settings ------------------------------------------------------------------------
 
-const CONFIG_KEYS = ['hold_minutes', 'online_payments', 'contact_email', 'contact_phone', 'contact_address'] as const
+const CONFIG_KEYS = ['hold_minutes', 'online_payments', 'owner_signup', 'contact_email', 'contact_phone', 'contact_address'] as const
 
 async function readConfig(db: SupabaseClient) {
   const rows = must(await db.from('app_config').select('key, value').in('key', [...CONFIG_KEYS]), 'settings') as { key: string; value: unknown }[]
@@ -1447,18 +1487,19 @@ async function readConfig(db: SupabaseClient) {
   return {
     holdMinutes: Number(get('hold_minutes') ?? 15),
     onlinePayments: get('online_payments') === 'off' ? 'off' as const : 'on' as const,
+    ownerSignup: get('owner_signup') === 'off' ? 'off' as const : 'on' as const,
     contact: { email: text('contact_email'), phone: text('contact_phone'), address: text('contact_address') },
   }
 }
 
 /**
- * Settings guests may see: { holdMinutes, onlinePayment, email, contact }. onlinePayment is how this
+ * Settings guests may see: { holdMinutes, onlinePayment, email, contact, ownerSignup }. onlinePayment is how this
  * server takes Pay now (paystack | simulated), or null when it isn't set up or the main admin has
  * switched it off for now.
  */
 app.get('/config', async (c) => {
   const cfg = await readConfig(clientFor())
-  return c.json({ holdMinutes: cfg.holdMinutes, onlinePayment: cfg.onlinePayments === 'off' ? null : paymentMode(), email: emailMode(), contact: cfg.contact })
+  return c.json({ holdMinutes: cfg.holdMinutes, onlinePayment: cfg.onlinePayments === 'off' ? null : paymentMode(), email: emailMode(), contact: cfg.contact, ownerSignup: cfg.ownerSignup === 'on' })
 })
 
 /** Platform settings for the staff settings page (everyone on the team reads; the main admin edits). */
@@ -1473,6 +1514,7 @@ app.patch('/admin/config', async (c) => {
   const body = await readFields(c, {
     holdMinutes: { kind: 'int', min: 1, max: 60 },
     onlinePayments: { kind: 'enum', values: ['on', 'off'] },
+    ownerSignup: { kind: 'enum', values: ['on', 'off'] },
     contactEmail: { kind: 'text', max: 200 },
     contactPhone: { kind: 'text', max: 40 },
     contactAddress: { kind: 'text', max: 300 },
@@ -1480,7 +1522,7 @@ app.patch('/admin/config', async (c) => {
   if (typeof body.contactEmail === 'string' && body.contactEmail && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(body.contactEmail)) {
     throw new ApiError(400, '"contactEmail" must be an email address')
   }
-  const keyOf: Record<string, string> = { holdMinutes: 'hold_minutes', onlinePayments: 'online_payments', contactEmail: 'contact_email', contactPhone: 'contact_phone', contactAddress: 'contact_address' }
+  const keyOf: Record<string, string> = { holdMinutes: 'hold_minutes', onlinePayments: 'online_payments', ownerSignup: 'owner_signup', contactEmail: 'contact_email', contactPhone: 'contact_phone', contactAddress: 'contact_address' }
   for (const [field, value] of Object.entries(body)) {
     const res = await db.from('app_config').update({ value }).eq('key', keyOf[field]!).select('key').maybeSingle()
     if (!must(res, 'settings')) throw new ApiError(404, `The ${keyOf[field]} setting is missing: run the migrations`)
@@ -2088,7 +2130,7 @@ function orgIdOf(v: unknown): string | undefined {
   if (typeof v !== 'string' || !UUID.test(v)) throw new ApiError(400, '"organizationId" must be an organization id')
   return v
 }
-const inviteRedirect = () => `${SITE_URL()}/admin/accept-invite`
+const inviteRedirect = () => `${APP_URL()}/admin/accept-invite`
 
 /** The organizations whose team the caller runs: every one for the super admin, else those they own. Read as the caller. */
 async function teamOrganizations(db: SupabaseClient, userId: string, role: Role): Promise<{ id: string; name: string }[]> {

@@ -2091,6 +2091,41 @@ w185 = await submit185(owner184)
 check('a live property is not submitted again (RVO04)', !w185.ok && w185.code === 'RVO04', w185.code)
 await db.query(`update hotels set status = 'pending' where id = $1`, [hotel184])
 
+// --- Stage 18.6: property addresses and single-tenant hosting -------------------------------------
+const site186 = async (role, slug) => attempt(role, null, `select site_status($1) s`, [slug])
+let w186 = await site186('anon', 'harbour-house-valletta')
+check('site_status: a live property opens its booking site (anyone may ask)', w186.ok && w186.rows[0].s?.status === 'active'
+  && w186.rows[0].s?.name === 'Harbour House Valletta', JSON.stringify(w186))
+w186 = await site186('anon', 'sunrise-lekki')
+check('… a property still being set up is "coming soon" (pending, with the name it chose)', w186.ok && w186.rows[0].s?.status === 'pending'
+  && w186.rows[0].s?.name === 'Sunrise Lekki', JSON.stringify(w186))
+await db.query(`update hotels set status = 'suspended' where id = $1`, [valletta.id])
+w186 = await site186('authenticated', 'harbour-house-valletta')
+check('… a suspended one says so', w186.ok && w186.rows[0].s?.status === 'suspended', JSON.stringify(w186))
+await db.query(`update hotels set status = 'active' where id = $1`, [valletta.id])
+w186 = await site186('anon', 'no-such-hotel')
+check('… an address no property uses is null (a 404)', w186.ok && w186.rows[0].s === null, JSON.stringify(w186))
+w186 = await site186('anon', '  Harbour-House-Valletta ')
+check('… case and spaces are ignored', w186.ok && w186.rows[0].s?.slug === 'harbour-house-valletta', JSON.stringify(w186))
+w186 = await site186('anon', 'sunrise-lekki')
+check('… and it reveals nothing else (slug, name, status only)', w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'name,slug,status', JSON.stringify(w186))
+
+check('owner sign-up is open by default (owner_signup = "on")', (await one(`select value #>> '{}' v from app_config where key = 'owner_signup'`))?.v === 'on')
+w186 = await attempt('postgres', null, `update app_config set value = '"maybe"' where key = 'owner_signup'`)
+check('… only "on" or "off" is allowed', !w186.ok && w186.code === '23514', w186.code)
+w186 = await attempt('authenticated', U.ekoAdmin, `update app_config set value = '"off"' where key = 'owner_signup' returning key`)
+check("… staff other than the main admin can't change it", !w186.ok || w186.rows.length === 0, JSON.stringify(w186))
+await db.query(`update app_config set value = '"off"' where key = 'owner_signup'`)
+const closed186 = await signup184('00000000-0000-4000-8000-000000018601', 'closed@sunrise.test', meta184({ slug: 'closed-signup', property_name: 'Closed' }))
+check('with sign-up "off" Postgres refuses the owner account itself (RVO05)', !closed186.ok && closed186.code === 'RVO05', JSON.stringify(closed186))
+check('… and nothing was created', (await one(`select count(*)::int n from hotels where slug = 'closed-signup'`)).n === 0
+  && (await one(`select count(*)::int n from auth.users where email = 'closed@sunrise.test'`)).n === 0)
+const guest186 = await signup184('00000000-0000-4000-8000-000000018602', 'guest186@example.com', JSON.stringify({ full_name: 'Guest' }))
+check('… guests still register as usual', guest186.ok, JSON.stringify(guest186))
+await db.query(`update app_config set value = '"on"' where key = 'owner_signup'`)
+const open186 = await signup184('00000000-0000-4000-8000-000000018603', 'open@sunrise.test', meta184({ slug: 'open-signup', property_name: 'Open' }))
+check('… and with "on" owners sign up again', open186.ok && (await one(`select status from hotels where slug = 'open-signup'`))?.status === 'pending', JSON.stringify(open186))
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -2112,6 +2147,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'slug_available',
   // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)
   'hotel_setup_status', 'submit_hotel_for_review',
+  // Stage 18.6: what a property address shows (slug, name, status: nothing private)
+  'site_status',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace

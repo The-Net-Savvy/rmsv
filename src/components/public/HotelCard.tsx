@@ -2,6 +2,7 @@ import { Link } from '@tanstack/react-router'
 import { Heart, MapPin, Star } from 'lucide-react'
 import { Img } from '../ui'
 import { useWishlist } from '../../lib/wishlist'
+import { site } from '../../lib/tenant'
 import type { StaySearch } from '../../lib/search'
 import type { PublicHotel } from '../../lib/types'
 import { cn, money } from '../../lib/utils'
@@ -10,6 +11,7 @@ import { IMG } from '../../lib/seed'
 export function WishlistButton({ hotelId, hotelName, className }: { hotelId: string; hotelName: string; className?: string }) {
   const { has, toggle } = useWishlist()
   const saved = has(hotelId)
+  if (!site.catalogue) return null // the wishlist belongs to the all-hotels catalogue (Stage 18.6)
   return (
     <button type="button" aria-pressed={saved} aria-label={saved ? `Remove ${hotelName} from wishlist` : `Save ${hotelName} to wishlist`}
       title={saved ? 'Saved' : 'Save to wishlist'}

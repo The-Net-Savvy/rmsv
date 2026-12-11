@@ -1,6 +1,6 @@
 import { useState, type FormEvent } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { Clock, CreditCard, Mail, Phone } from 'lucide-react'
+import { Clock, CreditCard, Mail, Phone, Store } from 'lucide-react'
 import { BannerBar, PageBanner } from '../../components/PageBanner'
 import { ToneBadge } from '../../components/shared'
 import { Button, Card, ErrorNote, Field, Input, Skeleton, Switch, Textarea } from '../../components/ui'
@@ -90,6 +90,22 @@ function SettingsForms({ settings }: { settings: PlatformSettings }) {
           <p className="mt-2 text-muted">{PROVIDER_NOTE[provider]}</p>
           <p className="mt-1 text-xs text-subtle">Keys live on the server (Supabase secrets), never in this page.</p>
         </div>
+      </Card>
+
+      <Card className="space-y-4 p-6">
+        <h2 className="flex items-center gap-2 font-semibold text-strong"><Store className="size-5 text-primary" /> Hotel sign-ups</h2>
+        <Switch
+          label="Let hotel owners sign up"
+          hint={settings.ownerSignup === 'on'
+            ? 'Anyone can create an owner account with a new property at /signup. It stays pending until you approve it.'
+            : 'Off: /signup is closed and the server refuses new owner accounts. Use this for a single hotel group\'s own site.'}
+          checked={settings.ownerSignup === 'on'}
+          disabled={ro || save.isPending}
+          onChange={(on) => save.mutate({ ownerSignup: on ? 'on' : 'off' }, {
+            onSuccess: () => toast.success(on ? 'Hotel sign-ups are open' : 'Hotel sign-ups are closed'),
+            onError: (err) => toast.fromError(err, 'Could not change hotel sign-ups'),
+          })}
+        />
       </Card>
 
       <Card className="p-6">

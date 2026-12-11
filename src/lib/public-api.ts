@@ -11,7 +11,7 @@ import { stayProblem } from './search'
 import { isSupabaseConfigured } from './supabase'
 import type {
   AmenityRef, HotelPage, HotelQuery, NightAvailability, Paged, PlaceSuggestion, PublicHotel, PublicRoomType, Quote, QuoteRequest,
-  Room, RoomTypePage, Stay,
+  Room, RoomTypePage, SiteStatus, Stay,
 } from './types'
 import { priceStay, type ServicePricingMode } from './pricing'
 import { demoRoomHeld } from './demo-holds'
@@ -30,6 +30,8 @@ export interface PublicApi {
   locations(q: string): Promise<PlaceSuggestion[]>
   /** Amenities guests can filter hotels by. */
   hotelAmenities(): Promise<AmenityRef[]>
+  /** Stage 18.6: what a property address shows; a 404 ApiRequestError when no property uses it. */
+  siteStatus(slug: string): Promise<SiteStatus>
 }
 
 /** Does one room sleep its share of the party? Children may use adult beds, not the reverse. */
@@ -113,6 +115,13 @@ function findDemoHotel(idOrSlug: string) {
 }
 
 const localPublic: PublicApi = {
+  async siteStatus(slug) {
+    await latency(null)
+    const h = demoCatalog().hotels.find((x) => x.slug === slug.toLowerCase())
+    if (!h) throw new ApiRequestError(404, 'No property uses this address')
+    // Demo hotels have no status column: live, being set up (a setup wizard) or switched off.
+    return { slug: h.slug, name: h.name, status: h.isActive ? 'active' : h.setup ? 'pending' : 'suspended' }
+  },
   async searchHotels(q) {
     checkStay(q.stay)
     const { cat, amenities, hotelOf } = demoWorld()
@@ -259,6 +268,7 @@ function stayQuery(stay: Stay | null | undefined, into = new URLSearchParams()) 
 const withQuery = (path: string, p: URLSearchParams) => (p.size ? `${path}?${p}` : path)
 
 const supabasePublic: PublicApi = {
+  siteStatus: (slug) => fetchAPI(`/site/${encodeURIComponent(slug)}`, { timeoutMs: 8000 }),
   searchHotels(q) {
     const p = stayQuery(q.stay)
     const set = (k: string, v: string | number | boolean | undefined) => { if (v !== undefined && v !== '') p.set(k, String(v)) }

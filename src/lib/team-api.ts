@@ -122,7 +122,7 @@ function checkRange(from: string, to: string) {
 }
 function demoSettings(): PlatformSettings {
   const s = readDemoSettings()
-  return { holdMinutes: demoHoldMinutes(), onlinePayments: s.onlinePayments, contact: s.contact, paymentProvider: 'simulated', emailMode: 'log', canEdit: isMainAdmin() }
+  return { holdMinutes: demoHoldMinutes(), onlinePayments: s.onlinePayments, ownerSignup: s.ownerSignup, contact: s.contact, paymentProvider: 'simulated', emailMode: 'log', canEdit: isMainAdmin() }
 }
 
 const localTeam: TeamApi = {
@@ -275,6 +275,7 @@ const localTeam: TeamApi = {
     const s = readDemoSettings()
     writeDemoSettings({
       onlinePayments: patch.onlinePayments ?? s.onlinePayments,
+      ownerSignup: patch.ownerSignup ?? s.ownerSignup,
       contact: {
         email: patch.contactEmail?.trim() ?? s.contact.email,
         phone: patch.contactPhone?.trim() ?? s.contact.phone,

@@ -5,6 +5,7 @@ import { RoomInfoCard } from '../../components/RoomCard'
 import { Img, Logo, ThemeToggle } from '../../components/ui'
 import { authMode } from '../../lib/auth'
 import { IMG, seedRooms } from '../../lib/seed'
+import { hrefOn, site } from '../../lib/tenant'
 
 /** Two-column frame shared by every sign-in page: the form on the left, a photo on the right. */
 export function AuthShell({
@@ -21,11 +22,12 @@ export function AuthShell({
     <div className="grid min-h-screen lg:grid-cols-2">
       <div className="flex flex-col px-4 py-6 sm:px-10">
         <div className="flex items-center justify-between">
-          <Link to="/"><Logo /></Link>
+          {site.guestArea ? <Link to="/"><Logo /></Link> : <a href={hrefOn('marketing')}><Logo /></a>}
           <div className="flex items-center gap-2">
-            <Link to="/" className="flex items-center gap-1 text-sm font-medium text-muted hover:text-text">
-              <ChevronLeft className="size-4" /> Home
-            </Link>
+            {/* On app.<root> (Stage 18.6) "home" is the Roomsville site, not this address's dashboard. */}
+            {site.guestArea
+              ? <Link to="/" className="flex items-center gap-1 text-sm font-medium text-muted hover:text-text"><ChevronLeft className="size-4" /> Home</Link>
+              : <a href={hrefOn('marketing')} className="flex items-center gap-1 text-sm font-medium text-muted hover:text-text"><ChevronLeft className="size-4" /> Home</a>}
             <ThemeToggle />
           </div>
         </div>
