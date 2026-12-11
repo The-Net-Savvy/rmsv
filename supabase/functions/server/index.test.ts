@@ -543,7 +543,7 @@ Deno.test('super-admin panel: the platform endpoints need a staff session', asyn
 
 Deno.test('demo calls: the endpoints need a staff session', async () => {
   const id = '00000000-0000-4000-8000-000000000001'
-  for (const [method, path] of [['GET', '/admin/demo-requests'], ['POST', '/admin/demo-requests'], ['POST', `/admin/demo-requests/${id}/cancel`], ['POST', `/admin/demo-requests/${id}/status`]] as const) {
+  for (const [method, path] of [['GET', '/admin/demo-requests'], ['POST', '/admin/demo-requests'], ['POST', `/admin/demo-requests/${id}/cancel`], ['POST', `/admin/demo-requests/${id}/status`], ['POST', `/admin/hotels/${id}/samples`]] as const) {
     const res = await req(path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: '{"action":"cancel"}' })
     assertEquals(res.status, 401, `${method} ${path} needs a session`)
     await res.body?.cancel()

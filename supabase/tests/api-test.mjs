@@ -1508,6 +1508,27 @@ if (SERVICE_KEY) {
     check("18.9 … and guests can't open it until it is approved", r.status === 404, show(r))
     r = await call(`/hotels/${slug184}`)
     check('18.4 … guests can’t see the property until it is approved', isErr(r, 404), show(r))
+    // --- Stage 18.12: the new property starts with sample data ---
+    r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
+    check('18.12 a new property has sample room types and extras, marked as samples', r.status === 200
+      && r.json.roomTypes.length === 2 && r.json.roomTypes.every((t) => t.isSample === true && t.roomCount > 0)
+      && r.json.services.length === 2 && r.json.services.every((s) => s.isSample === true), show(r))
+    check('18.12 … priced in its currency (NGN)', r.json.roomTypes?.map((t) => Number(t.basePrice)).sort((a, b) => a - b).join() === '35000,55000', show(r))
+    check('18.12 … and the setup counts them', JSON.stringify(r.json.setup?.samples) === JSON.stringify({ rooms: 5, policy: true, services: 2, roomTypes: 2 }), show(r))
+    r = await call('/admin/rooms', { token: t184 })
+    check('18.12 … its rooms are marked too', r.status === 200 && r.json.items.filter((x) => x.hotelId === hotel184.id).length === 5
+      && r.json.items.filter((x) => x.hotelId === hotel184.id).every((x) => x.isSample === true), show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/samples`, { method: 'POST', json: { action: 'keep' } })
+    check('18.12 POST /admin/hotels/:id/samples needs a staff session → 401', isErr(r, 401), show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/samples`, { method: 'POST', token: t184, json: { action: 'tidy' } })
+    check('18.12 … an unknown action → 400', isErr(r, 400), show(r))
+    r = await call(`/admin/hotels/${harbour.id}/samples`, { method: 'POST', token: t184, json: { action: 'remove' } })
+    check("18.12 … not another organization's hotel", isErr(r, 403) || isErr(r, 404), show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/samples`, { method: 'POST', token: t184, json: { action: 'remove' } })
+    check('18.12 the owner removes the samples: rooms, room types, extras and policy', r.status === 200 && r.json.rooms === 5 && r.json.roomTypes === 2
+      && r.json.services === 2 && r.json.policy === true && r.json.setup?.samples?.roomTypes === 0, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
+    check('18.12 … leaving an empty property to set up', r.status === 200 && r.json.roomTypes.length === 0 && r.json.services.length === 0 && r.json.settings?.cancellationPolicy === '', show(r))
     // --- Stage 18.10: the free trial ---
     const org1810 = hotel184.organization_id
     r = await call('/me', { token: t184 })

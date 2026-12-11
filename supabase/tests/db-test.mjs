@@ -2021,6 +2021,67 @@ check('addresses are at least 3 characters', !r184.ok && r184.code === '23514', 
 r184 = await attempt('anon', null, `select app.slug_problem('x')`)
 check('app.slug_problem is not callable by guests', !r184.ok, r184.code)
 
+// --- Stage 18.12: a new property starts with sample data ------------------------------------------
+const samples1812 = async (tx = db) => (await tx.query(`select
+    (select jsonb_agg(jsonb_build_object('name', name, 'price', base_price, 'sample', is_sample) order by base_price) from room_types where hotel_id = $1) types,
+    (select jsonb_agg(jsonb_build_object('number', room_number, 'sample', is_sample) order by room_number) from rooms where hotel_id = $1) rooms,
+    (select jsonb_agg(jsonb_build_object('name', name, 'price', price, 'pricing', pricing, 'sample', is_sample) order by name) from services where hotel_id = $1) services,
+    (select cancellation_policy from hotel_settings where hotel_id = $1) policy,
+    (select sample_policy from hotel_setup where hotel_id = $1) sample_policy`, [hotel184])).rows[0]
+let w1812 = await samples1812()
+check('18.12 a new property starts with two sample room types priced in its currency (NGN)',
+  w1812.types?.length === 2 && w1812.types.every((t) => t.sample) && Number(w1812.types[0].price) === 35000 && Number(w1812.types[1].price) === 55000, JSON.stringify(w1812.types))
+check('18.12 … five sample rooms, two sample extras and a sample cancellation policy',
+  w1812.rooms?.length === 5 && w1812.rooms.every((r) => r.sample) && w1812.services?.length === 2 && w1812.services.every((s) => s.sample)
+  && w1812.policy.length > 30 && w1812.sample_policy === true, JSON.stringify(w1812))
+check('18.12 established hotels get none', (await one(`select count(*)::int n from room_types where is_sample`)).n === 2)
+w1812 = await attempt('authenticated', owner184, `select hotel_setup_status($1) s`, [hotel184])
+const msgs1812 = (w1812.rows?.[0]?.s?.problems ?? []).map((p) => `${p.step}:${p.message}`)
+check('18.12 the setup status counts the samples', JSON.stringify(w1812.rows?.[0]?.s?.samples) === JSON.stringify({ rooms: 5, policy: true, services: 2, room_types: 2 }),
+  JSON.stringify(w1812.rows?.[0]?.s?.samples))
+check('18.12 … and until someone checks them, the wizard lists each kind of sample as unfinished',
+  ['2:Check the sample room types', '3:Check the sample rooms', '4:Check the sample extras', '5:Check the sample cancellation policy'].every((m) => msgs1812.some((x) => x.startsWith(m))), JSON.stringify(msgs1812))
+w1812 = await as('authenticated', owner184, async (tx) => {
+  await tx.query(`update room_types set base_price = 40000 where hotel_id = $1 and name = 'Standard Room'`, [hotel184])
+  await tx.query(`update hotel_settings set cancellation_policy = 'Free cancellation until the day before arrival.' where hotel_id = $1`, [hotel184])
+  await tx.query(`update rooms set is_sample = true where hotel_id = $1`, [hotel184])
+  await tx.query(`insert into services (hotel_id, name, price, pricing, is_sample) values ($1, 'Late checkout', 5000, 'per_booking', true)`, [hotel184])
+  return samples1812(tx)
+})
+check('18.12 editing a sample makes it the team\'s own (only that one)',
+  w1812.types.find((t) => t.name === 'Standard Room')?.sample === false && w1812.types.find((t) => t.name === 'Deluxe Room')?.sample === true, JSON.stringify(w1812.types))
+check('18.12 … the same for the policy', w1812.sample_policy === false, String(w1812.sample_policy))
+check('18.12 … and nobody marks their own rows as samples', w1812.services.find((s) => s.name === 'Late checkout')?.sample === false, JSON.stringify(w1812.services))
+w1812 = await as('authenticated', owner184, async (tx) => {
+  const r = (await tx.query(`select resolve_sample_data($1, 'keep') r`, [hotel184])).rows[0].r
+  return { r, s: await samples1812(tx) }
+})
+check('18.12 "keep" makes every sample the team\'s own, as it is',
+  w1812.r.room_types === 2 && w1812.r.rooms === 5 && w1812.r.services === 2 && w1812.r.policy === true
+  && [...w1812.s.types, ...w1812.s.rooms, ...w1812.s.services].every((x) => !x.sample) && w1812.s.policy.length > 30
+  && !w1812.r.setup.problems.some((p) => /sample/.test(p.message)) && w1812.r.setup.samples.room_types === 0 && w1812.r.setup.samples.policy === false, JSON.stringify(w1812.r))
+for (const [who, uid, code] of [['staff of another organization', U.ekoAdmin, 'P0002'], ['guests', null, '42501']]) {
+  w1812 = await attempt(who === 'guests' ? 'anon' : 'authenticated', uid, `select resolve_sample_data('${hotel184}', 'remove')`)
+  check(`18.12 … ${who} can't change them (${code})`, !w1812.ok && w1812.code === code, w1812.code)
+}
+w1812 = await attempt('authenticated', owner184, `select resolve_sample_data('${hotel184}', 'tidy')`)
+check('18.12 … an unknown action → 22023', !w1812.ok && w1812.code === '22023', w1812.code)
+// "remove", for real: the 18.5 checks below start from an empty property.
+await db.exec('savepoint s1812'); await db.exec('set local role authenticated')
+await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [owner184])
+const removed1812 = (await db.query(`select resolve_sample_data($1, 'remove') r`, [hotel184])).rows[0].r
+await db.exec('reset role'); await db.exec('release savepoint s1812')
+w1812 = await samples1812()
+check('18.12 "remove" deletes the sample rooms, room types and extras, and empties the sample policy',
+  removed1812.rooms === 5 && removed1812.room_types === 2 && removed1812.services === 2 && removed1812.policy === true
+  && w1812.types === null && w1812.rooms === null && w1812.services === null && w1812.policy === '' && w1812.sample_policy === false, JSON.stringify([removed1812, w1812]))
+w1812 = await as('postgres', null, async (tx) => {
+  const h = (await tx.query(`insert into hotels (slug, name, city, country, currency, organization_id, status, is_active)
+    select 'live-from-start', 'Live From Start', 'Lagos', 'Nigeria', 'NGN', organization_id, 'active', true from hotels where id = $1 returning id`, [hotel184])).rows[0].id
+  return (await tx.query(`select count(*)::int n from room_types where hotel_id = $1`, [h])).rows[0].n
+})
+check('18.12 a property created live (not pending) gets no samples', w1812 === 0, String(w1812))
+
 // --- Stage 18.5: the setup wizard ----------------------------------------------------------------
 const setupRow = async () => one(`select step, submitted_at, submitted_by from hotel_setup where hotel_id = $1`, [hotel184])
 check('a property that starts pending (owner signup) gets a setup wizard at step 1', (await setupRow())?.step === 1)
@@ -2498,7 +2559,7 @@ wDemo = await demoFlow(async (tx, sub) => {
   const done = await save(() => set('complete'))
   const cancelDone = await save(() => set('cancel'))
   await tx.exec('reset role')
-  const mail = (await tx.query(`select kind, to_email, organization_id, hotel_id, booking_reference, payload from email_outbox where kind like 'demo%' order by created_at`)).rows
+  const mail = (await tx.query(`select kind, to_email, organization_id, hotel_id, booking_reference, payload from email_outbox where kind like 'demo%' and organization_id = $1 order by created_at`, [org1810])).rows
   const note = (await tx.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'demo_confirmed'`, [owner184])).rows[0].n
   return { byOwner, past, badLink, early, confirmed, moved, done, cancelDone, mail, note }
 })
@@ -2526,7 +2587,7 @@ wDemo = await demoFlow(async (tx, sub) => {
   const byAdmin = (await tx.query(`select admin_set_demo_request($1, 'cancel', null, null, 'We are fully booked this week') r`, [askAgain.id])).rows[0].r
   await tx.exec('reset role')
   const note = (await tx.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'demo_cancelled'`, [U.main])).rows[0].n
-  const mail = (await tx.query(`select kind, payload from email_outbox where kind = 'demo_cancelled'`)).rows
+  const mail = (await tx.query(`select kind, payload from email_outbox where kind = 'demo_cancelled' and organization_id = $1`, [org1810])).rows
   return { stranger, mine, twice, askAgain, byAdmin, note, mail }
 })
 check("demo an owner cancels their request (others can't: P0002), the super admin is told",
@@ -2566,6 +2627,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'admin_set_subscription',
   // Demo calls: owners ask or cancel (each checks app.owns_organization), the super admin schedules (checks app.is_super_admin)
   'request_demo', 'cancel_demo_request', 'admin_set_demo_request',
+  // Stage 18.12: keep or remove a new property's sample data (checks app.edits_hotel itself)
+  'resolve_sample_data',
   // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
   'slug_available',
   // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)

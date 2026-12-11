@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.4'
+export const VERSION = '0.18.5'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -156,6 +156,7 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO09': return new ApiError(409, err.message ?? 'That property change is not possible')
     // Stage 18.10: the organization's free trial has ended (no bookings, no new properties).
     case 'RVO10': return new ApiError(409, err.message ?? 'The free trial has ended: subscribe to continue')
+    case 'RVO11': return new ApiError(409, err.message ?? 'Some sample rooms have bookings: keep them instead')
     case 'RVD01': return new ApiError(409, err.message ?? 'You already have a demo request open')
     case 'RVD02': return new ApiError(409, err.message ?? 'That demo request has already moved on')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
@@ -2046,7 +2047,7 @@ async function requireStaff(c: Context) {
   return { ...auth, role, db: clientFor(auth.token) }
 }
 
-const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, reopens_on, is_active, created_at, ' +
+const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, reopens_on, is_active, is_sample, created_at, ' +
   `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, is_active, ${PHOTO_SELECT}, ` +
   'amenities:room_type_amenities(amenity:amenities(name, sort_order)), ' +
   'hotel:hotels(id, slug, name, city, country, cover_image, star_rating, is_active, currency, ' +
@@ -3033,7 +3034,7 @@ app.get('/admin/hotels/:id', async (c) => {
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', id).maybeSingle(),
     // Staff see inactive room types and services too.
     db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', id).order('base_price', { ascending: false }),
-    db.from('services').select('id, name, description, price, pricing, is_active').eq('hotel_id', id).order('name'),
+    db.from('services').select('id, name, description, price, pricing, is_active, is_sample').eq('hotel_id', id).order('name'),
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', id),
     db.rpc('hotel_setup_status', { p_hotel: id }),
   ])
@@ -3078,6 +3079,18 @@ app.post('/admin/hotels/:id/setup/submit', async (c) => {
   return c.json(keysToCamel(shapeSetup(must(await db.rpc('submit_hotel_for_review', { p_hotel: id }), 'setup'))))
 })
 
+/**
+ * Stage 18.12: a new property's sample data. { action: 'keep' } makes every remaining sample the team's own as it is;
+ * { action: 'remove' } deletes them. As the caller: Postgres checks they edit the hotel.
+ */
+app.post('/admin/hotels/:id/samples', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  const body = await readFields(c, { action: { kind: 'enum', values: ['keep', 'remove'] } }, ['action'])
+  const r = must(await db.rpc('resolve_sample_data', { p_hotel: id, p_action: body.action }), 'sample data') as Row & { setup: unknown }
+  return c.json(keysToCamel({ ...r, setup: shapeSetup(r.setup) }))
+})
 const HOTEL_FIELDS: Record<string, FieldSpec> = {
   name: { kind: 'text', max: 120, min: 1 },
   description: { kind: 'text', max: 4000 },

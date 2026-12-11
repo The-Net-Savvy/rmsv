@@ -48,3 +48,8 @@ export function SetupBadge({ status, submittedAt }: { status?: string; submitted
   if (submittedAt) return <ToneBadge tone="info">Waiting for review</ToneBadge>
   return <ToneBadge tone="warning">Setting up</ToneBadge>
 }
+
+/** Stage 18.12: marks sample data a new property started with, until the team edits, keeps or removes it. */
+export function SampleBadge({ className }: { className?: string }) {
+  return <ToneBadge tone="accent" dot={false} className={className}>Sample</ToneBadge>
+}

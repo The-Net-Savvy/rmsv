@@ -203,6 +203,7 @@ export function toRoom(r: AdminRoom): Room {
     hotelId: r.hotel.id,
     floor: r.floor,
     isActive: r.isActive && t.isActive !== false,
+    isSample: !!r.isSample,
     beds: t.beds,
     checkInTime: r.hotel.settings?.checkInTime ?? null,
     checkOutTime: r.hotel.settings?.checkOutTime ?? null,

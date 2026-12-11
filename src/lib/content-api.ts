@@ -10,7 +10,7 @@ import { IMG } from './seed'
 import { isSupabaseConfigured } from './supabase'
 import type {
   Amenity, AmenityInput, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
-  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, PropertyStatus, Room, RoomPhoto, ServiceInput, SetupProblem, SetupStep,
+  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, PropertyStatus, Room, RoomPhoto, SampleResolution, ServiceInput, SetupProblem, SetupStep,
 } from './types'
 import { demoNotifyMainAdmins } from './demo-notifications'
 import { demoHoldIsLive, readDemoHolds } from './demo-holds'
@@ -39,6 +39,8 @@ export interface ContentApi {
   /** Stage 18.5: remember the wizard step, and submit a finished property for review. */
   setSetupStep(hotelId: string, step: SetupStep): Promise<HotelSetup>
   submitForReview(hotelId: string): Promise<HotelSetup>
+  /** Stage 18.12: keep every remaining sample as it is, or remove them all. */
+  resolveSamples(hotelId: string, action: 'keep' | 'remove'): Promise<SampleResolution>
   /** Stage 18.9: an owner adds another property (branch) to their organization; it starts pending, with its wizard. */
   addProperty(input: AddPropertyInput): Promise<AddedProperty>
 }
@@ -71,6 +73,8 @@ export interface DemoHotel extends Omit<ContentHotel, 'settings' | 'unitCount'> 
   /** Stage 18.8: the organization a signed-up property belongs to (none = the demo organization). */
   organizationId?: string
   createdAt?: string
+  /** Stage 18.12: the cancellation policy is still the sample one (Postgres: hotel_setup.sample_policy). */
+  samplePolicy?: boolean
 }
 export interface DemoStatusChange { from: PropertyStatus | null; to: PropertyStatus; reason: string | null; at: string }
 
@@ -248,10 +252,35 @@ export function demoAddPendingHotel(p: { name: string; slug: string; city: strin
   db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, starRating: null, isActive: false,
     locations: [p.name], setup: { step: 1, submittedAt: null }, status: 'pending', organizationId: p.organizationId, createdAt: new Date().toISOString(),
     statusLog: [{ from: null, to: 'pending', reason: null, at: new Date().toISOString() }] }))
-  db.settings[id] = settings({})
+  // Stage 18.12: sample rooms, extras and policy, as app.seed_sample_property does (demo rooms are room types).
+  const [standard, deluxe, breakfast, pickup] = SAMPLE_PRICES[p.currency.toUpperCase()] ?? SAMPLE_PRICES.default!
+  const rooms = localDb.load()
+  const now = new Date().toISOString()
+  const sampleRoom = (name: string, price: number, capacity: number, beds: string, roomNumber: string, description: string): Room => ({
+    id: uid(), name, location: p.name, category: 'standard', price, currency: p.currency, rating: 0, capacity, image: '', gallery: [], description,
+    facilities: [], status: 'available', reopensOn: null, roomNumber, beds, checkInTime: null, checkOutTime: null, isActive: true, isSample: true, createdAt: now,
+  })
+  rooms.rooms.push(
+    sampleRoom('Standard Room', standard, 2, '1 queen bed', '101', 'A comfortable room with a queen bed, air conditioning, a work desk and a private bathroom.'),
+    sampleRoom('Deluxe Room', deluxe, 4, '1 king bed', '201', 'A larger room with a king bed, a seating area and a view. Room for a family of four.'),
+  )
+  localDb.save(rooms)
+  db.services.push(
+    { id: uid(), hotelId: id, name: 'Breakfast', description: 'Breakfast in the restaurant, each morning of the stay.', price: breakfast, pricing: 'per_guest_night', isActive: true, isSample: true },
+    { id: uid(), hotelId: id, name: 'Airport pickup', description: 'A driver meets you at the airport and brings you to the hotel.', price: pickup, pricing: 'per_booking', isActive: true, isSample: true },
+  )
+  db.settings[id] = settings({ cancellationPolicy: SAMPLE_POLICY })
+  db.hotels.find((h) => h.id === id)!.samplePolicy = true
   saveContent(db)
   return id
 }
+
+/** Mirrors app.sample_prices: standard room, deluxe room, breakfast (per guest per night), airport pickup. */
+const SAMPLE_PRICES: Record<string, [number, number, number, number]> = {
+  NGN: [35000, 55000, 5000, 15000], GHS: [600, 950, 80, 250], KES: [6000, 9500, 900, 3000], ZAR: [1200, 1900, 180, 450],
+  GBP: [75, 120, 12, 35], EUR: [85, 130, 14, 38], default: [90, 140, 15, 40],
+}
+const SAMPLE_POLICY = "Free cancellation up to 48 hours before check-in. After that, the first night is charged. If you don't arrive, the whole stay is charged."
 
 /** Read-only view of the demo content, for the public site's demo backend (public-api.ts). */
 export function demoCatalog() {
@@ -269,7 +298,7 @@ const toPhotos = (r: Room): RoomPhoto[] =>
   r.gallery.map((url, i) => ({ id: photoId(r.id, i), url, alt: r.name, sortOrder: i, stored: url.startsWith('data:') }))
 const toRoomType = (r: Room): ContentRoomType => ({
   id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: toPhotos(r), description: r.description,
-  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false,
+  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false, isSample: !!r.isSample,
 })
 
 function demoHotel(db: ContentDb, h: DemoHotel): ContentHotel {
@@ -291,11 +320,19 @@ function demoSetupProblems(db: ContentDb, h: DemoHotel): SetupProblem[] {
   if (types.length === 0) out.push({ step: 2, message: 'Add at least one room type guests can book' })
   for (const t of types) if (!(t.price > 0)) out.push({ step: 4, message: `Set a nightly price for ${t.name}` })
   if (!(db.settings[h.id]?.cancellationPolicy ?? '').trim()) out.push({ step: 5, message: 'Write the cancellation policy guests will see' })
-  return out
+  // Stage 18.12 (demo rooms are room types, so there is no separate check for sample rooms).
+  if (types.some((t) => t.isSample)) out.push({ step: 2, message: 'Check the sample room types: edit them to match your property, keep them, or remove them' })
+  if (db.services.some((s) => s.hotelId === h.id && s.isActive && s.isSample)) out.push({ step: 4, message: 'Check the sample extras (breakfast, airport pickup): edit their prices, keep them, or remove them' })
+  if (h.samplePolicy && (db.settings[h.id]?.cancellationPolicy ?? '').trim()) out.push({ step: 5, message: 'Check the sample cancellation policy: edit it to match yours, or keep it' })
+  return out.sort((a, b) => a.step - b.step)
+}
+function demoSamples(db: ContentDb, h: DemoHotel) {
+  const types = localDb.load().rooms.filter((r) => h.locations.includes(r.location) && r.isSample).length
+  return { roomTypes: types, rooms: types, services: db.services.filter((s) => s.hotelId === h.id && s.isSample).length, policy: !!h.samplePolicy }
 }
 function demoSetup(db: ContentDb, h: DemoHotel): HotelSetup | null {
   if (!h.setup) return null
-  return { ...h.setup, status: demoStatus(h), problems: demoSetupProblems(db, h) }
+  return { ...h.setup, status: demoStatus(h), problems: demoSetupProblems(db, h), samples: demoSamples(db, h) }
 }
 
 function findHotel(db: ContentDb, id: string) {
@@ -403,6 +440,7 @@ const localContent: ContentApi = {
     }
     if (!(next.taxRate >= 0 && next.taxRate <= 50)) throw new Error('Tax must be from 0% to 50%.')
     if (!next.taxLabel.trim()) throw new Error('Give the tax a name guests will recognise, e.g. VAT.')
+    if (patch.cancellationPolicy !== undefined && patch.cancellationPolicy !== db.settings[hotelId]?.cancellationPolicy) h.samplePolicy = false
     db.settings[hotelId] = next
     saveContent(db)
     // The hotel's rooms show its arrival and departure times (as they do with Supabase).
@@ -430,7 +468,7 @@ const localContent: ContentApi = {
     if (patch.name && db.services.some((x) => x.id !== id && x.hotelId === s.hotelId && x.name.toLowerCase() === patch.name!.trim().toLowerCase())) {
       throw new Error(`This hotel already has a service called "${patch.name.trim()}".`)
     }
-    Object.assign(s, patch)
+    Object.assign(s, patch, { isSample: false })
     saveContent(db)
     return latency(s)
   },
@@ -551,6 +589,26 @@ const localContent: ContentApi = {
     }
     return latency(demoSetup(db, h)!)
   },
+  async resolveSamples(hotelId, action) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    const rooms = localDb.load()
+    const mine = rooms.rooms.filter((r) => h.locations.includes(r.location) && r.isSample)
+    const services = db.services.filter((s) => s.hotelId === hotelId && s.isSample)
+    const policy = !!h.samplePolicy
+    if (action === 'keep') {
+      for (const r of mine) r.isSample = false
+      for (const s of services) s.isSample = false
+    } else {
+      rooms.rooms = rooms.rooms.filter((r) => !mine.includes(r))
+      db.services = db.services.filter((s) => !services.includes(s))
+      if (policy) db.settings[hotelId] = { ...(db.settings[hotelId] ?? settings({})), cancellationPolicy: '' }
+    }
+    h.samplePolicy = false
+    localDb.save(rooms)
+    saveContent(db)
+    return latency({ action, roomTypes: mine.length, rooms: mine.length, services: services.length, policy, setup: demoSetup(db, h) })
+  },
   async addProperty(input) {
     const db = loadContent()
     const slug = input.slug.trim().toLowerCase()
@@ -601,6 +659,7 @@ const supabaseContent: ContentApi = {
   deleteAmenity: (id) => call(`/admin/amenities/${id}`, 'DELETE'),
   setSetupStep: (hotelId, step) => call(`/admin/hotels/${hotelId}/setup`, 'PATCH', { step }),
   submitForReview: (hotelId) => call(`/admin/hotels/${hotelId}/setup/submit`, 'POST'),
+  resolveSamples: (hotelId, action) => call(`/admin/hotels/${hotelId}/samples`, 'POST', { action }),
   addProperty: (input) => call('/admin/properties', 'POST', input),
 }
 

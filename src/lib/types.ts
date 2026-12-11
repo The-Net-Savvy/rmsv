@@ -28,6 +28,8 @@ export interface Room {
   roomTypeId?: string
   hotelId?: string
   floor?: number | null
+  /** Stage 18.12: a sample room nobody has checked yet (demo mode: a sample room type). */
+  isSample?: boolean
   /** false = switched off: not offered to guests or the desk. Missing = on. */
   isActive?: boolean
   /** Free-text bed layout, e.g. "1 king bed". Null → derived from capacity. */
@@ -256,6 +258,7 @@ export interface AdminRoom {
   status: RoomStatus
   reopensOn: string | null
   isActive: boolean
+  isSample?: boolean
   createdAt: string
   hotel: {
     id: string; slug: string; name: string; city: string; country: string; coverImage: string | null; starRating: number | null
@@ -389,6 +392,8 @@ export interface ContentRoomType {
   beds?: string | null
   sizeSqm?: number | null
   isActive?: boolean
+  /** Stage 18.12: added as sample data and not yet checked. */
+  isSample?: boolean
 }
 
 export interface HotelService {
@@ -399,6 +404,8 @@ export interface HotelService {
   price: number
   pricing: ServicePricing
   isActive: boolean
+  /** Stage 18.12: added as sample data and not yet checked. */
+  isSample?: boolean
 }
 export type ServiceInput = Pick<HotelService, 'name' | 'description' | 'price' | 'pricing' | 'isActive'>
 
@@ -501,7 +508,11 @@ export interface HotelSetup {
   /** On the detail endpoint: the hotel's status and what still stops it going live (empty = ready). */
   status?: 'pending' | 'active' | 'suspended'
   problems?: SetupProblem[]
+  /** Stage 18.12: what is still sample data (a new property starts with some). */
+  samples?: SampleCounts
 }
+export interface SampleCounts { roomTypes: number; rooms: number; services: number; policy: boolean }
+export interface SampleResolution { action: 'keep' | 'remove'; roomTypes: number; rooms: number; services: number; policy: boolean; setup: HotelSetup | null }
 
 export interface ContentHotelDetail extends Omit<ContentHotel, 'unitCount'> {
   roomTypes: ContentRoomType[]
