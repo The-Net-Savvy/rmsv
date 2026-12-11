@@ -8,7 +8,8 @@ import { Img, Logo } from '../components/ui'
 import { useOwnHeader } from '../components/public/PublicLayout'
 import { IMG } from '../lib/seed'
 import { hrefOn, site } from '../lib/tenant'
-import { cn } from '../lib/utils'
+import { cn, money } from '../lib/utils'
+import { COUNTRIES, GRACE_DAYS, PLANS, TRIAL_DAYS, guessCountry } from '../lib/plans'
 
 /**
  * The Roomsville home for hotel owners (18.9): what Roomsville does, how a hotel gets its own booking site at
@@ -18,17 +19,6 @@ import { cn } from '../lib/utils'
  */
 const exampleHost = (slug: string) => `${slug}.${site.root ?? 'roomsville.com'}`
 
-/**
- * Plans and trial length shown on the page. Placeholders until billing exists: nothing charges anyone yet, sign-up
- * is free. Change them here (prices in USD per month).
- */
-const TRIAL_DAYS = 14
-const YEARLY_DISCOUNT = 0.2
-const PLANS: { name: string; blurb: string; monthly: number | null; points: string[]; popular?: boolean }[] = [
-  { name: 'Starter', blurb: 'One hotel getting online', monthly: 29, points: ['1 property', 'Your own booking site', 'Up to 3 staff logins', 'Front desk and bookings'] },
-  { name: 'Group', blurb: 'Hotels with branches', monthly: 79, popular: true, points: ['Up to 5 properties', 'An address for each branch', 'Unlimited staff logins', 'Earnings by branch'] },
-  { name: 'Enterprise', blurb: 'Larger hotel groups', monthly: null, points: ['More than 5 properties', 'Help moving your bookings in', 'A named contact', 'Everything in Group'] },
-]
 
 const NAV = [
   { href: '#overview', label: 'Overview' },
@@ -44,10 +34,10 @@ export function MarketingPage() {
     <div>
       <MarketingNav signup={signup} />
 
-      {/* Hero: a sky in the brand colour, the phone showing a hotel's own site */}
+      {/* Hero: a clear sky photo, the phone showing a hotel's own site */}
       <section id="overview" className="relative isolate -mt-20 scroll-mt-0 overflow-hidden bg-primary pt-32 sm:pt-40">
-        <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-b from-black/30 via-black/5 to-transparent" />
-        <Clouds />
+        <Img src={IMG.sky} alt="" className="absolute inset-0 -z-10 size-full object-[center_bottom]" />
+        <div aria-hidden className="absolute inset-0 -z-10 bg-gradient-to-b from-black/25 via-black/5 to-transparent" />
         <div aria-hidden className="absolute inset-x-0 bottom-0 -z-10 h-48 bg-gradient-to-b from-transparent to-bg" />
         <div className="mx-auto max-w-5xl px-4 text-center sm:px-8">
           <p className="inline-flex items-center gap-2 rounded-full bg-white/20 px-4 py-1.5 text-xs font-semibold text-white backdrop-blur">
@@ -64,11 +54,11 @@ export function MarketingPage() {
             <a href={signup} className="inline-flex h-12 items-center gap-2 rounded-full bg-white px-6 font-semibold text-black shadow-soft hover:bg-white/90">
               Start your free trial <ArrowRight className="size-4" />
             </a>
-            <a href="#pricing" className="inline-flex h-12 items-center rounded-full border border-white/50 bg-white/10 px-6 font-semibold text-white backdrop-blur hover:bg-white/20">
-              See pricing
-            </a>
+            <Link to="/contact" className="inline-flex h-12 items-center rounded-full border border-white/50 bg-white/10 px-6 font-semibold text-white backdrop-blur hover:bg-white/20">
+              Request a demo
+            </Link>
           </div>
-          <p className="mt-4 text-sm text-white/85">{TRIAL_DAYS} days free · No card needed</p>
+          <p className="mt-4 text-sm text-white/90">{TRIAL_DAYS} days free · No card needed</p>
         </div>
 
         <div className="relative mx-auto mt-14 h-[400px] max-w-4xl px-4 sm:h-[460px]">
@@ -242,6 +232,16 @@ export function MarketingPage() {
           <Faq q="What address do guests use?">
             Each property gets its own address on Roomsville, like {exampleHost('hotellife')}. You choose it when you sign up or add the property.
           </Faq>
+          <Faq q="How does the free trial work?">
+            Sign up without paying and use everything for {TRIAL_DAYS} days. We email you before it ends. If you haven't subscribed by
+            then, your booking site and dashboard are paused, and after {GRACE_DAYS} more days the property and its details are removed.
+          </Faq>
+          <Faq q="Can I see Roomsville before I sign up?">
+            Yes. Request a demo and we'll set up a short call to show you how it works for your hotel.
+          </Faq>
+          <Faq q="I already have a website. Can I still use Roomsville?">
+            Yes. On Starter you add our booking widget to the website or page you already have, so guests book with you directly.
+          </Faq>
           <Faq q="I run several hotels. Do I need several accounts?">
             No. Sign up once with your first property, then use Hotels → Add a property for each branch. They share one dashboard and team.
           </Faq>
@@ -345,63 +345,57 @@ function MarketingNav({ signup }: { signup: string }) {
 }
 
 function Pricing({ signup }: { signup: string }) {
-  const [yearly, setYearly] = useState(false)
-  const price = (m: number) => Math.round(yearly ? m * (1 - YEARLY_DISCOUNT) : m)
+  const [code, setCode] = useState(guessCountry)
+  const country = COUNTRIES.find((c) => c.code === code) ?? COUNTRIES[0]
   return (
     <section id="pricing" className="mx-auto max-w-6xl scroll-mt-28 px-4 pt-24 sm:px-8">
       <div className="flex flex-col gap-6 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <Tag>Pricing</Tag>
           <h2 className="mt-4 text-3xl font-semibold tracking-tight text-strong sm:text-4xl">Pick the plan that fits</h2>
-          <p className="mt-2 text-muted">Every plan starts with {TRIAL_DAYS} days free. No card needed to try it.</p>
+          <p className="mt-2 text-muted">Starter and Group begin with {TRIAL_DAYS} days free. No card needed to try them.</p>
         </div>
-        <label className="flex cursor-pointer items-center gap-3 text-sm">
-          <span className={yearly ? 'text-muted' : 'font-semibold text-strong'}>Monthly</span>
-          <button type="button" role="switch" aria-checked={yearly} aria-label="Pay yearly" onClick={() => setYearly((y) => !y)}
-            className={cn('relative h-6 w-11 rounded-full transition focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus', yearly ? 'bg-primary' : 'bg-text')}>
-            <span className={cn('absolute top-1 size-4 rounded-full bg-surface transition-all', yearly ? 'left-6' : 'left-1')} />
-          </button>
-          <span className={yearly ? 'font-semibold text-strong' : 'text-muted'}>Yearly</span>
-          <span className="rounded-full bg-primary-soft px-2 py-0.5 text-xs font-semibold text-primary">Save {YEARLY_DISCOUNT * 100}%</span>
+        <label className="flex flex-col gap-1.5 text-sm">
+          <span className="font-medium text-strong">Prices for</span>
+          <span className="relative">
+            <Globe aria-hidden className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
+            <select value={country.code} onChange={(e) => setCode(e.target.value)}
+              className="h-11 w-full min-w-56 appearance-none rounded-full border border-border bg-surface pl-10 pr-10 font-semibold text-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+              {COUNTRIES.map((c) => <option key={c.code} value={c.code}>{c.name} ({c.currency})</option>)}
+            </select>
+            <ChevronDown aria-hidden className="pointer-events-none absolute right-3.5 top-1/2 size-4 -translate-y-1/2 text-muted" />
+          </span>
         </label>
       </div>
-      <div className="mt-10 grid gap-5 md:grid-cols-3">
-        {PLANS.map((p) => (
-          <div key={p.name} className={cn('flex flex-col rounded-[28px] border p-6', p.popular ? 'border-primary bg-surface shadow-soft' : 'border-border bg-surface')}>
-            <div className="flex items-center justify-between">
-              <p className="font-semibold text-strong">{p.name}</p>
-              {p.popular && <span className="inline-flex items-center gap-1 rounded-full bg-primary-soft px-2.5 py-1 text-xs font-semibold text-primary"><Star className="size-3 fill-current" /> Popular</span>}
+      <div className="mt-10 grid gap-5 lg:grid-cols-3">
+        {PLANS.map((p) => {
+          const amount = p.id === 'enterprise' ? null : country.prices[p.id]
+          return (
+            <div key={p.id} className={cn('flex flex-col rounded-[28px] border bg-surface p-6', p.popular ? 'border-primary shadow-soft' : 'border-border')}>
+              <div className="flex items-center justify-between gap-2">
+                <p className="text-lg font-semibold text-strong">{p.name}</p>
+                {p.popular && <span className="inline-flex items-center gap-1 rounded-full bg-primary-soft px-2.5 py-1 text-xs font-semibold text-primary"><Star className="size-3 fill-current" /> Popular</span>}
+              </div>
+              <p className="mt-1 text-xs font-semibold uppercase tracking-wide text-primary">{p.kind}</p>
+              <p className="mt-3 text-sm text-muted">{p.forWho}</p>
+              <p className="mt-6">
+                {amount == null
+                  ? <span className="text-3xl font-bold text-strong">Negotiated price</span>
+                  : <><span className="text-4xl font-bold text-strong">{money(amount, country.currency)}</span><span className="text-sm text-muted"> /month</span></>}
+              </p>
+              {amount == null
+                ? <Link to="/contact" className="mt-6 inline-flex h-11 items-center justify-center rounded-full bg-surface-3 text-sm font-semibold text-strong hover:bg-border">Request a demo</Link>
+                : <a href={signup} className={cn('mt-6 inline-flex h-11 items-center justify-center rounded-full text-sm font-semibold',
+                    p.popular ? 'bg-text text-surface hover:opacity-90' : 'bg-surface-3 text-strong hover:bg-border')}>Start {TRIAL_DAYS}-day free trial</a>}
+              <ul className="mt-6 space-y-3 border-t border-border pt-6 text-sm">
+                {p.points.map((t) => <Bullet key={t}>{t.replace('hotellife.roomsville.com', exampleHost('hotellife'))}</Bullet>)}
+              </ul>
             </div>
-            <p className="text-sm text-muted">{p.blurb}</p>
-            <p className="mt-6">
-              {p.monthly == null
-                ? <span className="text-4xl font-bold text-strong">Let's talk</span>
-                : <><span className="text-4xl font-bold text-strong">${price(p.monthly)}</span><span className="text-sm text-muted"> /month{yearly ? ', billed yearly' : ''}</span></>}
-            </p>
-            {p.monthly == null
-              ? <Link to="/contact" className="mt-6 inline-flex h-11 items-center justify-center rounded-full bg-surface-3 text-sm font-semibold text-strong hover:bg-border">Contact us</Link>
-              : <a href={signup} className={cn('mt-6 inline-flex h-11 items-center justify-center rounded-full text-sm font-semibold',
-                  p.popular ? 'bg-text text-surface hover:opacity-90' : 'bg-surface-3 text-strong hover:bg-border')}>Start your free trial</a>}
-            <ul className="mt-6 space-y-3 border-t border-border pt-6 text-sm">
-              {p.points.map((t) => <Bullet key={t}>{t}</Bullet>)}
-            </ul>
-          </div>
-        ))}
+          )
+        })}
       </div>
+      {country.placeholder && <p className="mt-4 text-center text-xs text-subtle">Prices for {country.name} are a guide and may change.</p>}
     </section>
-  )
-}
-
-/** Soft clouds over the brand-coloured sky (white overlays only, so any brand colour works). */
-function Clouds() {
-  return (
-    <div aria-hidden className="absolute inset-0 -z-10 overflow-hidden">
-      <div className="absolute -left-24 top-24 h-48 w-[420px] rounded-full bg-white/25 blur-3xl" />
-      <div className="absolute right-[-80px] top-10 h-56 w-[480px] rounded-full bg-white/20 blur-3xl" />
-      <div className="absolute left-1/3 top-[46%] h-40 w-[520px] rounded-full bg-white/25 blur-3xl" />
-      <div className="absolute -left-10 bottom-24 h-64 w-[560px] rounded-full bg-white/40 blur-3xl" />
-      <div className="absolute -right-10 bottom-16 h-72 w-[620px] rounded-full bg-white/40 blur-3xl" />
-    </div>
   )
 }
 
@@ -496,4 +490,3 @@ function Faq({ q, open, children }: { q: string; open?: boolean; children: React
     </details>
   )
 }
-
