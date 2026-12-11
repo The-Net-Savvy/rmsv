@@ -342,6 +342,8 @@ export interface ContentHotel {
   longitude: number | null
   placeId: string | null
   formattedAddress: string | null
+  /** Stage 18.5: a new property's setup wizard (null = set up before 18.5, or added already live). */
+  setup?: HotelSetup | null
   minPrice?: number | null
   rating?: number | null
   reviewCount?: number
@@ -396,6 +398,17 @@ export interface Amenity {
   sortOrder: number
 }
 export type AmenityInput = Partial<Omit<Amenity, 'id'>> & { name: string }
+
+/** Wizard steps: 1 details · 2 room types · 3 rooms · 4 prices · 5 policies · 6 review. */
+export type SetupStep = 1 | 2 | 3 | 4 | 5 | 6
+export interface SetupProblem { step: SetupStep; message: string }
+export interface HotelSetup {
+  step: SetupStep
+  submittedAt: string | null
+  /** On the detail endpoint: the hotel's status and what still stops it going live (empty = ready). */
+  status?: 'pending' | 'active' | 'suspended'
+  problems?: SetupProblem[]
+}
 
 export interface ContentHotelDetail extends Omit<ContentHotel, 'unitCount'> {
   roomTypes: ContentRoomType[]
@@ -730,8 +743,10 @@ export type PaymentResult =
 
 export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
   | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
-/** The events staff can be notified about (the main admin switches them per staff member). */
-export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden'>
+  | 'property_submitted'
+/** The events staff can be notified about (the main admin switches them per staff member). Property submissions
+ * (18.5) always reach the super admin, so they aren't switchable. */
+export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
 ]

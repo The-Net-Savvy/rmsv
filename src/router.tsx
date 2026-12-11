@@ -41,6 +41,7 @@ import { Logo } from './components/ui'
 import { DesignSystemPage } from './routes/dashboard/design'
 import { HotelsPage } from './routes/dashboard/hotels'
 import { HotelDetailPage } from './routes/dashboard/hotel-detail'
+import { HotelSetupPage } from './routes/dashboard/hotel-setup'
 import { LookupsPage } from './routes/dashboard/lookups'
 import { ReviewsPage } from './routes/dashboard/reviews'
 import { StaffNotificationsPage } from './routes/dashboard/notifications'
@@ -274,6 +275,15 @@ const hotelDetailRoute = createRoute({
   component: HotelDetailPage,
 })
 
+/** Stage 18.5: the setup wizard for a new property. */
+const hotelSetupRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/hotels/$hotelId/setup',
+  loader: ({ context: { queryClient: qc }, params }) =>
+    Promise.all([qc.ensureQueryData(hotelQuery(params.hotelId)), qc.ensureQueryData(lookupsQuery())]),
+  component: HotelSetupPage,
+})
+
 const lookupsRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/reference',
@@ -378,7 +388,7 @@ const routeTree = rootRoute.addChildren([
   acceptInviteRoute,
   adminBrandContentRoute,
   dashboardRoute.addChildren([
-    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
+    overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, hotelSetupRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
     earningsRoute, teamRoute, platformSettingsRoute, brandContentRoute,
   ]),
 ])

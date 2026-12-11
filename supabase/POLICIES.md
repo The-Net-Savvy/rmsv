@@ -133,6 +133,15 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 
 Grants: **anon**: SELECT · **authenticated**: SELECT, UPDATE
 
+## hotel_setup
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff see their hotels' setup | SELECT | authenticated |
+| owners and managers move through setup | UPDATE | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## hotels
 
 | Policy | Command | Roles |

@@ -116,6 +116,10 @@ plain text input). Never block a page because a key is missing.
   (refused whole on a bad address). Email confirmation is on (also locally: tests confirm through the admin API). Property
   addresses are 3–63 chars and never a reserved word (`app.reserved_slugs()`, `RVO01`; taken `RVO02`), mirrored in
   `lib/signup-api.ts`. A production build carries no built-in demo password (`lib/supabase.ts`).
+  Setup wizard (18.5): a hotel inserted as `pending` gets a `hotel_setup` row (step 1–6, `submitted_at`); the wizard
+  (`/dashboard/hotels/$hotelId/setup`) reuses the hotel page's cards. What is missing comes from `app.setup_problems`
+  (mirrored by the demo in `content-api.ts`); `submit_hotel_for_review` refuses an unfinished property (`RVO03`) or a live
+  one (`RVO04`), sets `submitted_at` and notifies main admins (`property_submitted`). Submitting never makes it bookable.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

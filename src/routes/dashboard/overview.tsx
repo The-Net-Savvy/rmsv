@@ -14,6 +14,7 @@ import { bookingsQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/que
 import type { BookingWithRelations } from '../../lib/types'
 import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
 import { toast } from '../../lib/toast'
+import { SetupPrompt } from '../../components/admin/SetupPrompt'
 
 const isActive = (b: BookingWithRelations) => b.status !== 'cancelled' && b.status !== 'checked_out'
 
@@ -49,6 +50,7 @@ export function OverviewPage() {
 
   return (
     <div className="space-y-6">
+      <SetupPrompt />
       <PageBanner
         image={IMG.santoriniBay}
         eyebrow={`Good ${greeting()}`}

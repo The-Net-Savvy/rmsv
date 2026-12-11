@@ -28,7 +28,7 @@ const Ctx = createContext<NotificationState | null>(null)
 
 const TONE: Record<NotificationKind, ToastKind> = {
   booking_confirmed: 'success', booking_cancelled: 'warning', payment_failed: 'error', hold_expired: 'warning',
-  refund_processed: 'success', refund_failed: 'error', review_pending: 'info', review_published: 'success', review_hidden: 'warning', enquiry_received: 'info',
+  refund_processed: 'success', refund_failed: 'error', review_pending: 'info', review_published: 'success', review_hidden: 'warning', enquiry_received: 'info', property_submitted: 'info',
 }
 
 export function NotificationProvider({ audience, children }: { audience: Audience; children: ReactNode }) {
@@ -69,7 +69,7 @@ export function NotificationProvider({ audience, children }: { audience: Audienc
         ? { items: [n, ...old.items].slice(0, 50), unreadCount: old.unreadCount + (n.readAt ? 0 : 1) } : old)
       // Whatever the event changed (a booking, a review queue) is stale now.
       void qc.invalidateQueries({ queryKey: audience === 'staff' ? ['staff'] : ['account', user.id] })
-      if (audience === 'staff') void qc.invalidateQueries({ queryKey: n.kind === 'enquiry_received' ? ['enquiries'] : ['bookings'] })
+      if (audience === 'staff') void qc.invalidateQueries({ queryKey: n.kind === 'enquiry_received' ? ['enquiries'] : n.kind === 'property_submitted' ? ['hotels'] : ['bookings'] })
       if (n.metadata.suppressToast) return
       toast[TONE[n.kind]](n.title, {
         description: n.body,

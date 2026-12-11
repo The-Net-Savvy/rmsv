@@ -119,7 +119,14 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     // there is always a main admin.
     case 'RVS01':
     case 'RVS02':
-    case 'RVS03': return new ApiError(409, err.message ?? 'That change to the team is not allowed')
+    case 'RVS03':
+    case 'RVS04': // Stage 18.3: every organization keeps an owner
+      return new ApiError(409, err.message ?? 'That change to the team is not allowed')
+    // Owners and properties (Stage 18.4–18.5): a reserved or taken address, an unfinished or already live property.
+    case 'RVO01':
+    case 'RVO02':
+    case 'RVO03':
+    case 'RVO04': return new ApiError(409, err.message ?? 'That property change is not possible')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
     // and built-in pages that keep their address. Too many contact messages is a 429.
@@ -2406,7 +2413,8 @@ app.patch('/admin/guests/:id', async (c) => {
 // Supabase Realtime; these endpoints are the inbox and the fallback.
 
 export const NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
-  'refund_processed', 'refund_failed', 'review_pending', 'review_published', 'review_hidden', 'enquiry_received'] as const
+  'refund_processed', 'refund_failed', 'review_pending', 'review_published', 'review_hidden', 'enquiry_received',
+  'property_submitted'] as const
 export const STAFF_NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
   'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received'] as const
 type StaffKind = typeof STAFF_NOTIFICATION_KINDS[number]
@@ -2616,18 +2624,22 @@ app.get('/admin/hotels', async (c) => {
   const ids = await managedHotelIds(db, user.id, role)
   let hotels = db.from('hotels_full').select('*').order('name')
   if (ids) hotels = hotels.in('id', ids)
-  const [h, settings, units] = await Promise.all([
+  const [h, settings, units, setup] = await Promise.all([
     hotels,
     db.from('hotel_settings').select(`hotel_id, ${SETTINGS_SELECT}`),
     db.from('rooms').select('hotel_id'),
+    db.from('hotel_setup').select('hotel_id, step, submitted_at'),
   ])
   const byHotel = new Map((must(settings, 'hotel settings') as Row[]).map((s) => [s.hotel_id as string, s]))
+  // Stage 18.5: properties still in the setup wizard (null = set up before 18.5, or no wizard).
+  const setupOf = new Map((must(setup, 'setup') as Row[]).map(({ hotel_id, ...s }) => [hotel_id as string, s]))
   const unitCount = new Map<string, number>()
   for (const r of must(units, 'rooms') as { hotel_id: string }[]) unitCount.set(r.hotel_id, (unitCount.get(r.hotel_id) ?? 0) + 1)
   const items = (must(h, 'hotels') as Row[]).map((hotel) => ({
     ...hotel,
     settings: shapeSettings(byHotel.get(hotel.id as string) ?? null),
     unit_count: unitCount.get(hotel.id as string) ?? 0,
+    setup: setupOf.get(hotel.id as string) ?? null,
   }))
   return c.json(keysToCamel({ items }))
 })
@@ -2636,13 +2648,14 @@ app.get('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
   await requireManagedHotel(db, user.id, role, id)
-  const [hotel, settings, roomTypes, services, amenities] = await Promise.all([
+  const [hotel, settings, roomTypes, services, amenities, setup] = await Promise.all([
     db.from('hotels_full').select('*').eq('id', id).maybeSingle(),
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', id).maybeSingle(),
     // Staff see inactive room types and services too.
     db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', id).order('base_price', { ascending: false }),
     db.from('services').select('id, name, description, price, pricing, is_active').eq('hotel_id', id).order('name'),
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', id),
+    db.rpc('hotel_setup_status', { p_hotel: id }),
   ])
   const row = must(hotel, 'hotel') as Row | null
   if (!row) throw new ApiError(404, 'Hotel not found')
@@ -2653,7 +2666,36 @@ app.get('/admin/hotels/:id', async (c) => {
     services: must(services, 'services'),
     amenities: (must(amenities, 'amenities') as unknown as { amenity: { sort_order: number } }[])
       .map((a) => a.amenity).sort((a, b) => a.sort_order - b.sort_order),
+    setup: shapeSetup(must(setup, 'setup')),
   }))
+})
+
+// --- Stage 18.5: the setup wizard ----------------------------------------------------------------
+
+/** hotel_setup_status / submit_hotel_for_review → the dashboard's shape (null when there is no wizard). */
+function shapeSetup(s: unknown) {
+  if (!s) return null
+  const { hotel_id: _h, ...rest } = s as Row
+  return rest
+}
+
+/** Remember the wizard step the team got to (1 details … 5 policies, 6 review). */
+app.patch('/admin/hotels/:id/setup', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  const body = await readFields(c, { step: { kind: 'int', min: 1, max: 6 } }, ['step'])
+  const updated = must(await db.from('hotel_setup').update({ step: body.step }).eq('hotel_id', id).select('hotel_id'), 'setup') as Row[]
+  if (updated.length === 0) throw new ApiError(404, 'This property has no setup wizard')
+  return c.json(keysToCamel(shapeSetup(must(await db.rpc('hotel_setup_status', { p_hotel: id }), 'setup'))))
+})
+
+/** Submit a finished property for review: the super admin is told; it goes live only when they approve it. */
+app.post('/admin/hotels/:id/setup/submit', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  return c.json(keysToCamel(shapeSetup(must(await db.rpc('submit_hotel_for_review', { p_hotel: id }), 'setup'))))
 })
 
 const HOTEL_FIELDS: Record<string, FieldSpec> = {

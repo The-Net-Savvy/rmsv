@@ -2021,6 +2021,76 @@ check('addresses are at least 3 characters', !r184.ok && r184.code === '23514', 
 r184 = await attempt('anon', null, `select app.slug_problem('x')`)
 check('app.slug_problem is not callable by guests', !r184.ok, r184.code)
 
+// --- Stage 18.5: the setup wizard ----------------------------------------------------------------
+const setupRow = async () => one(`select step, submitted_at, submitted_by from hotel_setup where hotel_id = $1`, [hotel184])
+check('a property that starts pending (owner signup) gets a setup wizard at step 1', (await setupRow())?.step === 1)
+check('… established hotels have none', (await one(`select count(*)::int n from hotel_setup where hotel_id = $1`, [valletta.id])).n === 0)
+let w185 = await attempt('authenticated', owner184, `select step from hotel_setup where hotel_id = $1`, [hotel184])
+check('… the owner sees their setup', w185.ok && w185.rows.length === 1, JSON.stringify(w185))
+w185 = await attempt('authenticated', U.ekoAdmin, `select step from hotel_setup where hotel_id = $1`, [hotel184])
+check("… staff of another organization don't", w185.ok && w185.rows.length === 0, JSON.stringify(w185))
+w185 = await attempt('anon', null, `select step from hotel_setup`)
+check('… guests never see setup progress', !w185.ok, w185.code)
+w185 = await attempt('authenticated', owner184, `update hotel_setup set step = 3 where hotel_id = $1 returning step`, [hotel184])
+check('the owner moves the wizard on (the step is remembered)', w185.ok && w185.rows[0]?.step === 3, JSON.stringify(w185))
+await db.query(`update hotel_setup set step = 3 where hotel_id = $1`, [hotel184])
+w185 = await attempt('authenticated', owner184, `update hotel_setup set step = 9 where hotel_id = $1`, [hotel184])
+check('… only steps 1–6 exist', !w185.ok && w185.code === '23514', w185.code)
+w185 = await attempt('authenticated', owner184, `update hotel_setup set submitted_at = now() where hotel_id = $1`, [hotel184])
+check("… and nobody marks it submitted by hand (only the submit RPC does)", !w185.ok && w185.code === '42501', w185.code)
+
+const status185 = async (uid) => attempt('authenticated', uid, `select hotel_setup_status($1) s`, [hotel184])
+w185 = await status185(owner184)
+const probs185 = w185.rows?.[0]?.s?.problems ?? []
+check('hotel_setup_status lists what is missing, step by step', w185.ok && w185.rows[0].s.step === 3 && w185.rows[0].s.status === 'pending'
+  && [1, 2, 5].every((s) => probs185.some((p) => p.step === s)), JSON.stringify(w185.rows?.[0]?.s))
+w185 = await status185(U.ekoAdmin)
+check("… staff of another organization can't read it (not found)", !w185.ok && w185.code === 'P0002', w185.code)
+w185 = await attempt('anon', null, `select hotel_setup_status($1)`, [hotel184])
+check('… nor can guests', !w185.ok && w185.code === '42501', w185.code)
+w185 = await attempt('authenticated', U.main, `select hotel_setup_status($1) s`, [valletta.id])
+check('… a hotel without a wizard has no setup (null)', w185.ok && w185.rows[0].s === null, JSON.stringify(w185))
+
+const submit185 = async (uid) => keep12('authenticated', uid, `select submit_hotel_for_review($1) s`, [hotel184])
+w185 = await submit185(owner184)
+check('an unfinished property is refused, naming what is missing (RVO03)', !w185.ok && w185.code === 'RVO03' && /room type/.test(w185.message), w185.message)
+w185 = await submit185(U.ekoAdmin)
+check("staff of another organization can't submit it", !w185.ok && w185.code === 'P0002', w185.code)
+
+// The team finishes each step (as the owner: RLS lets them).
+const fill185 = [
+  [`update hotels set description = 'Ten calm rooms by the lagoon in Lekki, ten minutes from the beach.', address = '4 Admiralty Way' where id = $1`, [hotel184]],
+  [`insert into room_types (hotel_id, name, description, base_price, max_adults, max_children) values ($1, 'Lagoon King', '', 0, 2, 0)`, [hotel184]],
+]
+for (const [sql, params] of fill185) {
+  await db.exec('savepoint f185'); await db.exec('set local role authenticated')
+  await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [owner184])
+  await db.query(sql, params)
+  await db.exec('reset role'); await db.exec('release savepoint f185')
+}
+const type185 = (await one(`select id from room_types where hotel_id = $1`, [hotel184])).id
+let p185 = (await status185(owner184)).rows[0].s.problems
+check('… problems clear as steps are done: now rooms, a price and the policy', p185.map((p) => p.step).join(',') === '3,4,5', JSON.stringify(p185))
+await db.query(`insert into rooms (hotel_id, room_type_id, room_number) values ($1, $2, '101')`, [hotel184, type185])
+await db.query(`update room_types set base_price = 85000 where id = $1`, [type185])
+await db.query(`update hotel_settings set cancellation_policy = 'Free cancellation up to 2 days before arrival.' where hotel_id = $1`, [hotel184])
+p185 = (await status185(owner184)).rows[0].s.problems
+check('… and nothing is left once every step is done', p185.length === 0, JSON.stringify(p185))
+
+const inbox185 = async () => (await one(`select count(*)::int n from notifications where user_id = $1 and kind = 'property_submitted' and hotel_id = $2`, [U.main, hotel184])).n
+w185 = await submit185(owner184)
+const after185 = await setupRow()
+check('the owner submits it for review: submitted, at the review step, still pending', w185.ok && !!after185.submitted_at && after185.submitted_by === owner184
+  && after185.step === 6 && (await one(`select status, is_active from hotels where id = $1`, [hotel184])).status === 'pending', JSON.stringify([w185, after185]))
+check('… and the super admin is told', (await inbox185()) === 1)
+check('… while the owner is not (only main admins review)', (await one(`select count(*)::int n from notifications where user_id = $1 and kind = 'property_submitted'`, [owner184])).n === 0)
+w185 = await submit185(owner184)
+check('submitting again is harmless (no second notification)', w185.ok && (await inbox185()) === 1, JSON.stringify(w185))
+await db.query(`update hotels set status = 'active' where id = $1`, [hotel184])
+w185 = await submit185(owner184)
+check('a live property is not submitted again (RVO04)', !w185.ok && w185.code === 'RVO04', w185.code)
+await db.query(`update hotels set status = 'pending' where id = $1`, [hotel184])
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -2040,6 +2110,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'admin_set_member', 'admin_remove_member',
   // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
   'slug_available',
+  // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)
+  'hotel_setup_status', 'submit_hotel_for_review',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace

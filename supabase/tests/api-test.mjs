@@ -1399,6 +1399,44 @@ if (SERVICE_KEY) {
     check("18.4 … but not another organization's hotel", isErr(r, 403) || isErr(r, 404), show(r))
     r = await call(`/hotels/${slug184}`)
     check('18.4 … guests can’t see the property until it is approved', isErr(r, 404), show(r))
+    // --- Stage 18.5: the setup wizard, as the new owner ---
+    r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
+    const setup185 = r.json.setup
+    check('18.5 the new property opens with a setup wizard at step 1, listing what is missing', r.status === 200 && setup185?.step === 1
+      && setup185.submittedAt === null && setup185.status === 'pending' && setup185.problems.some((p) => p.step === 2), show(r))
+    r = await call('/admin/hotels', { token: t184 })
+    check('18.5 … the hotel list carries the setup too', r.status === 200 && r.json.items.find((h) => h.id === hotel184.id)?.setup?.step === 1, show(r))
+    r = await call(`/admin/hotels/${harbour.id}`, { token: adminToken })
+    check('18.5 … established hotels have no wizard (setup null)', r.status === 200 && r.json.setup === null, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/setup`, { method: 'PATCH', token: t184, json: { step: 2 } })
+    check('18.5 PATCH setup remembers the step', r.status === 200 && r.json.step === 2, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/setup`, { method: 'PATCH', token: t184, json: { step: 9 } })
+    check('18.5 … steps are 1–6 (400)', isErr(r, 400), show(r))
+    r = await call(`/admin/hotels/${harbour.id}/setup`, { method: 'PATCH', token: t184, json: { step: 2 } })
+    check("18.5 … not on another organization's hotel", isErr(r, 403), show(r))
+    r = await call(`/admin/hotels/${harbour.id}/setup`, { method: 'PATCH', token: adminToken, json: { step: 2 } })
+    check('18.5 … nor on a hotel without a wizard (404)', isErr(r, 404, /no setup wizard/), show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/setup/submit`, { method: 'POST', token: t184 })
+    check('18.5 submitting an unfinished property → 409 naming what is missing', isErr(r, 409, /Not ready yet: .*room type/), show(r))
+
+    r = await call(`/admin/hotels/${hotel184.id}`, { method: 'PATCH', token: t184, json: { description: 'Twelve calm rooms by the lagoon in Lekki, near the beach.', address: '4 Admiralty Way' } })
+    check('18.5 step 1: details saved', r.status === 200, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/room-types`, { method: 'POST', token: t184, json: { name: 'Lagoon King', basePrice: 85000, maxAdults: 2, maxChildren: 1 } })
+    const type185 = r.json
+    check('18.5 step 2: a room type', r.status === 201 || r.status === 200, show(r))
+    r = await call(`/admin/room-types/${type185.id}/rooms`, { method: 'POST', token: t184, json: { roomNumber: '101' } })
+    check('18.5 step 3: a room', r.status === 201 || r.status === 200, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}/settings`, { method: 'PATCH', token: t184, json: { cancellationPolicy: 'Free cancellation up to 2 days before arrival.' } })
+    check('18.5 step 5: the cancellation policy', r.status === 200, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
+    check('18.5 … nothing is missing now', r.json.setup?.problems?.length === 0, JSON.stringify(r.json.setup))
+    r = await call(`/admin/hotels/${hotel184.id}/setup/submit`, { method: 'POST', token: t184 })
+    check('18.5 submit for review → submitted, still pending', r.status === 200 && !!r.json.submittedAt && r.json.step === 6 && r.json.status === 'pending', show(r))
+    r = await call('/notifications', { token: adminToken })
+    check('18.5 … the super admin gets a "ready for review" notification', r.status === 200
+      && r.json.items.some((n) => n.kind === 'property_submitted' && n.hotelId === hotel184.id && n.link === `/dashboard/hotels/${hotel184.id}`), show(r))
+    r = await call(`/hotels/${slug184}`)
+    check('18.5 … and guests still can’t see it (approval is separate)', isErr(r, 404), show(r))
   } finally {
     if (owner184) await fetch(`${API_URL}/auth/v1/admin/users/${owner184}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
     if (hotel184) {

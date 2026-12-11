@@ -521,3 +521,12 @@ Deno.test('owner signup: the details are checked before anything is created', as
   assertEquals(res.status, 400)
   assertEquals(await res.json(), { error: 'That address is too long' })
 })
+
+Deno.test('setup wizard: endpoints need a staff session; the hotel id is checked first', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['PATCH', `/admin/hotels/${id}/setup`], ['POST', `/admin/hotels/${id}/setup/submit`]] as const) {
+    const res = await req(path, { method, headers: { 'content-type': 'application/json' }, body: '{"step":2}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+})

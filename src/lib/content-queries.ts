@@ -1,6 +1,6 @@
 import { queryOptions, useMutation, useQueryClient } from '@tanstack/react-query'
 import { content } from './content-api'
-import type { AmenityInput, HotelPatch, HotelSettingsPatch, LookupItemInput, ServiceInput } from './types'
+import type { AmenityInput, HotelPatch, HotelSettingsPatch, LookupItemInput, ServiceInput, SetupStep } from './types'
 
 export const hotelsQuery = () => queryOptions({ queryKey: ['hotels'], queryFn: () => content.listHotels() })
 export const hotelQuery = (id: string) => queryOptions({ queryKey: ['hotels', id], queryFn: () => content.getHotel(id) })
@@ -33,6 +33,9 @@ export const useUploadPhoto = () =>
   useHotelMutation(({ roomTypeId, file }: { roomTypeId: string; file: File }) => content.uploadPhoto(roomTypeId, file))
 export const useMovePhoto = () => useHotelMutation(({ id, sortOrder }: { id: string; sortOrder: number }) => content.movePhoto(id, sortOrder))
 export const useDeletePhoto = () => useHotelMutation((id: string) => content.deletePhoto(id))
+/** Stage 18.5: the setup wizard. */
+export const useSetSetupStep = () => useHotelMutation(({ hotelId, step }: { hotelId: string; step: SetupStep }) => content.setSetupStep(hotelId, step))
+export const useSubmitForReview = () => useHotelMutation((hotelId: string) => content.submitForReview(hotelId))
 
 function useLookupMutation<V>(fn: (v: V) => Promise<unknown>) {
   const qc = useQueryClient()
