@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
-import { getRouteApi } from '@tanstack/react-router'
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { Baby, Ban, Check, Cigarette, Clock, Dog, MapPin, Receipt, Search, Star } from 'lucide-react'
 import { Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
@@ -14,11 +14,14 @@ import { DEFAULT_PARTY, guestsLabel, nightsLabel, stayFromSearch, staySearch, st
 import { SERVICE_PRICING_LABEL, type PublicRoomType } from '../../lib/types'
 import { fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
 
-const routeApi = getRouteApi('/_public/hotels/$slug')
-
-export function HotelPage() {
-  const { slug } = routeApi.useParams()
-  const search = routeApi.useSearch()
+/**
+ * A hotel's page: /hotels/$slug in the catalogue, or (`home`, Stage 18.6) the home page of the property's own
+ * site, {slug}.<root>. Either way the stay is in the URL's search.
+ */
+export function HotelPage({ slug: home }: { slug?: string } = {}) {
+  const params = useParams({ strict: false }) as { slug?: string }
+  const slug = home ?? params.slug ?? ''
+  const search = useSearch({ strict: false }) as StaySearch
   const stay = stayFromSearch(search)
   const { data: hotel } = useSuspenseQuery(publicHotelQuery(slug, stay))
   const [quick, setQuick] = useState<PublicRoomType | null>(null)
@@ -28,7 +31,7 @@ export function HotelPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 pt-6 sm:px-8">
-      <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />
+      {!home && <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />}
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-strong sm:text-4xl">{hotel.name}</h1>
@@ -150,7 +153,7 @@ export function HotelPage() {
 
 /** Dates and guests for this hotel; applying them puts the stay in the URL. */
 function StayPicker({ search }: { search: StaySearch }) {
-  const navigate = routeApi.useNavigate()
+  const navigate = useNavigate()
   const ages = search.ages ? search.ages.split(',').map(Number) : []
   const [dates, setDates] = useState({ checkIn: search.checkIn, checkOut: search.checkOut })
   const [party, setParty] = useState<Party>({
@@ -164,7 +167,7 @@ function StayPicker({ search }: { search: StaySearch }) {
     const issue = stayProblem(stay) ?? (!dates.checkIn || !dates.checkOut ? 'Choose your check-in and check-out dates.' : null)
     if (issue) return setProblem(issue)
     setProblem(null)
-    navigate({ search: staySearch({ ...stay, checkIn: dates.checkIn!, checkOut: dates.checkOut! }), resetScroll: false })
+    navigate({ to: '.', search: staySearch({ ...stay, checkIn: dates.checkIn!, checkOut: dates.checkOut! }) as never, resetScroll: false })
   }
 
   return (

@@ -2,6 +2,7 @@ import { Fragment } from 'react'
 import { Link } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
 import { cn } from '../../lib/utils'
+import { site } from '../../lib/tenant'
 
 export interface Crumb {
   label: string
@@ -10,7 +11,11 @@ export interface Crumb {
   params?: Record<string, string>
 }
 
-export function Breadcrumb({ items, className }: { items: Crumb[]; className?: string }) {
+export function Breadcrumb({ items: all, className }: { items: Crumb[]; className?: string }) {
+  // Where the all-hotels catalogue is off (Stage 18.6), there is no "Hotels" list to go back to. A hotel's own
+  // page (/hotels/<slug>) stays: on its property site that is the home page.
+  const items = site.catalogue ? all : all.filter((c) => c.to !== '/hotels')
+  if (items.length < all.length && items.length < 2) return null
   return (
     <nav aria-label="Breadcrumb" className={cn('min-w-0', className)}>
       <ol className="flex min-w-0 items-center gap-1.5 text-sm">

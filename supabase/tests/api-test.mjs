@@ -1437,6 +1437,41 @@ if (SERVICE_KEY) {
       && r.json.items.some((n) => n.kind === 'property_submitted' && n.hotelId === hotel184.id && n.link === `/dashboard/hotels/${hotel184.id}`), show(r))
     r = await call(`/hotels/${slug184}`)
     check('18.5 … and guests still can’t see it (approval is separate)', isErr(r, 404), show(r))
+
+    // --- Stage 18.6: property addresses and single-tenant hosting ---
+    r = await call('/site/harbour-house-valletta')
+    check('18.6 GET /site: a live property opens its booking site', r.status === 200 && r.json.status === 'active' && r.json.name === 'Harbour House Valletta'
+      && Object.keys(r.json).sort().join() === 'name,slug,status', show(r))
+    r = await call(`/site/${slug184}`)
+    check('18.6 … the new (submitted, not approved) property is "coming soon"', r.status === 200 && r.json.status === 'pending' && r.json.name === 'Apitest Sunrise Lekki', show(r))
+    r = await call(`/site/apitest-nobody-${stamp184}`)
+    check('18.6 … an address no property uses → 404', isErr(r, 404, /No property/), show(r))
+    r = await call('/config', { headers: { Origin: 'http://apitest-site.localhost:5173' } })
+    const acao = r.headers.get('access-control-allow-origin')
+    check('18.6 /config says owner sign-up is open', r.status === 200 && r.json.ownerSignup === true, show(r))
+    // The local gateway answers CORS itself (no header, or "*"): then the function unit tests cover subdomain origins.
+    if (acao === null || acao === '*') console.log('! CORS is answered by the local gateway: subdomain origins are checked by the function unit tests')
+    else check('18.6 … and a property subdomain may call the API (CORS, ROOT_DOMAIN)', acao === 'http://apitest-site.localhost:5173', String(acao))
+    r = await call('/admin/config', { method: 'PATCH', token: t184, json: { ownerSignup: 'off' } })
+    check("18.6 an owner can't close sign-ups (main admin only)", isErr(r, 403), show(r))
+    try {
+      r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { ownerSignup: 'off' } })
+      check('18.6 the main admin closes hotel sign-ups', r.status === 200 && r.json.ownerSignup === 'off', show(r))
+      r = await call('/config')
+      check('18.6 … /config says so', r.json.ownerSignup === false, show(r))
+      r = await call('/signup/owner', { method: 'POST', json: body184({ email: `apitest-closed-${stamp184}@sunrise.test`, slug: `apitest-closed-${stamp184}` }) })
+      check('18.6 … POST /signup/owner → 403', isErr(r, 403, /closed/), show(r))
+      const direct = await fetch(`${API_URL}/auth/v1/signup`, {
+        method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ email: `apitest-direct-${stamp184}@sunrise.test`, password: pass184, data: { ...body184({ slug: `apitest-direct-${stamp184}` }), signup: 'owner', property_name: 'Direct', full_name: 'Direct' } }),
+      }).then(json184)
+      const leaked = await rest(`hotels?slug=eq.apitest-direct-${stamp184}&select=id`).then(json184)
+      check('18.6 … and calling Supabase Auth directly creates nothing (Postgres refuses, RVO05)', !direct?.id && !direct?.user?.id && Array.isArray(leaked) && leaked.length === 0,
+        JSON.stringify(direct).slice(0, 160))
+    } finally {
+      r = await call('/admin/config', { method: 'PATCH', token: adminToken, json: { ownerSignup: 'on' } })
+      check('18.6 … and opens them again', r.status === 200 && r.json.ownerSignup === 'on', show(r))
+    }
   } finally {
     if (owner184) await fetch(`${API_URL}/auth/v1/admin/users/${owner184}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
     if (hotel184) {

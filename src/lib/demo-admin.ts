@@ -80,12 +80,12 @@ export const writeDemoStaff = (rows: DemoStaff[]) => write(STAFF_KEY, rows)
 
 /* ---------------------------------------------------------------- platform settings (Stage 14b) */
 
-export interface DemoSettings { onlinePayments: 'on' | 'off'; contact: ContactSettings }
-const DEFAULT_SETTINGS: DemoSettings = { onlinePayments: 'on', contact: { email: 'hello@roomsville.test', phone: '+356 2100 0000', address: '' } }
+export interface DemoSettings { onlinePayments: 'on' | 'off'; ownerSignup: 'on' | 'off'; contact: ContactSettings }
+const DEFAULT_SETTINGS: DemoSettings = { onlinePayments: 'on', ownerSignup: 'on', contact: { email: 'hello@roomsville.test', phone: '+356 2100 0000', address: '' } }
 export function readDemoSettings(): DemoSettings {
   try {
     const v = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') as Partial<DemoSettings>
-    return { onlinePayments: v.onlinePayments === 'off' ? 'off' : 'on', contact: { ...DEFAULT_SETTINGS.contact, ...v.contact } }
+    return { onlinePayments: v.onlinePayments === 'off' ? 'off' : 'on', ownerSignup: v.ownerSignup === 'off' ? 'off' : 'on', contact: { ...DEFAULT_SETTINGS.contact, ...v.contact } }
   } catch { return DEFAULT_SETTINGS }
 }
 export function writeDemoSettings(v: DemoSettings) {

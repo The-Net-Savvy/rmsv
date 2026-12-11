@@ -530,3 +530,25 @@ Deno.test('setup wizard: endpoints need a staff session; the hotel id is checked
     await res.body?.cancel()
   }
 })
+
+Deno.test('site routing: own origins are the root domain and its one-level subdomains, on the right scheme', async () => {
+  const { ownOrigin } = await import('./index.ts')
+  assertEquals(ownOrigin('https://roomsville.com', 'roomsville.com'), true)
+  assertEquals(ownOrigin('https://sunrise-lekki.roomsville.com', 'roomsville.com'), true)
+  assertEquals(ownOrigin('https://app.roomsville.com', 'roomsville.com'), true)
+  assertEquals(ownOrigin('http://sunrise.roomsville.com', 'roomsville.com'), false, 'http on a real domain')
+  assertEquals(ownOrigin('https://a.b.roomsville.com', 'roomsville.com'), false, 'nested subdomain')
+  assertEquals(ownOrigin('https://evilroomsville.com', 'roomsville.com'), false, 'look-alike domain')
+  assertEquals(ownOrigin('https://roomsville.com.evil.io', 'roomsville.com'), false, 'suffix trick')
+  assertEquals(ownOrigin('http://sunrise.localhost:5173', 'localhost:5173'), true, 'local subdomain over http')
+  assertEquals(ownOrigin('http://sunrise.localhost:5174', 'localhost:5173'), false, 'other port')
+  assertEquals(ownOrigin('https://roomsville.com', null), false, 'single-tenant: no root, no extra origins')
+})
+
+Deno.test('site routing: GET /site/:slug turns away malformed addresses without asking the database', async () => {
+  for (const slug of ['Not_A_Slug', 'a'.repeat(64), '-bad-']) {
+    const res = await req(`/site/${slug}`)
+    assertEquals(res.status, 404, slug)
+    assertEquals((await res.json()).error, 'No property uses this address')
+  }
+})

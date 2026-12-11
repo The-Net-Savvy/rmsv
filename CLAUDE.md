@@ -120,6 +120,13 @@ plain text input). Never block a page because a key is missing.
   (`/dashboard/hotels/$hotelId/setup`) reuses the hotel page's cards. What is missing comes from `app.setup_problems`
   (mirrored by the demo in `content-api.ts`); `submit_hotel_for_review` refuses an unfinished property (`RVO03`) or a live
   one (`RVO04`), sets `submitted_at` and notifies main admins (`property_submitted`). Submitting never makes it bookable.
+  Addresses (18.6): `lib/tenant.ts` is the one resolver (`site.kind`: single | marketing | app | admin | property | unknown).
+  No `VITE_ROOT_DOMAIN` = single-tenant, everything on one site as before. With it: the root is the marketing placeholder,
+  `app.`/`admin.` the staff area, `{slug}.` that property's booking site only (gated by `site_status` → 404 / coming soon /
+  paused). The all-hotels catalogue (`/hotels`, compare, wishlist) is single-tenant only until Phase 2. Route guards move
+  staff and guest pages to their own address (`hrefOn`); never hard-code another address. The server mirrors it with
+  `ROOT_DOMAIN` (subdomain CORS, booking emails → `{slug}.`, staff emails → `app.`). Owner sign-up is the `owner_signup`
+  setting (main admin); off, Postgres refuses owner accounts (`RVO05`). `npm run tenant:test` checks the resolver.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

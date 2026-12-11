@@ -402,6 +402,9 @@ export type AmenityInput = Partial<Omit<Amenity, 'id'>> & { name: string }
 /** Wizard steps: 1 details · 2 room types · 3 rooms · 4 prices · 5 policies · 6 review. */
 export type SetupStep = 1 | 2 | 3 | 4 | 5 | 6
 export interface SetupProblem { step: SetupStep; message: string }
+/** Stage 18.6: what a property address shows (GET /site/:slug). */
+export interface SiteStatus { slug: string; name: string; status: 'pending' | 'active' | 'suspended' }
+
 export interface HotelSetup {
   step: SetupStep
   submittedAt: string | null
@@ -963,13 +966,15 @@ export interface ContactSettings { email: string; phone: string; address: string
 export interface PlatformSettings {
   holdMinutes: number
   onlinePayments: 'on' | 'off'
+  /** Stage 18.6: may hotel owners sign up with a new property? Off for a single hotel group's own site. */
+  ownerSignup: 'on' | 'off'
   contact: ContactSettings
   /** How this server takes Pay now when it is on: real Paystack, simulated (local/demo), or not set up. */
   paymentProvider: 'paystack' | 'simulated' | null
   emailMode: 'resend' | 'log'
   canEdit: boolean
 }
-export interface PlatformSettingsPatch { holdMinutes?: number; onlinePayments?: 'on' | 'off'; contactEmail?: string; contactPhone?: string; contactAddress?: string }
+export interface PlatformSettingsPatch { holdMinutes?: number; onlinePayments?: 'on' | 'off'; ownerSignup?: 'on' | 'off'; contactEmail?: string; contactPhone?: string; contactAddress?: string }
 
 /* ---------------------------------------------------------------- brand and content (Stage 15) */
 
