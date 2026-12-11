@@ -1508,6 +1508,35 @@ if (SERVICE_KEY) {
     check("18.9 … and guests can't open it until it is approved", r.status === 404, show(r))
     r = await call(`/hotels/${slug184}`)
     check('18.4 … guests can’t see the property until it is approved', isErr(r, 404), show(r))
+    // --- Stage 18.10: the free trial ---
+    const org1810 = hotel184.organization_id
+    r = await call('/me', { token: t184 })
+    const mine1810 = r.json?.organizations?.find((o) => o.id === org1810)
+    check('18.10 /me shows the new organization on a 7-day trial, not locked', mine1810?.subscription === 'trial' && mine1810.locked === false
+      && Math.abs(Date.parse(mine1810.trialEndsAt) - Date.now() - 7 * 864e5) < 3600e3, show(r))
+    await rest(`organizations?id=eq.${org1810}`, { method: 'PATCH', body: JSON.stringify({ trial_ends_at: new Date(Date.now() - 3600e3).toISOString() }) })
+    r = await call('/me', { token: t184 })
+    check('18.10 once it ends, /me says the organization is locked', r.json?.organizations?.find((o) => o.id === org1810)?.locked === true, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
+    check("18.10 … the owner can't open their property any more", isErr(r, 403) || isErr(r, 404), show(r))
+    r = await call(`/site/${slug184}`)
+    check('18.10 … and its address reports it locked', r.status === 200 && r.json.locked === true, show(r))
+    const sub1810 = `/admin/organizations/${org1810}/subscription`
+    r = await call(sub1810, { method: 'POST', json: { action: 'extend', days: 7 } })
+    check('18.10 POST /admin/organizations/:id/subscription needs a session → 401', isErr(r, 401), show(r))
+    r = await call(sub1810, { method: 'POST', token: t184, json: { action: 'extend', days: 7 } })
+    check('18.10 … owners can\'t extend their own trial → 403', isErr(r, 403), show(r))
+    r = await call(sub1810, { method: 'POST', token: adminToken, json: { action: 'pause' } })
+    check('18.10 … an unknown action → 400', isErr(r, 400), show(r))
+    r = await call(sub1810, { method: 'POST', token: adminToken, json: { action: 'activate' } })
+    check('18.10 … marking subscribed needs a plan → 400', isErr(r, 400, /plan/), show(r))
+    r = await call(sub1810, { method: 'POST', token: adminToken, json: { action: 'extend', days: 7 } })
+    check('18.10 the super admin extends the trial: unlocked, 7 days from now', r.status === 200 && r.json.subscription === 'trial' && r.json.locked === false
+      && Math.abs(Date.parse(r.json.trialEndsAt) - Date.now() - 7 * 864e5) < 3600e3, show(r))
+    r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
+    check('18.10 … and the owner is back in', r.status === 200, show(r))
+    r = await call('/admin/outbox/run', { method: 'POST', token: adminToken })
+    check('18.10 the queue runner also runs the trial sweep', r.status === 200 && typeof r.json.trials?.removed === 'number', show(r))
     // --- Stage 18.5: the setup wizard, as the new owner ---
     r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
     const setup185 = r.json.setup
@@ -1550,7 +1579,7 @@ if (SERVICE_KEY) {
     // --- Stage 18.6: property addresses and single-tenant hosting ---
     r = await call('/site/harbour-house-valletta')
     check('18.6 GET /site: a live property opens its booking site', r.status === 200 && r.json.status === 'active' && r.json.name === 'Harbour House Valletta'
-      && Object.keys(r.json).sort().join() === 'name,slug,status', show(r))
+      && Object.keys(r.json).sort().join() === 'locked,name,slug,status' && r.json.locked === false, show(r))
     r = await call(`/site/${slug184}`)
     check('18.6 … the new (submitted, not approved) property is "coming soon"', r.status === 200 && r.json.status === 'pending' && r.json.name === 'Apitest Sunrise Lekki', show(r))
     r = await call(`/site/apitest-nobody-${stamp184}`)

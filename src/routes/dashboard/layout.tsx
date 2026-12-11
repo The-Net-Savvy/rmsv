@@ -6,6 +6,7 @@ import {
   Banknote, Brush, Ellipsis, Globe, Settings, UsersRound,
 } from 'lucide-react'
 import { NotificationBell } from '../../components/NotificationBell'
+import { TrialBanner, TrialEnded, useTrialLocked } from '../../components/admin/TrialNotice'
 import { Avatar, Logo, ThemeToggle } from '../../components/ui'
 import { api, backendMode } from '../../lib/api'
 import { resetDemoContent } from '../../lib/content-api'
@@ -52,6 +53,8 @@ export function DashboardLayout() {
   const [moreOpen, setMoreOpen] = useState(false)
   const pathname = useRouterState({ select: (st) => st.location.pathname })
   const inMore = MORE_NAV.some(({ to }) => pathname === to || pathname.startsWith(to + '/'))
+  // Stage 18.10: every organization's free trial has run out.
+  const trialLocked = useTrialLocked()
 
   async function signOut() {
     await logout()
@@ -157,7 +160,7 @@ export function DashboardLayout() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-32 pt-2 sm:px-8 lg:pb-12">
-        <Outlet />
+        {trialLocked ? <TrialEnded onSignOut={signOut} /> : <><TrialBanner /><Outlet /></>}
       </main>
 
       {/* Mobile bottom bar — the first four sections plus "More" for the rest */}

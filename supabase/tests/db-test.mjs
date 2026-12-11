@@ -2108,7 +2108,7 @@ check('… an address no property uses is null (a 404)', w186.ok && w186.rows[0]
 w186 = await site186('anon', '  Harbour-House-Valletta ')
 check('… case and spaces are ignored', w186.ok && w186.rows[0].s?.slug === 'harbour-house-valletta', JSON.stringify(w186))
 w186 = await site186('anon', 'sunrise-lekki')
-check('… and it reveals nothing else (slug, name, status only)', w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'name,slug,status', JSON.stringify(w186))
+check('… and it reveals nothing else (slug, name, status, and since 18.10 whether its trial locked it)', w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,name,slug,status', JSON.stringify(w186))
 
 check('owner sign-up is open by default (owner_signup = "on")', (await one(`select value #>> '{}' v from app_config where key = 'owner_signup'`))?.v === 'on')
 w186 = await attempt('postgres', null, `update app_config set value = '"maybe"' where key = 'owner_signup'`)
@@ -2316,6 +2316,138 @@ check('18.9 at most 5 properties being set up at once → RVO08', w189 === 'RVO0
 w189 = await attempt('authenticated', U.main, add189(U.main, 'sunrise-by-admin'))
 check('18.9 the super admin may add a property to any organization', w189.ok && w189.rows[0].p.organization_id === org189, JSON.stringify(w189))
 
+// --- Stage 18.10: the free trial ---------------------------------------------------------------------
+const org1810 = org189
+/** Each scenario runs in a savepoint that is rolled back; the clock is moved by rewriting trial_ends_at. */
+async function trial1810(fn) {
+  await db.exec('savepoint t1810')
+  try { return await fn() } finally { await db.exec('rollback to savepoint t1810') }
+}
+const endTrial1810 = (org, sqlInterval) => db.query(`update organizations set subscription = 'trial', trial_ends_at = now() + interval '${sqlInterval}' where id = $1`, [org])
+const sweep1810 = async () => {
+  await db.exec('set local role service_role')
+  try { return (await db.query('select sweep_trials(50) s')).rows[0].s } finally { await db.exec('reset role') }
+}
+let w1810 = await one(`select subscription, trial_ends_at from organizations where id = $1`, [org1810])
+check('18.10 an owner who signs up starts a 7-day free trial',
+  w1810.subscription === 'trial' && Math.abs(Date.parse(w1810.trial_ends_at) - Date.now() - 7 * 864e5) < 3600e3, JSON.stringify(w1810))
+w1810 = await one(`select count(*)::int n from organizations where is_default and subscription <> 'active'`)
+check('18.10 the default organization is never on a trial', w1810.n === 0, JSON.stringify(w1810))
+w1810 = await attempt('authenticated', owner184, `update organizations set trial_ends_at = now() + interval '1 year' where id = '${org1810}'`)
+check("18.10 an owner can't extend their own trial (refused, or filtered out by RLS)", !w1810.ok ? w1810.code === '42501' : w1810.affected === 0, JSON.stringify(w1810))
+w1810 = await trial1810(async () => {
+  await db.query(`create policy t1810 on organizations for update to authenticated using (true)`)
+  await db.exec(`grant update on organizations to authenticated`)
+  return as('authenticated', owner184, (tx) => tx.query(`update organizations set trial_ends_at = now() + interval '1 year' where id = $1`, [org1810])).then(() => 'updated', (e) => e.code)
+})
+check("18.10 … and the trigger refuses it even past RLS (42501)", w1810 === '42501', w1810)
+w1810 = await attempt('authenticated', owner184, `select admin_set_subscription('${org1810}', 'activate', 'starter')`)
+check("18.10 … nor mark themselves subscribed (42501)", !w1810.ok && w1810.code === '42501', w1810.code)
+for (const role of ['anon', 'authenticated']) {
+  w1810 = await attempt(role, role === 'anon' ? null : owner184, `select sweep_trials(5)`)
+  check(`18.10 only the server runs the trial sweep (${role} → 42501)`, !w1810.ok && w1810.code === '42501', w1810.code)
+}
+
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '-1 hour')
+  const site = (await db.query(`select site_status('sunrise-lekki') s`)).rows[0].s
+  const owner = await as('authenticated', owner184, async (tx) => ({
+    manages: (await tx.query(`select app.manages_hotel($1) m`, [hotel184])).rows[0].m,
+    hotels: (await tx.query(`select count(*)::int n from hotels where organization_id = $1`, [org1810])).rows[0].n,
+    branch: await tx.query(add189(owner184, 'sunrise-after-trial')).then(() => 'added', (e) => e.code),
+  }))
+  const admin = await as('authenticated', U.main, async (tx) => (await tx.query(`select app.manages_hotel($1) m`, [hotel184])).rows[0].m)
+  return { site, owner, admin }
+})
+check('18.10 once the trial ends the booking site says it is paused (site_status.locked)', w1810.site?.locked === true, JSON.stringify(w1810.site))
+check("18.10 … its staff lose access to its properties", w1810.owner.manages === false && w1810.owner.hotels === 0, JSON.stringify(w1810.owner))
+check('18.10 … and can\'t add properties (RVO10)', w1810.owner.branch === 'RVO10', w1810.owner.branch)
+check('18.10 … while the super admin still sees them', w1810.admin === true, String(w1810.admin))
+
+// A hotel that guests have booked: its organization is put on an ended trial.
+const booked1810 = await one(`select b.hotel_id, h.organization_id o from bookings b join hotels h on h.id = b.hotel_id order by b.created_at limit 1`)
+w1810 = await trial1810(async () => {
+  await db.query(`update organizations set is_default = false where id = $1`, [booked1810.o])
+  await endTrial1810(booked1810.o, '-1 hour')
+  await db.exec(`create temp table b1810 on commit drop as select * from bookings where hotel_id = '${booked1810.hotel_id}' limit 1`)
+  await db.exec(`update b1810 set id = gen_random_uuid(), reference = 'RV-TRIAL810', hold_group = gen_random_uuid()`)
+  return db.query(`insert into bookings select * from b1810`).then(() => 'inserted', (e) => e.code)
+})
+check('18.10 … and takes no new bookings (RVO10)', w1810 === 'RVO10', w1810)
+
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '1 day')
+  const first = await sweep1810()
+  const again = await sweep1810()
+  const mail = (await db.query(`select kind, to_email, hotel_id, booking_reference, payload from email_outbox where organization_id = $1`, [org1810])).rows
+  const note = (await db.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'trial_ending'`, [owner184])).rows[0].n
+  return { first, again, mail, note }
+})
+check('18.10 the sweep emails the owners two days before the trial ends, once',
+  w1810.first.reminded === 1 && w1810.again.reminded === 0 && w1810.mail.length === 1 && w1810.mail[0].kind === 'trial_ending'
+  && w1810.mail[0].hotel_id === null && w1810.mail[0].booking_reference === null && w1810.mail[0].payload.properties?.length >= 1,
+  JSON.stringify(w1810))
+check('18.10 … and tells them in the app', w1810.note === 1, String(w1810.note))
+
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '-1 day')
+  const ended = await sweep1810()
+  await endTrial1810(org1810, '-6 days')
+  const warned = await sweep1810()
+  const kinds = (await db.query(`select kind from email_outbox where organization_id = $1 order by kind`, [org1810])).rows.map((r) => r.kind)
+  return { ended, warned, kinds }
+})
+check('18.10 … when it has ended, and two days before removal',
+  w1810.ended.ended === 1 && w1810.warned.warned === 1 && w1810.kinds.includes('trial_ended') && w1810.kinds.includes('trial_removal_soon'), JSON.stringify(w1810))
+
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '-8 days')
+  const r = await sweep1810()
+  const hotel = (await db.query(`select count(*)::int n from hotels where id = $1`, [hotel184])).rows[0].n
+  const org = (await db.query(`select count(*)::int n from organizations where id = $1`, [org1810])).rows[0].n
+  const mail = (await db.query(`select organization_id, kind from email_outbox where kind = 'trial_removed'`)).rows
+  return { r, hotel, org, mail }
+})
+check('18.10 seven days after the trial ends, a property nobody booked is removed with its organization',
+  w1810.r.removed === 1 && w1810.r.removed_hotels.includes(hotel184) && w1810.hotel === 0 && w1810.org === 0, JSON.stringify(w1810))
+check('18.10 … the owners are told, and their now-empty accounts are handed to the server to delete',
+  w1810.mail.length >= 1 && w1810.mail[0].organization_id === null && w1810.r.removed_owners.includes(owner184), JSON.stringify(w1810))
+
+w1810 = await trial1810(async () => {
+  await db.query(`update organizations set is_default = false where id = $1`, [booked1810.o])
+  await endTrial1810(booked1810.o, '-8 days')
+  const r = await sweep1810()
+  const again = await sweep1810()
+  const hotel = (await db.query(`select count(*)::int n from hotels where id = $1`, [booked1810.hotel_id])).rows[0].n
+  const held = (await db.query(`select removal_held_at from organizations where id = $1`, [booked1810.o])).rows[0]
+  const note = (await db.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'trial_removal_held'`, [U.main])).rows[0].n
+  return { r, again, hotel, held, note }
+})
+check('18.10 a property guests booked or paid at is never removed: kept, and the super admin is told once',
+  w1810.r.held === 1 && w1810.again.held === 0 && w1810.hotel === 1 && w1810.held?.removal_held_at && w1810.note === 1, JSON.stringify(w1810))
+
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '-1 day')
+  const act = await as('authenticated', U.main, async (tx) => (await tx.query(`select admin_set_subscription($1, 'activate', 'group') r`, [org1810])).rows[0].r)
+  await db.query(`update organizations set subscription = 'active', plan = 'group' where id = $1`, [org1810])
+  const site = (await db.query(`select site_status('sunrise-lekki') s`)).rows[0].s
+  const owner = await as('authenticated', owner184, async (tx) => (await tx.query(`select app.manages_hotel($1) m`, [hotel184])).rows[0].m)
+  return { act, site, owner }
+})
+check('18.10 the super admin marks it subscribed: unlocked, plan recorded',
+  w1810.act.subscription === 'active' && w1810.act.plan === 'group' && w1810.act.locked === false && w1810.site.locked === false && w1810.owner === true, JSON.stringify(w1810))
+w1810 = await as('authenticated', U.main, async (tx) => (await tx.query(`select admin_set_subscription($1, 'extend', null, 7) r`, [org1810])).rows[0].r)
+check('18.10 … or extends the trial (from its current end)',
+  w1810.subscription === 'trial' && Date.parse(w1810.trial_ends_at) - Date.now() > 13 * 864e5, JSON.stringify(w1810))
+w1810 = await attempt('authenticated', U.main, `select admin_set_subscription('${org1810}', 'activate', 'gold')`)
+check('18.10 … an unknown plan → 22023', !w1810.ok && w1810.code === '22023', w1810.code)
+w1810 = await attempt('authenticated', U.main, `select admin_set_subscription('${org1810}', 'extend', null, 365)`)
+check('18.10 … more than 90 days → 22023', !w1810.ok && w1810.code === '22023', w1810.code)
+w1810 = await attempt('authenticated', U.main, `select admin_platform_overview() o`)
+check('18.10 the platform overview shows each organization\'s trial',
+  w1810.ok && w1810.rows[0].o.organizations.some((o) => o.id === org1810 && o.subscription === 'trial' && o.trial_ends_at) && 'on_trial' in w1810.rows[0].o.totals,
+  JSON.stringify(w1810.rows?.[0]?.o?.totals))
+
 // --- Stage 16: what the database has applied (for /health) ------------------------------------------
 let w16 = await attempt('service_role', null, `select deployment_info() d`)
 check('Stage 16 deployment_info answers for the server (nulls where the CLI never ran)', w16.ok && 'latest_migration' in w16.rows[0].d && 'migrations' in w16.rows[0].d, JSON.stringify(w16))
@@ -2343,6 +2475,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'admin_set_member', 'admin_remove_member',
   // Stage 18.9: owners add properties to their organization (checks app.owns_organization itself)
   'create_property',
+  // Stage 18.10: the super admin marks an organization subscribed or extends its trial (checks app.is_super_admin itself)
+  'admin_set_subscription',
   // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
   'slug_available',
   // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)

@@ -6,6 +6,7 @@
 import { demoRoomBlocked } from './demo-admin'
 import { latency, localDb } from './api'
 import { demoCatalog, demoStatus, type DemoHotel } from './content-api'
+import { demoHotelLocked } from './platform-api'
 import { ApiRequestError, fetchAPI } from './http'
 import { stayProblem } from './search'
 import { isSupabaseConfigured } from './supabase'
@@ -119,7 +120,7 @@ const localPublic: PublicApi = {
     await latency(null)
     const h = demoCatalog().hotels.find((x) => x.slug === slug.toLowerCase())
     if (!h) throw new ApiRequestError(404, 'No property uses this address')
-    return { slug: h.slug, name: h.name, status: demoStatus(h) }
+    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h) }
   },
   async searchHotels(q) {
     checkStay(q.stay)

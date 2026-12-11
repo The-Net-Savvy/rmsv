@@ -142,6 +142,13 @@ plain text input). Never block a page because a key is missing.
   organization or super admin; pending with its own wizard; at most 5 unsubmitted `RVO08`; names are unique on Roomsville `RVO09`).
   The root domain's home is the marketing page (`routes/marketing.tsx`); a single site (no root domain) shows it while
   `owner_signup` is on, and the guest home when it is off. `npm run dev` + the `roomsville-saas` launch entry (port 5174) previews SaaS mode.
+  Free trial (18.10): a new organization is `trial` for `app_config.trial_days` (7) from sign-up; existing and default ones are `active`.
+  Locked = trial ended (from the clock, `app.org_locked`/`app.hotel_locked`): `app.user_hotel_role` gives its staff nothing, it leaves the catalogue,
+  `site_status.locked` pauses its site, and bookings and new properties are refused (`RVO10`). Only the super admin changes a subscription
+  (`admin_set_subscription`: activate with a plan, or extend 1–90 days; trigger-protected). `sweep_trials` (service role, run with the queue)
+  emails owners (`trial_*` kinds in `email_outbox`, `organization_id` instead of a booking) and `trial_grace_days` (7) after the end deletes
+  properties with no bookings or money records, then the empty organization and its owners' accounts (Edge Function); a property with any
+  booking or payment is kept and the super admin told (`trial_removal_held`). Plans and prices by country live in `lib/plans.ts`.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
@@ -245,5 +252,5 @@ Stages, in order (one per branch):
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
-    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home. The pre-SaaS product is frozen as tag
+    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial. The pre-SaaS product is frozen as tag
     `v1.0-standalone` / branch `standalone` for hotels hosted on their own.

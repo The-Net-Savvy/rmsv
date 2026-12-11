@@ -5,7 +5,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { queryOptions, useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Search, UsersRound } from 'lucide-react'
+import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Hourglass, Search, UsersRound } from 'lucide-react'
 import { Button, Card, Field, Input, Modal, Textarea } from '../../components/ui'
 import { PageBanner, BannerStats } from '../../components/PageBanner'
 import { ToneBadge, type StatusTone } from '../../components/shared'
@@ -13,7 +13,8 @@ import { awaiting, platformApi, SUSPEND_REASON_MAX } from '../../lib/platform-ap
 import { hrefOn, site } from '../../lib/tenant'
 import { IMG } from '../../lib/seed'
 import { toast } from '../../lib/toast'
-import type { PlatformOrganization, PlatformProperty, PropertyStatus } from '../../lib/types'
+import type { PlanName, PlatformOrganization, PlatformProperty, PropertyStatus } from '../../lib/types'
+import { GRACE_DAYS, PLANS } from '../../lib/plans'
 import { cn } from '../../lib/utils'
 
 export const platformQuery = () => queryOptions({ queryKey: ['platform'], queryFn: () => platformApi.overview() })
@@ -69,12 +70,13 @@ export function PlatformPage() {
         ]} />}
       />
 
-      <dl className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+      <dl className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-6">
         <Tile icon={Clock} label="Awaiting review" value={t.awaitingReview} hint={`${t.pending - t.awaitingReview} still being set up`} />
         <Tile icon={BadgeCheck} label="Live properties" value={t.active} hint={`of ${t.properties} in all`} />
         <Tile icon={Building2} label="Organizations" value={t.organizations} hint={`${t.newOrganizations30d} new in the last 30 days`} />
         <Tile icon={CalendarCheck} label="Bookings" value={t.bookings30d} hint="confirmed, last 30 days" />
         <Tile icon={UsersRound} label="Hotel staff" value={t.staff} hint="across organizations" />
+        <Tile icon={Hourglass} label="On free trial" value={t.onTrial} hint={`${t.trialEnded} trial${t.trialEnded === 1 ? '' : 's'} ended, not subscribed`} />
       </dl>
 
       <div className="flex flex-wrap items-center gap-3">
@@ -123,6 +125,7 @@ function OrganizationCard({ org }: { org: PlatformOrganization & { total: number
           <p className="mt-0.5 text-sm text-muted">
             {org.owner ? <>Owner: {org.owner.name ? `${org.owner.name} · ` : ''}{org.owner.email}</> : 'No owner on record'}
           </p>
+          {!org.isDefault && <SubscriptionBar org={org} />}
         </div>
         <p className="text-right text-xs text-subtle">
           Joined {date(org.createdAt)}<br />
@@ -133,6 +136,47 @@ function OrganizationCard({ org }: { org: PlatformOrganization & { total: number
         ? <p className="px-5 py-4 text-sm text-muted">No properties yet.</p>
         : <ul className="divide-y divide-border">{org.properties.map((p) => <PropertyRow key={p.id} p={p} />)}</ul>}
     </Card>
+  )
+}
+
+/** Stage 18.10: the organization's trial or plan, and the super admin's two moves (mark subscribed, extend the trial). */
+function SubscriptionBar({ org }: { org: PlatformOrganization }) {
+  const qc = useQueryClient()
+  const [plan, setPlan] = useState<PlanName>(org.plan ?? 'starter')
+  const change = useMutation({
+    mutationFn: (v: { action: 'activate'; plan: PlanName } | { action: 'extend'; days: number }) => platformApi.setSubscription(org.id, v),
+    onSuccess: (r) => {
+      toast.success(r.subscription === 'active' ? `${org.name} is subscribed` : `${org.name}'s trial now ends ${date(r.trialEndsAt!)}`,
+        { description: r.subscription === 'active' ? 'Its booking sites are open and its owners have been told.' : undefined })
+      void qc.invalidateQueries({ queryKey: ['platform'] })
+    },
+    onError: (err) => toast.fromError(err, `Could not change ${org.name}'s subscription`),
+  })
+  const planName = PLANS.find((p) => p.id === org.plan)?.name
+  const ends = org.trialEndsAt ? Date.parse(org.trialEndsAt) : null
+  let badge: { tone: StatusTone; text: string }
+  if (org.subscription === 'active') badge = { tone: 'success', text: planName ? `Subscribed · ${planName}` : 'Subscribed' }
+  else if (org.removalHeldAt) badge = { tone: 'danger', text: 'Trial ended · kept: guests booked or paid there' }
+  else if (org.locked && ends) badge = { tone: 'danger', text: `Trial ended · removed ${date(new Date(ends + GRACE_DAYS * 86_400_000).toISOString())} unless subscribed` }
+  else badge = { tone: 'warning', text: ends ? `Free trial · ends ${date(org.trialEndsAt!)}` : 'Free trial' }
+
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2">
+      <ToneBadge tone={badge.tone}>{badge.text}</ToneBadge>
+      {org.subscription === 'trial' && (
+        <>
+          <label className="sr-only" htmlFor={`plan-${org.id}`}>Plan for {org.name}</label>
+          <select id={`plan-${org.id}`} value={plan} onChange={(e) => setPlan(e.target.value as PlanName)}
+            className="h-9 rounded-xl border border-border bg-surface px-3 text-sm text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
+            {PLANS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+          </select>
+          <Button size="sm" loading={change.isPending && change.variables?.action === 'activate'} disabled={change.isPending}
+            onClick={() => change.mutate({ action: 'activate', plan })}>Mark subscribed</Button>
+          <Button size="sm" variant="outline" loading={change.isPending && change.variables?.action === 'extend'} disabled={change.isPending}
+            onClick={() => change.mutate({ action: 'extend', days: 7 })}>Extend trial 7 days</Button>
+        </>
+      )}
+    </div>
   )
 }
 

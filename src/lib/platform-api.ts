@@ -13,13 +13,18 @@ import { DEMO_ORG } from './demo-admin'
 import { demoNotifyStaffEmail } from './demo-notifications'
 import { ApiRequestError, fetchAPI } from './http'
 import { DEMO_STAFF, isSupabaseConfigured } from './supabase'
-import type { NotificationKind, PlatformOrganization, PlatformOverview, PlatformProperty, PropertyStatus, PropertyStatusResult } from './types'
+import type {
+  NotificationKind, PlanName, PlatformOrganization, PlatformOverview, PlatformProperty, PropertyStatus, PropertyStatusResult, Subscription, SubscriptionResult,
+} from './types'
+import { TRIAL_DAYS } from './plans'
 import { uid } from './utils'
 
 export interface PlatformApi {
   overview(): Promise<PlatformOverview>
   /** 409 for a move that isn't allowed (already there, unfinished, not submitted); 400 without a reason to suspend. */
   setPropertyStatus(hotelId: string, status: 'active' | 'suspended', reason?: string | null): Promise<PropertyStatusResult>
+  /** Stage 18.10: mark an organization subscribed (with a plan) or give it more trial days. */
+  setSubscription(organizationId: string, change: { action: 'activate'; plan: PlanName } | { action: 'extend'; days: number }): Promise<SubscriptionResult>
 }
 
 export const SUSPEND_REASON_MAX = 500
@@ -27,7 +32,13 @@ export const SUSPEND_REASON_MAX = 500
 /* ---------------------------------------------------------------- demo organizations */
 
 const ORGS_KEY = 'roomsville:demo-organizations'
-interface DemoOrganization { id: string; name: string; ownerName: string; ownerEmail: string; createdAt: string }
+interface DemoOrganization {
+  id: string; name: string; ownerName: string; ownerEmail: string; createdAt: string
+  /** Stage 18.10. Missing on organizations recorded before the trial existed: those count as subscribed, as in Postgres. */
+  subscription?: Subscription; trialEndsAt?: string | null; plan?: PlanName | null; subscribedAt?: string | null
+}
+const writeOrgs = (orgs: DemoOrganization[]) => { try { localStorage.setItem(ORGS_KEY, JSON.stringify(orgs)) } catch { /* ignore */ } }
+const orgLocked = (o: DemoOrganization) => o.subscription === 'trial' && !!o.trialEndsAt && Date.parse(o.trialEndsAt) <= Date.now()
 const readOrgs = (): DemoOrganization[] => {
   try { return JSON.parse(localStorage.getItem(ORGS_KEY) ?? '[]') as DemoOrganization[] } catch { return [] }
 }
@@ -35,8 +46,14 @@ const readOrgs = (): DemoOrganization[] => {
 /** Owner sign-up in demo mode: the organization behind the new pending property. */
 export function demoRecordOrganization(o: { name: string; ownerName: string; ownerEmail: string }): string {
   const id = `org-${uid()}`
-  try { localStorage.setItem(ORGS_KEY, JSON.stringify([...readOrgs(), { id, ...o, createdAt: new Date().toISOString() }])) } catch { /* ignore */ }
+  const now = Date.now()
+  writeOrgs([...readOrgs(), { id, ...o, createdAt: new Date(now).toISOString(), subscription: 'trial', trialEndsAt: new Date(now + TRIAL_DAYS * 86_400_000).toISOString() }])
   return id
+}
+
+/** Stage 18.10: whether a demo property's organization is on a trial that has run out (its site is paused). */
+export function demoHotelLocked(h: DemoHotel): boolean {
+  return orgLocked(orgOf(h, readOrgs()))
 }
 export const resetDemoOrganizations = () => { try { localStorage.removeItem(ORGS_KEY) } catch { /* ignore */ } }
 
@@ -87,6 +104,8 @@ function demoOverview(): PlatformOverview {
     owner: org.ownerEmail ? { id: `local-${org.ownerEmail.toLowerCase()}`, email: org.ownerEmail, name: org.ownerName || null } : null,
     members: org.id === DEMO_ORG.id ? 3 : org.ownerEmail ? 1 : 0,
     properties: properties.sort((a, b) => Number(awaiting(b)) - Number(awaiting(a)) || a.name.localeCompare(b.name)),
+    subscription: org.subscription ?? 'active', plan: org.plan ?? null, trialEndsAt: org.trialEndsAt ?? null,
+    subscribedAt: org.subscribedAt ?? null, removalHeldAt: null, locked: orgLocked(org),
   })).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.createdAt.localeCompare(a.createdAt))
 
   const all = organizations.flatMap((o) => o.properties)
@@ -101,6 +120,8 @@ function demoOverview(): PlatformOverview {
       suspended: all.filter((p) => p.status === 'suspended').length,
       bookings30d: all.reduce((n, p) => n + p.bookings30d, 0),
       staff: organizations.reduce((n, o) => n + o.members, 0),
+      onTrial: organizations.filter((o) => o.subscription === 'trial' && !o.locked).length,
+      trialEnded: organizations.filter((o) => o.locked).length,
     },
     organizations,
   }
@@ -146,6 +167,32 @@ function demoSetStatus(hotelId: string, status: 'active' | 'suspended', reason?:
   return { hotelId, status, isActive: status === 'active', reason: why }
 }
 
+function demoSetSubscription(organizationId: string, change: { action: 'activate'; plan: PlanName } | { action: 'extend'; days: number }): SubscriptionResult {
+  if (staffAuth.user?.role !== 'main_admin') throw new ApiRequestError(403, 'Only the super admin changes a subscription or trial')
+  const orgs = readOrgs()
+  const o = orgs.find((x) => x.id === organizationId)
+  if (!o) {
+    if (organizationId === DEMO_ORG.id && change.action === 'extend') throw new ApiRequestError(400, "The default organization can't be put on a trial")
+    throw new ApiRequestError(404, organizationId === DEMO_ORG.id ? 'The demo organization is already subscribed' : 'Organization not found')
+  }
+  if (change.action === 'activate') {
+    Object.assign(o, { subscription: 'active', plan: change.plan, subscribedAt: o.subscribedAt ?? new Date().toISOString() })
+    if (o.ownerEmail) {
+      demoNotifyStaffEmail(o.ownerEmail, {
+        kind: 'subscription_active', hotelId: null, bookingReference: null, title: 'Your subscription is active',
+        body: `${change.plan[0]!.toUpperCase()}${change.plan.slice(1)} plan · your booking sites are open`, link: '/dashboard',
+        source: 'db:organizations.subscribed', dedupeKey: `subscription_active:${o.id}:${change.plan}`,
+      })
+    }
+  } else {
+    if (!Number.isInteger(change.days) || change.days < 1 || change.days > 90) throw new ApiRequestError(400, 'Extend a trial by 1 to 90 days')
+    const from = Math.max(Date.parse(o.trialEndsAt ?? '') || 0, Date.now())
+    Object.assign(o, { subscription: 'trial', plan: null, trialEndsAt: new Date(from + change.days * 86_400_000).toISOString() })
+  }
+  writeOrgs(orgs)
+  return { id: o.id, subscription: o.subscription ?? 'active', plan: o.plan ?? null, trialEndsAt: o.trialEndsAt ?? null, subscribedAt: o.subscribedAt ?? null, locked: orgLocked(o) }
+}
+
 /* ---------------------------------------------------------------- the two backends */
 
 const demoPlatform: PlatformApi = {
@@ -154,12 +201,15 @@ const demoPlatform: PlatformApi = {
     return latency(demoOverview())
   },
   async setPropertyStatus(hotelId, status, reason) { return latency(demoSetStatus(hotelId, status, reason)) },
+  async setSubscription(organizationId, change) { return latency(demoSetSubscription(organizationId, change)) },
 }
 
 const supabasePlatform: PlatformApi = {
   overview: async () => fetchAPI<PlatformOverview>('/admin/platform', { token: await staffToken() }),
   setPropertyStatus: async (hotelId, status, reason) => fetchAPI<PropertyStatusResult>(`/admin/properties/${hotelId}/status`,
     { method: 'POST', body: { status, reason: reason?.trim() || null }, token: await staffToken() }),
+  setSubscription: async (organizationId, change) => fetchAPI<SubscriptionResult>(`/admin/organizations/${organizationId}/subscription`,
+    { method: 'POST', body: change, token: await staffToken() }),
 }
 
 export const platformApi: PlatformApi = isSupabaseConfigured ? supabasePlatform : demoPlatform

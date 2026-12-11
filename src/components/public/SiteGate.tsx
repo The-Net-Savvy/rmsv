@@ -44,7 +44,8 @@ export function SiteGate({ children, current = site }: { children: ReactNode; cu
 }
 
 function PropertyState({ status, children }: { status: SiteStatus; children: ReactNode }) {
-  if (status.status === 'active') return children
+  // Stage 18.10: a live property whose free trial has ended is paused like a suspended one.
+  if (status.status === 'active' && !status.locked) return children
   if (status.status === 'pending') {
     return <SiteMessage icon={<Clock className="size-7" />} title={`${status.name} is coming soon`}
       text="This hotel is getting its booking site ready. Check back soon to see its rooms and book a stay." />
