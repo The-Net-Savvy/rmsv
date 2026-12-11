@@ -58,6 +58,7 @@ export function OwnerSignupPage() {
             Open the link to confirm your email, then sign in to your dashboard. <strong className="text-text">{form.propertyName}</strong> stays
             pending until Roomsville approves it; you can set it up in the meantime, and add your other branches from Hotels.
           </p>
+          <p className="text-sm text-muted">Want us to show you around? Book a free demo call from your dashboard (<strong className="text-text">Book a demo</strong>).</p>
           {!isSupabaseConfigured && <p className="text-xs text-subtle">Demo mode: the email was logged to the browser console instead of sent.</p>}
           <Link to="/admin/login" search={{}} className="font-semibold text-primary hover:underline">Go to sign in</Link>
         </div>

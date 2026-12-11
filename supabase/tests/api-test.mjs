@@ -1537,6 +1537,42 @@ if (SERVICE_KEY) {
     check('18.10 … and the owner is back in', r.status === 200, show(r))
     r = await call('/admin/outbox/run', { method: 'POST', token: adminToken })
     check('18.10 the queue runner also runs the trial sweep', r.status === 200 && typeof r.json.trials?.removed === 'number', show(r))
+    // --- Demo calls: the owner asks, the super admin schedules ---
+    const demoBody = { organizationId: org1810, name: 'Ada Owner', phone: '+234 803 000 0000', preferredTimes: 'Weekdays after 2pm, Lagos time', notes: 'Payments' }
+    r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })
+    check('demo POST /admin/demo-requests needs a staff session → 401', isErr(r, 401), show(r))
+    r = await call('/admin/demo-requests', { method: 'POST', token: t184, json: { ...demoBody, phone: '12' } })
+    check('demo … a phone number with too few digits → 400', isErr(r, 400, /phone/), show(r))
+    r = await call('/admin/demo-requests', { method: 'POST', token: t184, json: { ...demoBody, contactEmail: 'x@y.z' } })
+    check('demo … unknown fields (the email comes from the account) → 400', isErr(r, 400), show(r))
+    r = await call('/admin/demo-requests', { method: 'POST', token: t184, json: demoBody })
+    const demo = r.json
+    check('demo the owner asks for a demo call → 201, camelCase, with their account email', r.status === 201 && demo.status === 'requested'
+      && demo.organizationId === org1810 && demo.contactEmail === email184.toLowerCase(), show(r))
+    r = await call('/admin/demo-requests', { method: 'POST', token: t184, json: demoBody })
+    check('demo … a second open request → 409', isErr(r, 409, /already/), show(r))
+    r = await call('/admin/demo-requests?status=open', { token: t184 })
+    check('demo GET /admin/demo-requests: the owner sees theirs, with the organization name', r.status === 200
+      && r.json.items.length === 1 && r.json.items[0].organizationName === 'Apitest Sunrise Hotels', show(r))
+    r = await call('/admin/demo-requests?status=open', { token: adminToken })
+    check('demo … the super admin sees it too', r.status === 200 && r.json.items.some((x) => x.id === demo?.id), show(r))
+    const status = `/admin/demo-requests/${demo?.id}/status`
+    const soon = new Date(Date.now() + 2 * 864e5).toISOString()
+    r = await call(status, { method: 'POST', token: t184, json: { action: 'confirm', scheduledAt: soon } })
+    check("demo … owners can't schedule it → 403", isErr(r, 403), show(r))
+    r = await call(status, { method: 'POST', token: adminToken, json: { action: 'confirm', scheduledAt: '2020-01-01T10:00:00Z' } })
+    check('demo … a time in the past → 400', isErr(r, 400, /future/), show(r))
+    r = await call(status, { method: 'POST', token: adminToken, json: { action: 'confirm', scheduledAt: soon, meetingLink: 'http://meet.example.com' } })
+    check('demo … a meeting link that is not https → 400', isErr(r, 400, /https/), show(r))
+    r = await call(status, { method: 'POST', token: adminToken, json: { action: 'confirm', scheduledAt: soon, meetingLink: 'https://meet.example.com/abc', message: 'See you then' } })
+    check('demo the super admin confirms a time → booked', r.status === 200 && r.json.status === 'confirmed' && Date.parse(r.json.scheduledAt) === Date.parse(soon)
+      && r.json.meetingLink === 'https://meet.example.com/abc', show(r))
+    const demoMail = await rest(`email_outbox?kind=eq.demo_confirmed&organization_id=eq.${org1810}&select=to_email,booking_reference`).then(json184)
+    check('demo … and the owner is emailed', demoMail?.length === 1 && demoMail[0].to_email === email184.toLowerCase() && demoMail[0].booking_reference === null, JSON.stringify(demoMail))
+    r = await call(`/admin/demo-requests/${demo?.id}/cancel`, { method: 'POST', token: t184 })
+    check('demo the owner cancels it', r.status === 200 && r.json.status === 'cancelled' && r.json.cancelledBy === 'owner', show(r))
+    r = await call(`/admin/demo-requests/${demo?.id}/cancel`, { method: 'POST', token: t184 })
+    check('demo … cancelling again → 409', isErr(r, 409), show(r))
     // --- Stage 18.5: the setup wizard, as the new owner ---
     r = await call(`/admin/hotels/${hotel184.id}`, { token: t184 })
     const setup185 = r.json.setup

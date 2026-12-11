@@ -31,6 +31,7 @@ const TONE: Record<NotificationKind, ToastKind> = {
   refund_processed: 'success', refund_failed: 'error', review_pending: 'info', review_published: 'success', review_hidden: 'warning', enquiry_received: 'info', property_submitted: 'info',
   property_approved: 'success', property_suspended: 'warning', property_reactivated: 'success',
   trial_ending: 'warning', trial_ended: 'error', trial_removal_held: 'warning', subscription_active: 'success',
+  demo_requested: 'info', demo_confirmed: 'success', demo_cancelled: 'info',
 }
 
 export function NotificationProvider({ audience, children }: { audience: Audience; children: ReactNode }) {

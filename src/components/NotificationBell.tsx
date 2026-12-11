@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
   Bell, CalendarCheck, CalendarX, CheckCheck, CircleAlert, Clock, Hotel, Mail, MessageSquareQuote, RotateCcw, X, type LucideIcon,
-  BadgeCheck, CirclePause, CirclePlay, Hourglass, Lock, ShieldAlert,
+  BadgeCheck, CirclePause, CirclePlay, Hourglass, Lock, PhoneCall, PhoneOff, ShieldAlert,
 } from 'lucide-react'
 import { Popover } from './public/Popover'
 import { useNotifications } from '../lib/notifications'
@@ -28,6 +28,9 @@ export const NOTIFICATION_ICON: Record<NotificationKind, { icon: LucideIcon; ton
   trial_ended: { icon: Lock, tone: 'bg-danger-soft text-danger' },
   trial_removal_held: { icon: ShieldAlert, tone: 'bg-warning-soft text-warning' },
   subscription_active: { icon: BadgeCheck, tone: 'bg-success-soft text-success' },
+  demo_requested: { icon: PhoneCall, tone: 'bg-primary-soft text-primary' },
+  demo_confirmed: { icon: CalendarCheck, tone: 'bg-success-soft text-success' },
+  demo_cancelled: { icon: PhoneOff, tone: 'bg-surface-3 text-muted' },
 }
 
 export function timeAgo(iso: string, now = Date.now()) {

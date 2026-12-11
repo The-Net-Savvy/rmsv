@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.3'
+export const VERSION = '0.18.4'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -156,6 +156,8 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO09': return new ApiError(409, err.message ?? 'That property change is not possible')
     // Stage 18.10: the organization's free trial has ended (no bookings, no new properties).
     case 'RVO10': return new ApiError(409, err.message ?? 'The free trial has ended: subscribe to continue')
+    case 'RVD01': return new ApiError(409, err.message ?? 'You already have a demo request open')
+    case 'RVD02': return new ApiError(409, err.message ?? 'That demo request has already moved on')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
@@ -1458,6 +1460,36 @@ export function renderTrialEmail(kind: string, payload: Record<string, unknown>,
   return { subject, text, html }
 }
 
+/**
+ * Demo calls: the super admin confirmed a time (demo_confirmed) or cancelled the request (demo_cancelled). The payload
+ * is what admin_set_demo_request stored: organization, name, phone, scheduled_at, meeting_link, message.
+ */
+export function renderDemoEmail(kind: string, payload: Record<string, unknown>, appUrl = APP_URL()) {
+  const org = String(payload.organization ?? 'your hotel')
+  const name = String(payload.name ?? '').trim()
+  const message = String(payload.message ?? '').trim()
+  const meeting = typeof payload.meeting_link === 'string' && /^https:\/\/\S+$/.test(payload.meeting_link) ? payload.meeting_link : null
+  let subject: string
+  let lines: string[]
+  if (kind === 'demo_confirmed') {
+    const when = fmtWhen(payload.scheduled_at)
+    subject = `Your Roomsville demo is booked for ${when}`
+    lines = [`Hello${name ? ` ${name}` : ''},`, `Your demo call for ${org} is booked for ${when}.`,
+      meeting ? `Join here at that time: ${meeting}` : `We'll call you on ${String(payload.phone ?? 'the number you gave us')}.`,
+      message, 'If the time no longer suits you, cancel it from your dashboard and ask for another.']
+  } else {
+    subject = 'Your Roomsville demo call was cancelled'
+    lines = [`Hello${name ? ` ${name}` : ''},`, `We've had to cancel the demo call for ${org}.`, message,
+      'You can ask for another one from your dashboard whenever suits you.']
+  }
+  lines = lines.filter(Boolean)
+  const link = `${appUrl}/dashboard/demo`
+  const text = [...lines, '', `Your demo request: ${link}`].join('\n')
+  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
+    `<p><a href="${esc(link)}">Your demo request</a></p></div>`
+  return { subject, text, html }
+}
+
 /** Send queued emails: Resend when RESEND_API_KEY is set, otherwise log them (local dev, demo projects). */
 let lastSweep = 0
 /**
@@ -1523,6 +1555,8 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
       let mail: { subject: string; text: string; html: string }
       if (row.kind.startsWith('trial_')) {
         mail = renderTrialEmail(row.kind, row.payload ?? {})
+      } else if (row.kind.startsWith('demo_')) {
+        mail = renderDemoEmail(row.kind, row.payload ?? {})
       } else {
         const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
         if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
@@ -1735,6 +1769,72 @@ app.post('/admin/organizations/:id/subscription', async (c) => {
   if (body.action === 'extend' && !body.days) throw new ApiError(400, 'Say how many days to extend the trial by (1 to 90)')
   const res = await db.rpc('admin_set_subscription', { p_organization: id, p_action: body.action, p_plan: body.plan ?? null, p_days: body.days ?? null })
   return c.json(keysToCamel(must(res, 'subscription')))
+})
+
+// --- Demo calls --------------------------------------------------------------------------------------
+
+/** Demo requests: owners see their organizations' (RLS), the super admin sees all. ?status=open|all (default all). */
+app.get('/admin/demo-requests', async (c) => {
+  const { db } = await requireStaff(c)
+  const status = c.req.query('status') ?? 'all'
+  if (!['open', 'all'].includes(status)) throw new ApiError(400, 'status must be open or all')
+  let q = db.from('demo_requests').select('*, organizations(name)').order('created_at', { ascending: false }).limit(200)
+  if (status === 'open') q = q.in('status', ['requested', 'confirmed'])
+  const rows = must(await q, 'demo requests') as (Row & { organizations?: { name?: string } | null })[]
+  const items = rows.map(({ organizations, ...r }) => ({ ...r, organization_name: organizations?.name ?? null }))
+  return c.json({ items: keysToCamel(items) })
+})
+
+/** An owner asks for a demo call. As the caller: Postgres checks they own the organization and takes the email from their account. */
+app.post('/admin/demo-requests', async (c) => {
+  const { db } = await requireStaff(c)
+  const body = await readFields(c, {
+    organizationId: { kind: 'text', max: 36, min: 1 },
+    name: { kind: 'text', max: 100, min: 1 },
+    phone: { kind: 'text', max: 30, min: 1 },
+    preferredTimes: { kind: 'text', max: 300, min: 1 },
+    notes: { kind: 'text', max: 1000, nullable: true },
+  }, ['organizationId', 'name', 'phone', 'preferredTimes'])
+  if (!UUID.test(String(body.organizationId))) throw new ApiError(400, 'Organization id must be a UUID')
+  if (String(body.name).length < 2) throw new ApiError(400, 'Tell us your name')
+  const digits = digitCount(String(body.phone))
+  if (digits < 7 || digits > 15) throw new ApiError(400, 'Give a phone number we can call (7 to 15 digits)')
+  if (String(body.preferredTimes).length < 3) throw new ApiError(400, 'Say when suits you for the call')
+  const res = await db.rpc('request_demo', { p_organization: body.organizationId, p_name: body.name, p_phone: body.phone,
+    p_preferred_times: body.preferredTimes, p_notes: body.notes ?? '' })
+  return c.json(keysToCamel(must(res, 'demo request')), 201)
+})
+
+/** An owner cancels their open request. */
+app.post('/admin/demo-requests/:id/cancel', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Demo request id must be a UUID')
+  const { db } = await requireStaff(c)
+  return c.json(keysToCamel(must(await db.rpc('cancel_demo_request', { p_id: id }), 'demo request')))
+})
+
+/** The super admin confirms a time ({ action: 'confirm', scheduledAt, meetingLink?, message? }), marks it done, or cancels. */
+app.post('/admin/demo-requests/:id/status', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Demo request id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'schedule demo calls')
+  const body = await readFields(c, {
+    action: { kind: 'enum', values: ['confirm', 'complete', 'cancel'] },
+    scheduledAt: { kind: 'text', max: 40, nullable: true },
+    meetingLink: { kind: 'url', nullable: true },
+    message: { kind: 'text', max: 500, nullable: true },
+  }, ['action'])
+  let when: string | null = null
+  if (body.action === 'confirm') {
+    const ms = typeof body.scheduledAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}/.test(body.scheduledAt) ? Date.parse(body.scheduledAt) : NaN
+    if (Number.isNaN(ms)) throw new ApiError(400, 'scheduledAt must be a date and time like 2027-01-31T14:00:00Z')
+    if (ms <= Date.now()) throw new ApiError(400, 'Pick a time in the future for the call')
+    when = new Date(ms).toISOString()
+  }
+  if (body.meetingLink && String(body.meetingLink).length > 500) throw new ApiError(400, '"meetingLink" is too long (max 500 characters)')
+  const res = await db.rpc('admin_set_demo_request', { p_id: id, p_action: body.action, p_scheduled_at: when,
+    p_meeting_link: body.meetingLink ?? null, p_message: body.message ?? null })
+  return c.json(keysToCamel(must(res, 'demo request')))
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */

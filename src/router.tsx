@@ -53,6 +53,7 @@ import { EarningsPage } from './routes/dashboard/earnings'
 import { TeamPage } from './routes/dashboard/team'
 import { SettingsPage as PlatformSettingsPage } from './routes/dashboard/settings'
 import { PlatformPage, platformQuery } from './routes/dashboard/platform'
+import { DemoRequestPage, demoRequestsQuery } from './routes/dashboard/demo'
 import { AcceptInvitePage } from './routes/auth/accept-invite'
 import { ContentPage } from './routes/public/content'
 import { BlogIndexPage, BlogPostPage } from './routes/public/blog'
@@ -448,13 +449,19 @@ const acceptInviteRoute = createRoute({
 })
 
 /** Stage 18.8: the super-admin panel (main admin only; the admin.<root> address opens on it). */
+const demoRequestRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/demo',
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(demoRequestsQuery()),
+  component: DemoRequestPage,
+})
 const platformRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/platform',
   beforeLoad: () => {
     if (staffAuth.user?.role !== 'main_admin') throw redirect({ to: '/dashboard' })
   },
-  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(platformQuery()),
+  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(platformQuery()), qc.ensureQueryData(demoRequestsQuery('open'))]),
   component: PlatformPage,
 })
 
@@ -479,7 +486,7 @@ const routeTree = rootRoute.addChildren([
   adminBrandContentRoute,
   dashboardRoute.addChildren([
     overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, hotelSetupRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
-    earningsRoute, teamRoute, platformSettingsRoute, brandContentRoute, platformRoute,
+    earningsRoute, teamRoute, platformSettingsRoute, brandContentRoute, platformRoute, demoRequestRoute,
   ]),
 ])
 

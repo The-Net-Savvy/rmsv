@@ -54,9 +54,9 @@ export function MarketingPage() {
             <a href={signup} className="inline-flex h-12 items-center gap-2 rounded-full bg-white px-6 font-semibold text-black shadow-soft hover:bg-white/90">
               Start your free trial <ArrowRight className="size-4" />
             </a>
-            <Link to="/contact" className="inline-flex h-12 items-center rounded-full border border-white/50 bg-white/10 px-6 font-semibold text-white backdrop-blur hover:bg-white/20">
+            <a href={signup} className="inline-flex h-12 items-center rounded-full border border-white/50 bg-white/10 px-6 font-semibold text-white backdrop-blur hover:bg-white/20">
               Request a demo
-            </Link>
+            </a>
           </div>
           <p className="mt-4 text-sm text-white/90">{TRIAL_DAYS} days free · No card needed</p>
         </div>
@@ -237,7 +237,8 @@ export function MarketingPage() {
             then, your booking site and dashboard are paused, and after {GRACE_DAYS} more days the property and its details are removed.
           </Faq>
           <Faq q="Can I see Roomsville before I sign up?">
-            Yes. Request a demo and we'll set up a short call to show you how it works for your hotel.
+            Yes. Start the free trial (no card needed), then book a free demo call from your dashboard and we'll show you how it
+            works for your hotel. For Enterprise, contact us first.
           </Faq>
           <Faq q="I already have a website. Can I still use Roomsville?">
             Yes. On Starter you add our booking widget to the website or page you already have, so guests book with you directly.

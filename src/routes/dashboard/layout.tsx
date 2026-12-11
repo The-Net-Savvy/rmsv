@@ -3,7 +3,7 @@ import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-route
 import { useQueryClient } from '@tanstack/react-query'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
-  Banknote, Brush, Ellipsis, Globe, Settings, UsersRound,
+  Banknote, Brush, Ellipsis, Globe, PhoneCall, Settings, UsersRound,
 } from 'lucide-react'
 import { NotificationBell } from '../../components/NotificationBell'
 import { TrialBanner, TrialEnded, useTrialLocked } from '../../components/admin/TrialNotice'
@@ -13,6 +13,7 @@ import { resetDemoContent } from '../../lib/content-api'
 import { resetDemoAdmin } from '../../lib/demo-admin'
 import { resetDemoCms } from '../../lib/cms-api'
 import { resetDemoOrganizations } from '../../lib/platform-api'
+import { resetDemoCallRequests } from '../../lib/demo-requests-api'
 import { brandTokens, DEFAULT_BRAND } from '../../lib/theme-tokens'
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
@@ -34,6 +35,7 @@ const NAV = [
   { to: '/dashboard/notifications', label: 'Notifications', icon: Bell, exact: false },
   { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
   { to: '/dashboard/settings', label: 'Settings', icon: Settings, exact: false },
+  { to: '/dashboard/demo', label: 'Book a demo', icon: PhoneCall, exact: false },
 ] as const
 
 /** The phone tab bar shows the first four; the rest sit behind "More". */
@@ -44,7 +46,10 @@ export function DashboardLayout() {
   // Stage 18.3: earnings are for owners and managers (Postgres refuses front desk anyway).
   const can = useStaffPermissions()
   // Stage 18.8: the platform panel is the super admin's alone.
-  const NAV_FOR_ME = NAV.filter((n) => (n.to !== '/dashboard/earnings' || can.canSeeEarnings) && (n.to !== '/dashboard/platform' || can.isSuperAdmin))
+  // Owners book demo calls; the super admin schedules them in Platform.
+  const ownsOrg = !can.isSuperAdmin && (user?.organizations ?? []).some((o) => o.role === 'owner')
+  const NAV_FOR_ME = NAV.filter((n) => (n.to !== '/dashboard/earnings' || can.canSeeEarnings) && (n.to !== '/dashboard/platform' || can.isSuperAdmin)
+    && (n.to !== '/dashboard/demo' || ownsOrg))
   const MAIN_NAV = NAV_FOR_ME.slice(0, FIRST)
   const MORE_NAV = NAV_FOR_ME.slice(FIRST)
   const navigate = useNavigate()
@@ -70,6 +75,7 @@ export function DashboardLayout() {
       resetDemoAdmin()
       resetDemoCms()
       resetDemoOrganizations()
+      resetDemoCallRequests()
       brandTokens.setSite(DEFAULT_BRAND)
       await qc.invalidateQueries()
       toast.info('Demo data reset', { description: 'Rooms, guests, bookings, hotel content, brand, pages and blog are back to the starting set.' })

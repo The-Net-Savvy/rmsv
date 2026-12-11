@@ -452,6 +452,27 @@ export interface PlatformOrganization {
   removalHeldAt: string | null
   locked: boolean
 }
+/** A demo call an owner asked for (after sign-up). The super admin confirms a time, marks it done or cancels it. */
+export type DemoRequestStatus = 'requested' | 'confirmed' | 'completed' | 'cancelled'
+export interface DemoRequest {
+  id: string
+  organizationId: string
+  organizationName: string | null
+  requestedBy: string | null
+  contactName: string
+  contactEmail: string
+  phone: string
+  preferredTimes: string
+  notes: string
+  status: DemoRequestStatus
+  scheduledAt: string | null
+  meetingLink: string | null
+  message: string
+  cancelledBy: 'owner' | 'admin' | null
+  createdAt: string
+  updatedAt: string
+}
+
 export interface SubscriptionResult { id: string; subscription: Subscription; plan: PlanName | null; trialEndsAt: string | null; subscribedAt: string | null; locked: boolean }
 export interface PlatformOverview {
   totals: {
@@ -817,12 +838,14 @@ export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'paym
   | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
   | 'property_submitted' | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
+  | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
  * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
  * aren't switchable. */
 export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted'
   | 'property_approved' | 'property_suspended' | 'property_reactivated'
-  | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'>
+  | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
+  | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
 ]
