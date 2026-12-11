@@ -541,6 +541,31 @@ Deno.test('super-admin panel: the platform endpoints need a staff session', asyn
   }
 })
 
+Deno.test('demo calls: the endpoints need a staff session', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['GET', '/admin/demo-requests'], ['POST', '/admin/demo-requests'], ['POST', `/admin/demo-requests/${id}/cancel`], ['POST', `/admin/demo-requests/${id}/status`]] as const) {
+    const res = await req(path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: '{"action":"cancel"}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+})
+
+Deno.test('demo calls: the confirmation email says when and how, and links to the dashboard', async () => {
+  const assert = (ok: boolean, msg: string) => { if (!ok) throw new Error(msg) }
+  const { renderDemoEmail } = await import('./index.ts')
+  const base = { organization: 'Sunrise Hotels', name: 'Ada', phone: '+234 803 000 0000', scheduled_at: '2027-01-12T13:00:00Z', message: 'Bring your rates' }
+  const link = renderDemoEmail('demo_confirmed', { ...base, meeting_link: 'https://meet.example.com/abc' }, 'https://app.rooms.test')
+  assert(link.subject.includes('12 Jan 2027'), link.subject)
+  assert(link.text.includes('https://meet.example.com/abc') && link.text.includes('Bring your rates'), link.text)
+  assert(link.text.includes('https://app.rooms.test/dashboard/demo'), link.text)
+  const phone = renderDemoEmail('demo_confirmed', { ...base, meeting_link: null })
+  assert(phone.text.includes("We'll call you on +234 803 000 0000"), phone.text)
+  const unsafe = renderDemoEmail('demo_confirmed', { ...base, meeting_link: 'javascript:alert(1)' })
+  assert(!unsafe.text.includes('javascript:') && !unsafe.html.includes('javascript:'), 'only https links are shown')
+  const gone = renderDemoEmail('demo_cancelled', { ...base, message: '<b>Sorry</b>' })
+  assert(gone.subject.includes('cancelled') && gone.html.includes('&lt;b&gt;Sorry'), gone.html)
+})
+
 Deno.test('site routing: own origins are the root domain and its one-level subdomains, on the right scheme', async () => {
   const { ownOrigin } = await import('./index.ts')
   assertEquals(ownOrigin('https://roomsville.com', 'roomsville.com'), true)

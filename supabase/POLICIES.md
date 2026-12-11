@@ -115,6 +115,14 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
 
 Grants: **authenticated**: SELECT
 
+## demo_requests
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| members read their organization's demo requests; the super admi | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## email_outbox
 
 | Policy | Command | Roles |

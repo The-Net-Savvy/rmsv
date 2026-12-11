@@ -149,6 +149,9 @@ plain text input). Never block a page because a key is missing.
   emails owners (`trial_*` kinds in `email_outbox`, `organization_id` instead of a booking) and `trial_grace_days` (7) after the end deletes
   properties with no bookings or money records, then the empty organization and its owners' accounts (Edge Function); a property with any
   booking or payment is kept and the super admin told (`trial_removal_held`). Plans and prices by country live in `lib/plans.ts`.
+  Demo calls (18.11): owners ask from `/dashboard/demo` (`request_demo`; the email comes from their account, one open request per organization `RVD01`);
+  the super admin is notified (`demo_requested`) and schedules them in Platform (`admin_set_demo_request`: confirm a future time with an optional https
+  link, mark done, cancel; `RVD02` for a move that isn't allowed). Confirming or cancelling emails the person who asked (`demo_*` kinds in `email_outbox`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
@@ -252,5 +255,5 @@ Stages, in order (one per branch):
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
-    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial. The pre-SaaS product is frozen as tag
+    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls. The pre-SaaS product is frozen as tag
     `v1.0-standalone` / branch `standalone` for hotels hosted on their own.

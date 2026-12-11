@@ -5,15 +5,17 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { queryOptions, useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Hourglass, Search, UsersRound } from 'lucide-react'
+import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Hourglass, PhoneCall, Search, UsersRound } from 'lucide-react'
 import { Button, Card, Field, Input, Modal, Textarea } from '../../components/ui'
 import { PageBanner, BannerStats } from '../../components/PageBanner'
 import { ToneBadge, type StatusTone } from '../../components/shared'
 import { awaiting, platformApi, SUSPEND_REASON_MAX } from '../../lib/platform-api'
+import { demoRequestsApi, type DemoRequestChange } from '../../lib/demo-requests-api'
+import { DEMO_STATUS, demoRequestsQuery, whenLabel } from './demo'
 import { hrefOn, site } from '../../lib/tenant'
 import { IMG } from '../../lib/seed'
 import { toast } from '../../lib/toast'
-import type { PlanName, PlatformOrganization, PlatformProperty, PropertyStatus } from '../../lib/types'
+import type { DemoRequest, PlanName, PlatformOrganization, PlatformProperty, PropertyStatus } from '../../lib/types'
 import { GRACE_DAYS, PLANS } from '../../lib/plans'
 import { cn } from '../../lib/utils'
 
@@ -79,6 +81,8 @@ export function PlatformPage() {
         <Tile icon={Hourglass} label="On free trial" value={t.onTrial} hint={`${t.trialEnded} trial${t.trialEnded === 1 ? '' : 's'} ended, not subscribed`} />
       </dl>
 
+      <DemoRequests />
+
       <div className="flex flex-wrap items-center gap-3">
         <div role="tablist" aria-label="Show properties" className="flex flex-wrap gap-1 rounded-2xl bg-surface-2 p-1">
           {FILTERS.map((f) => (
@@ -100,6 +104,103 @@ export function PlatformPage() {
         ? <Card className="p-10 text-center text-sm text-muted">No properties match. Try another filter or search.</Card>
         : orgs.map((o) => <OrganizationCard key={o.id} org={o} />)}
     </div>
+  )
+}
+
+/** Demo calls owners asked for: confirm a time (or a new one), mark done, or cancel. Open requests only. */
+function DemoRequests() {
+  const { data } = useSuspenseQuery(demoRequestsQuery('open'))
+  if (data.length === 0) return null
+  return (
+    <Card className="overflow-hidden p-0">
+      <header className="flex items-center gap-2 border-b border-border px-5 py-4">
+        <PhoneCall className="size-4 text-primary" />
+        <h2 className="text-lg font-semibold text-strong">Demo requests</h2>
+        <span className="text-sm text-muted">{data.length} open</span>
+      </header>
+      <ul className="divide-y divide-border">{data.map((r) => <DemoRequestRow key={r.id} r={r} />)}</ul>
+    </Card>
+  )
+}
+
+/** A datetime-local value (local time) for an ISO instant, and back. */
+const toLocalInput = (ms: number) => { const d = new Date(ms - new Date(ms).getTimezoneOffset() * 60_000); return d.toISOString().slice(0, 16) }
+
+function DemoRequestRow({ r }: { r: DemoRequest }) {
+  const qc = useQueryClient()
+  const [dialog, setDialog] = useState<'confirm' | 'cancel' | null>(null)
+  const [when, setWhen] = useState(() => toLocalInput(r.scheduledAt ? Date.parse(r.scheduledAt) : Math.ceil((Date.now() + 86_400_000) / 3_600_000) * 3_600_000))
+  const [link, setLink] = useState(r.meetingLink ?? '')
+  const [message, setMessage] = useState(r.message)
+  const change = useMutation({
+    mutationFn: (v: DemoRequestChange) => demoRequestsApi.setStatus(r.id, v),
+    onSuccess: (next) => {
+      toast.success(next.status === 'confirmed' ? `Demo with ${r.organizationName ?? 'the owner'} booked` : next.status === 'completed' ? 'Demo marked done' : 'Demo request cancelled',
+        { description: next.status === 'completed' ? undefined : `${r.contactName} has been emailed.` })
+      setDialog(null)
+      void qc.invalidateQueries({ queryKey: ['demo-requests'] })
+    },
+    onError: (err) => toast.fromError(err, 'Could not update the demo request'),
+  })
+  const confirm = (e: FormEvent) => {
+    e.preventDefault()
+    const ms = Date.parse(when)
+    if (Number.isNaN(ms) || ms <= Date.now()) { toast.error('Pick a time in the future for the call'); return }
+    change.mutate({ action: 'confirm', scheduledAt: new Date(ms).toISOString(), meetingLink: link.trim() || null, message: message.trim() || null })
+  }
+  return (
+    <li className="flex flex-wrap items-start justify-between gap-3 px-5 py-4">
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-center gap-2 font-semibold text-strong">
+          {r.organizationName ?? 'Organization'} <ToneBadge tone={DEMO_STATUS[r.status].tone}>{DEMO_STATUS[r.status].label}</ToneBadge>
+        </p>
+        <p className="mt-0.5 text-sm text-text">{r.contactName} · <a href={`tel:${r.phone.replace(/[^\d+]/g, '')}`} className="hover:underline">{r.phone}</a> · {r.contactEmail}</p>
+        <p className="mt-1 text-sm text-muted">
+          {r.status === 'confirmed' && r.scheduledAt ? <>Call {whenLabel(r.scheduledAt)}{r.meetingLink ? ' · has a meeting link' : ' · by phone'}</> : <>Suits them: {r.preferredTimes}</>}
+        </p>
+        {r.notes && <p className="mt-1 text-sm text-muted">Wants to see: {r.notes}</p>}
+        <p className="mt-1 text-xs text-subtle">Asked {date(r.createdAt)}</p>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <Button size="sm" onClick={() => setDialog('confirm')}>{r.status === 'confirmed' ? 'Change time' : 'Confirm a time'}</Button>
+        {r.status === 'confirmed' && (
+          <Button size="sm" variant="outline" loading={change.isPending && change.variables?.action === 'complete'} disabled={change.isPending}
+            onClick={() => change.mutate({ action: 'complete' })}>Mark done</Button>
+        )}
+        <Button size="sm" variant="outline" onClick={() => setDialog('cancel')}>Cancel</Button>
+      </div>
+
+      <Modal open={dialog === 'confirm'} onClose={() => setDialog(null)} title={`Demo with ${r.organizationName ?? r.contactName}`}>
+        <form onSubmit={confirm} className="space-y-4">
+          <p className="text-sm text-muted">Suits them: {r.preferredTimes}</p>
+          <Field label="Date and time" hint={`In your time zone (${Intl.DateTimeFormat().resolvedOptions().timeZone}).`}>
+            <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} required />
+          </Field>
+          <Field label="Meeting link (optional)" hint={`Leave empty to call them on ${r.phone}.`}>
+            <Input type="url" value={link} onChange={(e) => setLink(e.target.value)} placeholder="https://meet.google.com/…" maxLength={500} />
+          </Field>
+          <Field label="Message (optional)">
+            <Textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={3} maxLength={500} />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setDialog(null)}>Back</Button>
+            <Button type="submit" loading={change.isPending}>Confirm and email them</Button>
+          </div>
+        </form>
+      </Modal>
+      <Modal open={dialog === 'cancel'} onClose={() => setDialog(null)} title="Cancel this demo request?">
+        <div className="space-y-4">
+          <p className="text-sm text-muted">{r.contactName} will be emailed and can ask for another one.</p>
+          <Field label="Message (optional)">
+            <Textarea value={message} onChange={(e) => setMessage(e.target.value)} rows={3} maxLength={500} />
+          </Field>
+          <div className="flex justify-end gap-2">
+            <Button type="button" variant="outline" onClick={() => setDialog(null)}>Keep it</Button>
+            <Button variant="danger" loading={change.isPending} onClick={() => change.mutate({ action: 'cancel', message: message.trim() || null })}>Cancel request</Button>
+          </div>
+        </div>
+      </Modal>
+    </li>
   )
 }
 

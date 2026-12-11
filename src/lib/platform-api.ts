@@ -55,6 +55,12 @@ export function demoRecordOrganization(o: { name: string; ownerName: string; own
 export function demoHotelLocked(h: DemoHotel): boolean {
   return orgLocked(orgOf(h, readOrgs()))
 }
+/** Demo calls: an organization's name and whether it is the platform's own (demo mode). */
+export function demoOrganizationInfo(id: string): { name: string; isDefault: boolean } | null {
+  if (id === DEMO_ORG.id) return { name: DEMO_ORG.name, isDefault: true }
+  const o = readOrgs().find((x) => x.id === id)
+  return o ? { name: o.name, isDefault: false } : null
+}
 export const resetDemoOrganizations = () => { try { localStorage.removeItem(ORGS_KEY) } catch { /* ignore */ } }
 
 /** Which organization a demo hotel belongs to: its own (signed up), one made for it (signed up before 18.8), or the demo one. */

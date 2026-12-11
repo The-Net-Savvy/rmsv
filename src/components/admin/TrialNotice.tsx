@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import { Hourglass, Lock, LogOut } from 'lucide-react'
 import { useStaffAuth } from '../../lib/auth'
 import { GRACE_DAYS } from '../../lib/plans'
@@ -52,7 +53,10 @@ export function TrialBanner() {
               <span className="font-semibold text-strong">Free trial: {days <= 1 ? 'less than a day' : `${days} days`} left</span>
               {' '}for {o.name}. Subscribe before {fmtDay(Date.parse(o.trialEndsAt!))} to keep your booking site open.
             </p>
-            <div className="flex gap-2">
+            <div className="flex flex-wrap gap-2">
+              {o.role === 'owner' && (
+                <Link to="/dashboard/demo" className="inline-flex h-10 items-center justify-center rounded-full border border-border-strong px-4 text-sm font-semibold text-strong hover:bg-hover">Book a demo</Link>
+              )}
               <a href={plansHref()} className="inline-flex h-10 items-center justify-center rounded-full border border-border-strong px-4 text-sm font-semibold text-strong hover:bg-hover">See plans</a>
               <a href={subscribeHref()} className="inline-flex h-10 items-center justify-center rounded-full bg-text px-4 text-sm font-semibold text-surface hover:opacity-90">Subscribe</a>
             </div>

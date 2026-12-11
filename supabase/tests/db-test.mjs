@@ -2448,6 +2448,93 @@ check('18.10 the platform overview shows each organization\'s trial',
   w1810.ok && w1810.rows[0].o.organizations.some((o) => o.id === org1810 && o.subscription === 'trial' && o.trial_ends_at) && 'on_trial' in w1810.rows[0].o.totals,
   JSON.stringify(w1810.rows?.[0]?.o?.totals))
 
+// --- Demo calls (after 18.10): owners ask, the super admin schedules -------------------------------------
+const askDemo = (org = org1810, phone = '+234 803 000 0000') =>
+  `select request_demo('${org}', 'Ada Owner', '${phone}', 'Weekdays after 2pm, Lagos time', 'Payments and the widget') r`
+/** Run steps as different users inside one rolled-back transaction: sub(uid) switches who is calling. */
+const demoFlow = (fn) => as('authenticated', owner184, (tx) => fn(tx, (uid) => tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid])))
+let wDemo = await demoFlow(async (tx, sub) => {
+  const r = (await tx.query(askDemo())).rows[0].r
+  const again = await tx.query('savepoint d1').then(() => tx.query(askDemo())).then(() => 'asked', (e) => e.code)
+  await tx.query('rollback to savepoint d1')
+  const mine = (await tx.query(`select count(*)::int n from demo_requests where organization_id = $1`, [org1810])).rows[0].n
+  await sub(U.ekoAdmin)
+  const other = (await tx.query(`select count(*)::int n from demo_requests`)).rows[0].n
+  await tx.exec('reset role')
+  const email = (await tx.query(`select email from auth.users where id = $1`, [owner184])).rows[0].email
+  const note = (await tx.query(`select title, link from notifications where user_id = $1 and kind = 'demo_requested'`, [U.main])).rows
+  return { r, again, mine, other, email, note }
+})
+check('demo an owner asks for a demo call: requested, with the email of their account',
+  wDemo.r.status === 'requested' && wDemo.r.organization_id === org1810 && wDemo.r.contact_email === wDemo.email && wDemo.r.organization_name, JSON.stringify(wDemo.r))
+check('demo … the super admin is notified, with a link to Platform', wDemo.note.length === 1 && wDemo.note[0].link === '/dashboard/platform', JSON.stringify(wDemo.note))
+check('demo … one open request per organization (RVD01)', wDemo.again === 'RVD01', wDemo.again)
+check("demo … the organization's members read it; other hotels' staff don't", wDemo.mine === 1 && wDemo.other === 0, JSON.stringify(wDemo))
+wDemo = await attempt('authenticated', U.ekoAdmin, askDemo())
+check("demo someone who doesn't own the organization can't ask for it (42501)", !wDemo.ok && wDemo.code === '42501', wDemo.code)
+wDemo = await attempt('authenticated', owner184, askDemo(org1810, '12'))
+check('demo … a phone number needs 7 to 15 digits (22023)', !wDemo.ok && wDemo.code === '22023', wDemo.code)
+const defaultOrg = (await one(`select id from organizations where is_default`)).id
+wDemo = await attempt('authenticated', U.main, askDemo(defaultOrg))
+check("demo … the platform's own organization doesn't book demos (22023)", !wDemo.ok && wDemo.code === '22023', wDemo.code)
+wDemo = await attempt('anon', null, askDemo())
+check("demo … anon can't call it (42501)", !wDemo.ok && wDemo.code === '42501', wDemo.code)
+wDemo = await attempt('authenticated', owner184, `insert into demo_requests (organization_id, contact_name, contact_email, phone, preferred_times)
+  values ('${org1810}', 'Ada', 'a@b.c', '08030000000', 'any time')`)
+check('demo … nobody writes the table directly (42501)', !wDemo.ok && wDemo.code === '42501', wDemo.code)
+
+wDemo = await demoFlow(async (tx, sub) => {
+  const r = (await tx.query(askDemo())).rows[0].r
+  const set = (action, at = null, link = null, msg = null) => tx.query(`select admin_set_demo_request($1, $2, $3, $4, $5) r`, [r.id, action, at, link, msg])
+    .then((x) => x.rows[0].r, (e) => e.code)
+  const save = async (fn) => { await tx.query('savepoint d2'); const v = await fn(); await tx.query(v?.length === 5 ? 'rollback to savepoint d2' : 'release savepoint d2'); return v }
+  const byOwner = await save(() => set('confirm', new Date(Date.now() + 864e5).toISOString()))
+  await sub(U.main)
+  const past = await save(() => set('confirm', new Date(Date.now() - 3600e3).toISOString()))
+  const badLink = await save(() => set('confirm', new Date(Date.now() + 864e5).toISOString(), 'http://meet.example.com'))
+  const early = await save(() => set('complete'))
+  const confirmed = await save(() => set('confirm', new Date(Date.now() + 864e5).toISOString(), 'https://meet.example.com/abc', 'See you then'))
+  const moved = await save(() => set('confirm', new Date(Date.now() + 2 * 864e5).toISOString(), 'https://meet.example.com/abc'))
+  const done = await save(() => set('complete'))
+  const cancelDone = await save(() => set('cancel'))
+  await tx.exec('reset role')
+  const mail = (await tx.query(`select kind, to_email, organization_id, hotel_id, booking_reference, payload from email_outbox where kind like 'demo%' order by created_at`)).rows
+  const note = (await tx.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'demo_confirmed'`, [owner184])).rows[0].n
+  return { byOwner, past, badLink, early, confirmed, moved, done, cancelDone, mail, note }
+})
+check("demo only the super admin confirms a time (42501)", wDemo.byOwner === '42501', wDemo.byOwner)
+check('demo … in the future (22023), with an https meeting link (22023)', wDemo.past === '22023' && wDemo.badLink === '22023', JSON.stringify([wDemo.past, wDemo.badLink]))
+check("demo … a call that isn't booked can't be marked done (RVD02)", wDemo.early === 'RVD02', wDemo.early)
+check('demo the super admin confirms a time: booked, with the link and message',
+  wDemo.confirmed.status === 'confirmed' && wDemo.confirmed.meeting_link === 'https://meet.example.com/abc' && wDemo.confirmed.message === 'See you then', JSON.stringify(wDemo.confirmed))
+check('demo … the owner is emailed (no booking reference) and told in the app; a new time sends a new email',
+  wDemo.mail.length === 2 && wDemo.mail.every((m) => m.kind === 'demo_confirmed' && m.organization_id === org1810 && m.hotel_id === null && m.booking_reference === null)
+  && wDemo.mail[0].payload.meeting_link === 'https://meet.example.com/abc' && wDemo.note === 2, JSON.stringify(wDemo.mail))
+check('demo … then marked done, after which it can no longer be cancelled (RVD02)', wDemo.done.status === 'completed' && wDemo.cancelDone === 'RVD02', JSON.stringify([wDemo.done?.status, wDemo.cancelDone]))
+
+wDemo = await demoFlow(async (tx, sub) => {
+  const r = (await tx.query(askDemo())).rows[0].r
+  await sub(U.ekoAdmin)
+  const stranger = await tx.query('savepoint d3').then(() => tx.query(`select cancel_demo_request($1)`, [r.id])).then(() => 'cancelled', (e) => e.code)
+  await tx.query('rollback to savepoint d3')
+  await sub(owner184)
+  const mine = (await tx.query(`select cancel_demo_request($1) r`, [r.id])).rows[0].r
+  const twice = await tx.query('savepoint d4').then(() => tx.query(`select cancel_demo_request($1)`, [r.id])).then(() => 'cancelled', (e) => e.code)
+  await tx.query('rollback to savepoint d4')
+  const askAgain = (await tx.query(askDemo())).rows[0].r
+  await sub(U.main)
+  const byAdmin = (await tx.query(`select admin_set_demo_request($1, 'cancel', null, null, 'We are fully booked this week') r`, [askAgain.id])).rows[0].r
+  await tx.exec('reset role')
+  const note = (await tx.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'demo_cancelled'`, [U.main])).rows[0].n
+  const mail = (await tx.query(`select kind, payload from email_outbox where kind = 'demo_cancelled'`)).rows
+  return { stranger, mine, twice, askAgain, byAdmin, note, mail }
+})
+check("demo an owner cancels their request (others can't: P0002), the super admin is told",
+  wDemo.stranger === 'P0002' && wDemo.mine.status === 'cancelled' && wDemo.mine.cancelled_by === 'owner' && wDemo.note === 1, JSON.stringify(wDemo))
+check('demo … cancelling twice → RVD02, and they may then ask again', wDemo.twice === 'RVD02' && wDemo.askAgain.status === 'requested', JSON.stringify([wDemo.twice, wDemo.askAgain?.status]))
+check('demo the super admin cancels with a message: the owner is emailed it',
+  wDemo.byAdmin.status === 'cancelled' && wDemo.byAdmin.cancelled_by === 'admin' && wDemo.mail.length === 1 && wDemo.mail[0].payload.message === 'We are fully booked this week', JSON.stringify(wDemo.mail))
+
 // --- Stage 16: what the database has applied (for /health) ------------------------------------------
 let w16 = await attempt('service_role', null, `select deployment_info() d`)
 check('Stage 16 deployment_info answers for the server (nulls where the CLI never ran)', w16.ok && 'latest_migration' in w16.rows[0].d && 'migrations' in w16.rows[0].d, JSON.stringify(w16))
@@ -2477,6 +2564,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'create_property',
   // Stage 18.10: the super admin marks an organization subscribed or extends its trial (checks app.is_super_admin itself)
   'admin_set_subscription',
+  // Demo calls: owners ask or cancel (each checks app.owns_organization), the super admin schedules (checks app.is_super_admin)
+  'request_demo', 'cancel_demo_request', 'admin_set_demo_request',
   // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
   'slug_available',
   // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)
