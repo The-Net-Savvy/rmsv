@@ -10,7 +10,7 @@ import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
 import { useSite } from '../../lib/site'
 import { SmartLink } from './SmartLink'
-import { isCataloguePath, site as tenant } from '../../lib/tenant'
+import { hrefOn, isCataloguePath, site as tenant } from '../../lib/tenant'
 
 const PROMO_KEY = 'roomsville:promo:dismissed'
 
@@ -70,12 +70,20 @@ export function PublicLayout() {
             </Link>
           </nav>}
           {/* On phones a signed-in guest has the bell instead; the theme is also under Account → Settings. */}
-          <ThemeToggle className={user ? 'max-sm:hidden' : undefined} />
+          <ThemeToggle className={user || tenant.kind === 'marketing' ? 'max-sm:hidden' : undefined} />
           {user && <NotificationBell allTo="/account/notifications" />}
           {user ? (
             <Link to="/account" aria-label="Your account" className="inline-flex h-11 items-center gap-2 rounded-2xl border border-border bg-surface px-3 text-sm font-semibold text-text hover:border-border-strong">
               <UserRound className="size-4" /><span className="hidden max-w-28 truncate md:inline">{user.name.split(' ')[0]}</span>
             </Link>
+          ) : tenant.kind === 'marketing' ? (
+            // The Roomsville home speaks to hotels: staff sign-in and sign-up live on app.<root>.
+            <>
+              <a href={hrefOn('app', '/admin/login')} className={navLink}>Sign in</a>
+              <a href={hrefOn('app', '/signup')} className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
+                <span className="sm:hidden">Get started</span><span className="max-sm:hidden">List your property</span>
+              </a>
+            </>
           ) : (
             <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
               className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">

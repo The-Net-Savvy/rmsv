@@ -138,6 +138,10 @@ plain text input). Never block a page because a key is missing.
   (`property_approved` / `property_suspended` / `property_reactivated`). Every status change, the Active switch included,
   is logged by a trigger in `property_status_events` (never written by hand). Panel data is `admin_platform_overview`
   (counts only, no money); `lib/platform-api.ts` mirrors it in demo mode (`roomsville:demo-organizations`).
+  Branches and home (18.9): owners add more properties through `create_property` (`POST /admin/properties`; owner of the
+  organization or super admin; pending with its own wizard; at most 5 unsubmitted `RVO08`; names are unique on Roomsville `RVO09`).
+  The root domain's home is the marketing page (`routes/marketing.tsx`); a single site (no root domain) shows it while
+  `owner_signup` is on, and the guest home when it is off. `npm run dev` + the `roomsville-saas` launch entry (port 5174) previews SaaS mode.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
@@ -241,5 +245,5 @@ Stages, in order (one per branch):
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
-    18.7 guest manage-booking link · 18.8 super-admin panel. The pre-SaaS product is frozen as tag
+    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home. The pre-SaaS product is frozen as tag
     `v1.0-standalone` / branch `standalone` for hotels hosted on their own.

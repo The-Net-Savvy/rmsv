@@ -44,7 +44,8 @@ export const resetDemoOrganizations = () => { try { localStorage.removeItem(ORGS
 function orgOf(h: DemoHotel, orgs: DemoOrganization[]): DemoOrganization {
   const own = h.organizationId && orgs.find((o) => o.id === h.organizationId)
   if (own) return own
-  if (h.setup) return { id: `org-for-${h.id}`, name: h.name, ownerName: '', ownerEmail: '', createdAt: h.createdAt ?? h.statusLog?.at(-1)?.at ?? new Date().toISOString() }
+  // A property added to the demo organization (Stage 18.9) stays in it; an older signup without an organization id gets its own.
+  if (h.setup && h.organizationId !== DEMO_ORG.id) return { id: `org-for-${h.id}`, name: h.name, ownerName: '', ownerEmail: '', createdAt: h.createdAt ?? h.statusLog?.at(-1)?.at ?? new Date().toISOString() }
   return { id: DEMO_ORG.id, name: DEMO_ORG.name, ownerName: 'Demo Manager', ownerEmail: DEMO_STAFF.email, createdAt: '2026-01-09T23:00:00.000Z' }
 }
 

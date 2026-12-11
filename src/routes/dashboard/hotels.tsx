@@ -1,9 +1,10 @@
 import { useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BedDouble, Clock, MapPin, Star } from 'lucide-react'
+import { ArrowRight, BedDouble, Clock, MapPin, Plus, Star } from 'lucide-react'
+import { AddPropertyModal, useOwnedOrganizations } from '../../components/admin/AddPropertyModal'
 import { Button, Card, Field, Img, Input, Switch } from '../../components/ui'
-import { PageBanner, BannerStats } from '../../components/PageBanner'
+import { BannerButton, PageBanner, BannerStats } from '../../components/PageBanner'
 import { ToneBadge } from '../../components/shared'
 import { hotelsQuery, useUpdateHotel } from '../../lib/content-queries'
 import { useStaffAuth } from '../../lib/auth'
@@ -18,6 +19,8 @@ export function HotelsPage() {
   const { data: hotels } = useSuspenseQuery(hotelsQuery())
   const { user } = useStaffAuth()
   const isMain = user?.role === 'main_admin'
+  const canAdd = useOwnedOrganizations().length > 0
+  const [adding, setAdding] = useState(false)
 
   return (
     <div className="space-y-6">
@@ -25,6 +28,7 @@ export function HotelsPage() {
         image={IMG.exterior}
         chip={`${hotels.filter((h) => h.isFeatured).length} featured on the home page`}
         eyebrow="Hotels"
+        action={canAdd && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add a property</BannerButton>}
         title="Your properties,"
         accent="in one place."
         subtitle="Details, location, check-in rules, services and room photos for each hotel. Inactive hotels are hidden from guests and can't be booked."
@@ -42,6 +46,7 @@ export function HotelsPage() {
         <p className="px-1 text-sm text-subtle">Only the main admin can activate, deactivate or feature hotels.</p>
       )}
       <HoldSetting canEdit={isMain} />
+      {adding && <AddPropertyModal open onClose={() => setAdding(false)} />}
     </div>
   )
 }

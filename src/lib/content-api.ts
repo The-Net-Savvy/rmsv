@@ -15,6 +15,7 @@ import type {
 import { demoNotifyMainAdmins } from './demo-notifications'
 import { demoHoldIsLive, readDemoHolds } from './demo-holds'
 import { PAYSTACK_CURRENCIES, uid } from './utils'
+import { RESERVED_SLUGS } from './tenant'
 
 export interface ContentApi {
   listHotels(): Promise<ContentHotel[]>
@@ -38,7 +39,12 @@ export interface ContentApi {
   /** Stage 18.5: remember the wizard step, and submit a finished property for review. */
   setSetupStep(hotelId: string, step: SetupStep): Promise<HotelSetup>
   submitForReview(hotelId: string): Promise<HotelSetup>
+  /** Stage 18.9: an owner adds another property (branch) to their organization; it starts pending, with its wizard. */
+  addProperty(input: AddPropertyInput): Promise<AddedProperty>
 }
+
+export interface AddPropertyInput { organizationId: string; name: string; slug: string; city: string; country: string; phone?: string | null; currency: string }
+export interface AddedProperty { id: string; slug: string; name: string; organizationId: string; status: 'pending' }
 
 export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif']
 export const PHOTO_MAX_BYTES = 5 * 1024 * 1024
@@ -545,6 +551,18 @@ const localContent: ContentApi = {
     }
     return latency(demoSetup(db, h)!)
   },
+  async addProperty(input) {
+    const db = loadContent()
+    const slug = input.slug.trim().toLowerCase()
+    if (!input.name.trim() || !input.city.trim() || !input.country.trim()) throw new ApiRequestError(400, 'The property name, its city and country are needed')
+    if (RESERVED_SLUGS.includes(slug)) throw new ApiRequestError(409, `The address "${slug}" is reserved: choose another`)
+    if (db.hotels.some((h) => h.slug === slug)) throw new ApiRequestError(409, `The address "${slug}" is already taken: choose another`)
+    if (db.hotels.some((h) => h.name.toLowerCase() === input.name.trim().toLowerCase())) throw new ApiRequestError(409, `There is already a property called "${input.name.trim()}": add the branch or area to the name, like "${input.name.trim()} Ikeja"`)
+    const started = db.hotels.filter((h) => h.organizationId === input.organizationId && demoStatus(h) === 'pending' && h.setup && !h.setup.submittedAt)
+    if (started.length >= 5) throw new ApiRequestError(409, 'You have 5 properties still being set up: finish and submit one before adding another')
+    const id = demoAddPendingHotel({ name: input.name.trim(), slug, city: input.city.trim(), country: input.country.trim(), currency: input.currency, organizationId: input.organizationId })
+    return latency({ id, slug, name: input.name.trim(), organizationId: input.organizationId, status: 'pending' as const })
+  },
 }
 
 /* ---------------------------------------------------------------- supabase (via the Edge Function) */
@@ -583,6 +601,7 @@ const supabaseContent: ContentApi = {
   deleteAmenity: (id) => call(`/admin/amenities/${id}`, 'DELETE'),
   setSetupStep: (hotelId, step) => call(`/admin/hotels/${hotelId}/setup`, 'PATCH', { step }),
   submitForReview: (hotelId) => call(`/admin/hotels/${hotelId}/setup/submit`, 'POST'),
+  addProperty: (input) => call('/admin/properties', 'POST', input),
 }
 
 export const content: ContentApi = isSupabaseConfigured ? supabaseContent : localContent
