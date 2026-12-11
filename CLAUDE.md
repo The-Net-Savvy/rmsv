@@ -132,6 +132,12 @@ plain text input). Never block a page because a key is missing.
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request
   body (`POST /bookings/manage`, `/bookings/manage/cancel` → `booking_by_link`, `cancel_booking_by_link`; 404 unknown,
   410 expired `RVT01`). Guest cancels share `app.guest_cancel`. Never put a token in a server URL or log it.
+  Super-admin panel (18.8): `/dashboard/platform` (main admin only; `admin.<root>` opens on it and sends other staff to `app.`).
+  Property status moves only through `admin_set_property_status` (approve a submitted, finished property `RVO07`/`RVO03`;
+  suspend a live one with a reason; reactivate; anything else `RVO06`), which tells the organization's owners
+  (`property_approved` / `property_suspended` / `property_reactivated`). Every status change, the Active switch included,
+  is logged by a trigger in `property_status_events` (never written by hand). Panel data is `admin_platform_overview`
+  (counts only, no money); `lib/platform-api.ts` mirrors it in demo mode (`roomsville:demo-organizations`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

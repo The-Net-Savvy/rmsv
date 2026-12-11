@@ -146,7 +146,11 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO01':
     case 'RVO02':
     case 'RVO03':
-    case 'RVO04': return new ApiError(409, err.message ?? 'That property change is not possible')
+    case 'RVO04':
+    // Stage 18.8: a move the super admin can't make (already there, suspending a pending one) or approving
+    // a property its team hasn't submitted.
+    case 'RVO06':
+    case 'RVO07': return new ApiError(409, err.message ?? 'That property change is not possible')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
@@ -1572,6 +1576,27 @@ app.patch('/admin/config', async (c) => {
   }
   const cfg = await readConfig(db)
   return c.json({ ...cfg, paymentProvider: paymentMode(), emailMode: emailMode(), canEdit: role === 'main_admin' })
+})
+
+// --- Stage 18.8: the super-admin panel --------------------------------------------------------------
+
+/** Every organization, its owner and properties, and platform counts (super admin only; Postgres checks too). */
+app.get('/admin/platform', async (c) => {
+  const { db } = await requireMainAdmin(c, 'see the whole platform')
+  return c.json(keysToCamel(must(await db.rpc('admin_platform_overview'), 'platform')))
+})
+
+/** Approve (pending → active), suspend (active → suspended, with a reason) or reactivate a property. */
+app.post('/admin/properties/:id/status', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Property id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'approve, suspend or reactivate properties')
+  const body = await readFields(c, {
+    status: { kind: 'enum', values: ['active', 'suspended'] },
+    reason: { kind: 'text', max: 500, nullable: true },
+  }, ['status'])
+  const res = await db.rpc('admin_set_property_status', { p_hotel: id, p_status: body.status, p_reason: body.reason ?? null })
+  return c.json(keysToCamel(must(res, 'property')))
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */

@@ -402,6 +402,52 @@ export type AmenityInput = Partial<Omit<Amenity, 'id'>> & { name: string }
 /** Wizard steps: 1 details · 2 room types · 3 rooms · 4 prices · 5 policies · 6 review. */
 export type SetupStep = 1 | 2 | 3 | 4 | 5 | 6
 export interface SetupProblem { step: SetupStep; message: string }
+/** Stage 18.1: where a property stands. Only the super admin moves it (18.8). */
+export type PropertyStatus = 'pending' | 'active' | 'suspended'
+
+/** Stage 18.8: the super-admin panel (GET /admin/platform). */
+export interface PlatformProperty {
+  id: string
+  name: string
+  slug: string
+  city: string
+  country: string
+  status: PropertyStatus
+  createdAt: string
+  submittedAt: string | null
+  /** What still stops a pending property going live (0 = ready). */
+  problems: number
+  rooms: number
+  bookings30d: number
+  upcoming: number
+  lastChange: { to: PropertyStatus; from: PropertyStatus | null; reason: string | null; at: string } | null
+}
+export interface PlatformOrganization {
+  id: string
+  name: string
+  status: 'active' | 'suspended'
+  isDefault: boolean
+  createdAt: string
+  owner: { id: string; email: string; name: string | null } | null
+  members: number
+  properties: PlatformProperty[]
+}
+export interface PlatformOverview {
+  totals: {
+    organizations: number
+    newOrganizations30d: number
+    properties: number
+    pending: number
+    awaitingReview: number
+    active: number
+    suspended: number
+    bookings30d: number
+    staff: number
+  }
+  organizations: PlatformOrganization[]
+}
+export interface PropertyStatusResult { hotelId: string; status: PropertyStatus; isActive: boolean; reason: string | null }
+
 /** Stage 18.6: what a property address shows (GET /site/:slug). */
 export interface SiteStatus { slug: string; name: string; status: 'pending' | 'active' | 'suspended' }
 
@@ -746,10 +792,12 @@ export type PaymentResult =
 
 export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
   | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
-  | 'property_submitted'
+  | 'property_submitted' | 'property_approved' | 'property_suspended' | 'property_reactivated'
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
- * (18.5) always reach the super admin, so they aren't switchable. */
-export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted'>
+ * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
+ * aren't switchable. */
+export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted'
+  | 'property_approved' | 'property_suspended' | 'property_reactivated'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
 ]

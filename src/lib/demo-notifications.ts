@@ -90,6 +90,11 @@ export function demoNotifyMainAdmins(e: DemoEvent) {
   for (const s of readDemoStaff()) if (s.role === 'main_admin') insert(s.id, 'staff', e)
 }
 
+/** Stage 18.8: one staff account by email (a property's owner), seen when they sign in on this browser. */
+export function demoNotifyStaffEmail(email: string, e: DemoEvent) {
+  insert(demoStaffId(email), 'staff', e)
+}
+
 export function demoNotifyStaff(e: DemoEvent & { kind: StaffNotificationKind }) {
   for (const s of readDemoStaff()) {
     if (demoStaffEvents(s.id)[e.kind]) insert(s.id, 'staff', e)

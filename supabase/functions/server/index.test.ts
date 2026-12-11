@@ -531,6 +531,15 @@ Deno.test('setup wizard: endpoints need a staff session; the hotel id is checked
   }
 })
 
+Deno.test('super-admin panel: the platform endpoints need a staff session', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  for (const [method, path] of [['GET', '/admin/platform'], ['POST', `/admin/properties/${id}/status`]] as const) {
+    const res = await req(path, method === 'GET' ? {} : { method, headers: { 'content-type': 'application/json' }, body: '{"status":"active"}' })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+})
+
 Deno.test('site routing: own origins are the root domain and its one-level subdomains, on the right scheme', async () => {
   const { ownOrigin } = await import('./index.ts')
   assertEquals(ownOrigin('https://roomsville.com', 'roomsville.com'), true)
