@@ -19,6 +19,7 @@ import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
 import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 import { SampleBadge, SetupBadge, SetupPrompt } from '../../components/admin/SetupPrompt'
+import { WidgetCard } from '../../components/admin/WidgetCard'
 import { toast } from '../../lib/toast'
 import {
   SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
@@ -57,6 +58,7 @@ export function HotelDetailPage() {
         <ServicesCard hotel={hotel} />
         <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
       </fieldset>
+      <WidgetCard hotel={hotel} />
     </div>
   )
 }

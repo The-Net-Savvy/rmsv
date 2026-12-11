@@ -9,6 +9,8 @@
 
 html { -webkit-font-smoothing: antialiased; }
 body { @apply bg-bg text-text font-sans; transition: background-color .25s ease; }
+/* Stage 18.13: the booking widget sits in another site's iframe, on that site's own background. */
+html.rv-widget, html.rv-widget body { background: transparent; }
 
 .no-scrollbar::-webkit-scrollbar { display: none; }
 .no-scrollbar { scrollbar-width: none; }

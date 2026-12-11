@@ -157,6 +157,11 @@ plain text input). Never block a page because a key is missing.
   `hotel_setup.sample_policy`); only that trigger may set it (`app.seeding_samples`), and any real edit clears it (`guard_sample_flag`). `app.setup_problems`
   lists unchecked samples, so a property can't be submitted with them; `resolve_sample_data` (`POST /admin/hotels/:id/samples`) keeps or removes the rest
   (never a sample room with bookings, `RVO11`). Demo mode mirrors it in `content-api.ts` (its rooms are room types, so there is no separate rooms check).
+  Booking widget (18.13): hotels paste `<div data-roomsville-booking></div><script src="{property site}/widget.js" async>` (`public/widget.js`;
+  `data-hotel` on a single site, `data-theme`, `data-open="same"`). It frames `/widget` (`routes/widget.tsx`, outside the public layout and `SiteGate`):
+  dates, guests, free room types from the public hotel read; Book opens `/rooms/{id}?stay` on the property site (new tab by default). The widget never
+  holds rooms or takes payment, and sends only its height (`roomsville:resize`, checked by origin and frame id). Every other path refuses foreign frames
+  (`vercel.json`: `frame-ancestors 'self'`); keep `/widget` and `/widget.js` out of that rule. The dashboard's `WidgetCard` gives the code and a preview.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.
@@ -260,5 +265,5 @@ Stages, in order (one per branch):
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
-    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls · 18.12 sample data. The pre-SaaS product is frozen as tag
+    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls · 18.12 sample data · 18.13 booking widget. The pre-SaaS product is frozen as tag
     `v1.0-standalone` / branch `standalone` for hotels hosted on their own.

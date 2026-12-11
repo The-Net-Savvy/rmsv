@@ -18,6 +18,7 @@ import { WishlistPage } from './routes/public/wishlist'
 import { BookPage } from './routes/public/book'
 import { BookingConfirmationPage, FindBookingPage, ManageBookingPage } from './routes/public/booking'
 import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
+import { WidgetPage, parseWidgetSearch } from './routes/widget'
 import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
 import { RegisterPage } from './routes/auth/register'
@@ -471,7 +472,16 @@ const designRoute = createRoute({
   component: DesignSystemPage,
 })
 
+/** Stage 18.13: the embeddable booking widget (no header or footer: it lives in another site's iframe). */
+const widgetRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/widget',
+  validateSearch: (s: Record<string, unknown>) => parseWidgetSearch(s, parseStaySearch(s)),
+  component: WidgetPage,
+})
+
 const routeTree = rootRoute.addChildren([
+  widgetRoute,
   publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute, manageBookingRoute,
     ...systemPageRoutes, customPageRoute, blogIndexRoute, blogPostRoute,
     accountRoute.addChildren(accountChildren)]),

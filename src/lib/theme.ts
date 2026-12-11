@@ -17,9 +17,11 @@ function stored(): Theme | null {
 
 /** The saved choice, or the system preference when nothing has been picked yet. */
 let memory: Theme | null = null
+/** Set by an embedded page (the booking widget's data-theme): wins over everything and is never saved. */
+let forced: Theme | null = null
 
 function current(): Theme {
-  return stored() ?? memory ?? (media.matches ? 'dark' : 'light')
+  return forced ?? stored() ?? memory ?? (media.matches ? 'dark' : 'light')
 }
 
 function apply() {
@@ -40,6 +42,8 @@ export const theme = {
     apply()
   },
   toggle() { theme.set(current() === 'dark' ? 'light' : 'dark') },
+  /** For this page only (the embedded booking widget), without touching the saved choice. */
+  force(t: Theme) { forced = t; apply() },
   /** The account's saved choice (Stage 11): 'system' follows the device again. */
   choose(t: 'system' | Theme) {
     if (t !== 'system') return theme.set(t)
