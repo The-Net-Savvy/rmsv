@@ -2266,6 +2266,14 @@ check("18.8 the main admin's Active switch is logged too (no reason)", (await hi
   JSON.stringify((await hist188(hotel184))[0]))
 await db.query(`update hotels set status = 'active' where id = $1`, [hotel184])
 
+// --- Stage 16: what the database has applied (for /health) ------------------------------------------
+let w16 = await attempt('service_role', null, `select deployment_info() d`)
+check('Stage 16 deployment_info answers for the server (nulls where the CLI never ran)', w16.ok && 'latest_migration' in w16.rows[0].d && 'migrations' in w16.rows[0].d, JSON.stringify(w16))
+for (const role of ['anon', 'authenticated']) {
+  w16 = await attempt(role, null, `select deployment_info()`)
+  check(`Stage 16 … ${role} can't call it`, !w16.ok && w16.code === '42501', w16.code)
+}
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies

@@ -30,6 +30,13 @@ To run against the local Supabase stack, put the local URL and anon key in `.env
 (`supabase status -o env` prints `API_URL` and `ANON_KEY`), keep `supabase functions serve`
 running, and restart `npm run dev`.
 
+## Environments and releases
+
+Local, a disposable test project and production: environment files, linking, pushing migrations, deploying the
+function, secrets, Vercel and preview branches are in [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md); every release
+follows [docs/RELEASE_CHECKLIST.md](docs/RELEASE_CHECKLIST.md). `npm run env:check` compares each project's
+function version and newest migration (from `/health`) with your checkout and says which side is behind.
+
 ## Database (Supabase)
 
 The schema lives in timestamped migrations under `supabase/migrations/`, with demo data in

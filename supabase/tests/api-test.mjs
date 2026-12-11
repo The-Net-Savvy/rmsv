@@ -9,6 +9,7 @@
 
 import { execSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { readdirSync } from 'node:fs'
 
 function stackEnv() {
   if (process.env.API_URL && process.env.ANON_KEY) return { API_URL: process.env.API_URL, ANON_KEY: process.env.ANON_KEY, SERVICE_KEY: process.env.SERVICE_ROLE_KEY }
@@ -77,6 +78,12 @@ async function signUpConfirmed(email, password, data) {
 // --- health, routing, CORS ----------------------------------------------------------
 let r = await call('/health')
 check('GET /health → 200 ok with version', r.status === 200 && r.json.status === 'ok' && /^\d+\.\d+\.\d+$/.test(r.json.version), show(r))
+{
+  // Stage 16: the newest applied migration, so npm run env:check can spot a stale project.
+  const files = readdirSync(new URL('../migrations/', import.meta.url)).filter((f) => /^\d{14}_.+\.sql$/.test(f)).sort()
+  check('Stage 16 GET /health names the newest applied migration (this checkout\'s newest file)', r.json.migration === files.at(-1).slice(0, 14)
+    && r.json.migrations === files.length, show(r))
+}
 r = await call('/nope')
 check('unknown endpoint → 404 { error }', isErr(r, 404, /No such endpoint: GET \/server\/nope/), show(r))
 r = await call('/hotels', { method: 'DELETE' })
