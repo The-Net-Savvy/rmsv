@@ -231,6 +231,7 @@ const localAdmin: AdminOpsApi = {
     if (patch.maxAdults !== undefined) room.capacity = patch.maxAdults
     if (patch.beds !== undefined) room.beds = patch.beds
     if (patch.isActive !== undefined) room.isActive = patch.isActive
+    room.isSample = false // editing a sample makes it the team's own (as in Postgres)
     localDb.save(db)
     return latency(demoRoomType(room))
   },
@@ -282,7 +283,7 @@ const localAdmin: AdminOpsApi = {
 
 const demoRoomType = (r: Room): ContentRoomType => ({
   id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: [], description: r.description,
-  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false,
+  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false, isSample: !!r.isSample,
 })
 
 /* ---------------------------------------------------------------- supabase (via the Edge Function) */

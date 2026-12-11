@@ -1,19 +1,19 @@
 import { useState, type FormEvent } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { Link, getRouteApi } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight, BedDouble, Check, CircleDollarSign, ClipboardCheck, DoorOpen, Hotel, ScrollText, Send } from 'lucide-react'
-import { Button, Card, ErrorNote, Input } from '../../components/ui'
+import { ArrowLeft, ArrowRight, BedDouble, Check, CircleDollarSign, ClipboardCheck, DoorOpen, Hotel, ScrollText, Send, Sparkles } from 'lucide-react'
+import { Button, Card, ConfirmModal, ErrorNote, Input } from '../../components/ui'
 import { Breadcrumb } from '../../components/shared'
-import { SetupBadge } from '../../components/admin/SetupPrompt'
+import { SampleBadge, SetupBadge } from '../../components/admin/SetupPrompt'
 import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 import { oneUnitPerType } from '../../lib/admin-api'
 import { useUpdateRoomType } from '../../lib/admin-queries'
-import { hotelQuery, useSetSetupStep, useSubmitForReview } from '../../lib/content-queries'
+import { hotelQuery, useResolveSamples, useSetSetupStep, useSubmitForReview } from '../../lib/content-queries'
 import { useStaffPermissions } from '../../lib/permissions'
 import { toast } from '../../lib/toast'
-import type { ContentHotelDetail, ContentRoomType, SetupProblem, SetupStep } from '../../lib/types'
+import type { ContentHotelDetail, ContentRoomType, SampleCounts, SetupProblem, SetupStep } from '../../lib/types'
 import { cn, money } from '../../lib/utils'
-import { DetailsCard, PoliciesCard, RoomTypesCard } from './hotel-detail'
+import { DetailsCard, PoliciesCard, RoomTypesCard, ServicesCard } from './hotel-detail'
 
 const routeApi = getRouteApi('/dashboard/hotels/$hotelId/setup')
 
@@ -104,6 +104,8 @@ export function HotelSetupPage() {
         )}
       </Card>
 
+      {setup.samples && <SampleDataPanel hotel={hotel} samples={setup.samples} canEdit={canEdit} />}
+
       {!canEdit && <ViewOnlyNote>You can follow the setup but not change it: that's for the property's owners and managers.</ViewOnlyNote>}
       <fieldset disabled={!canEdit} className="min-w-0 space-y-6">
         {step === 1 && <DetailsCard hotel={hotel} canToggle={false} wizard />}
@@ -113,6 +115,7 @@ export function HotelSetupPage() {
           : <RoomTypesCard hotel={hotel} mode="rooms" />)}
         {step === 4 && <>
           <PricesCard hotel={hotel} />
+          <ServicesCard hotel={hotel} />
           <PoliciesCard hotelId={hotel.id} currency={hotel.currency} settings={hotel.settings} sections={['fees', 'payments']} title="Child fees, tax and payment" />
         </>}
         {step === 5 && <PoliciesCard hotelId={hotel.id} currency={hotel.currency} settings={hotel.settings} sections={['rules', 'refunds', 'policy']} title="Check-in, check-out and cancellation" />}
@@ -124,6 +127,52 @@ export function HotelSetupPage() {
         {step < 6 && <Button onClick={() => go((step + 1) as SetupStep)}>{step === 5 ? 'Review' : 'Next'} <ArrowRight className="size-4" /></Button>}
       </div>
       <p className="text-center text-xs text-subtle">Save each form before moving on. Your progress is kept: you can leave and come back.</p>
+    </div>
+  )
+}
+
+/**
+ * Stage 18.12: a new property starts with sample rooms, prices, extras and a cancellation policy so the steps aren't
+ * empty. Each one stays marked until the team edits it; this panel keeps the rest as they are or removes them.
+ */
+function SampleDataPanel({ hotel, samples, canEdit }: { hotel: ContentHotelDetail; samples: SampleCounts; canEdit: boolean }) {
+  const resolve = useResolveSamples()
+  const [confirm, setConfirm] = useState(false)
+  const left = [
+    samples.roomTypes && `${samples.roomTypes} room type${samples.roomTypes === 1 ? '' : 's'}`,
+    samples.rooms && samples.rooms !== samples.roomTypes && `${samples.rooms} room${samples.rooms === 1 ? '' : 's'}`,
+    samples.services && `${samples.services} extra${samples.services === 1 ? '' : 's'}`,
+    samples.policy && 'the cancellation policy',
+  ].filter(Boolean) as string[]
+  if (left.length === 0) return null
+  const run = (action: 'keep' | 'remove') => resolve.mutate({ hotelId: hotel.id, action }, {
+    onSuccess: () => {
+      setConfirm(false)
+      toast.success(action === 'keep' ? 'The samples are now yours' : 'Sample data removed',
+        { description: action === 'keep' ? 'You can still change any of them.' : 'Add your own room types, rooms and extras in the steps.' })
+    },
+    onError: (err) => toast.fromError(err, 'Could not change the sample data'),
+  })
+  return (
+    <div className="flex flex-col gap-4 rounded-[28px] border border-accent/30 bg-accent-soft p-5 sm:flex-row sm:items-center">
+      <Sparkles className="size-5 shrink-0 text-accent" />
+      <div className="min-w-0 flex-1 text-sm">
+        <p className="font-semibold text-strong">We've added sample data to get you started</p>
+        <p className="mt-0.5 text-text">
+          Still a sample: {left.join(', ')}. Edit each one to match {hotel.name} (marked <SampleBadge />), or keep or remove the rest
+          here. Guests never see samples: the property can't be submitted until they're checked.
+        </p>
+      </div>
+      {canEdit && (
+        <div className="flex shrink-0 flex-wrap gap-2">
+          <Button size="sm" variant="outline" loading={resolve.isPending && resolve.variables?.action === 'keep'} disabled={resolve.isPending}
+            onClick={() => run('keep')}>Keep as they are</Button>
+          <Button size="sm" variant="ghost" disabled={resolve.isPending} onClick={() => setConfirm(true)}>Remove samples</Button>
+        </div>
+      )}
+      <ConfirmModal open={confirm} title="Remove the sample data?" confirmLabel="Remove samples" loading={resolve.isPending}
+        message={`This deletes ${left.join(', ')} that you haven't edited. Anything you've changed stays.`}
+        onConfirm={() => run('remove')} onClose={() => setConfirm(false)} />
     </div>
   )
 }
@@ -154,7 +203,7 @@ function PriceRow({ type, currency }: { type: ContentRoomType; currency: string 
   return (
     <li>
       <form onSubmit={save} className="flex flex-wrap items-center gap-3 px-4 py-3">
-        <span className="min-w-0 flex-1 font-medium text-text">{type.name}{type.isActive === false && <span className="ml-2 text-xs text-subtle">(switched off)</span>}</span>
+        <span className="min-w-0 flex-1 font-medium text-text">{type.name}{type.isSample && <SampleBadge className="ml-2" />}{type.isActive === false && <span className="ml-2 text-xs text-subtle">(switched off)</span>}</span>
         <label className="sr-only" htmlFor={`price-${type.id}`}>Nightly rate for {type.name}</label>
         <Input id={`price-${type.id}`} type="number" min={0.01} step="0.01" value={price} onChange={(e) => setPrice(e.target.value)} className="w-36" />
         <Button type="submit" size="sm" variant={changed ? 'primary' : 'outline'} disabled={!changed} loading={update.isPending}>Save</Button>

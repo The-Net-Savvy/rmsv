@@ -18,7 +18,7 @@ import {
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
 import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
-import { SetupBadge, SetupPrompt } from '../../components/admin/SetupPrompt'
+import { SampleBadge, SetupBadge, SetupPrompt } from '../../components/admin/SetupPrompt'
 import { toast } from '../../lib/toast'
 import {
   SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
@@ -296,7 +296,7 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
 
 /* ------------------------------------------------------------------ services */
 
-function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
+export function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
   const [editing, setEditing] = useState<HotelService | 'new' | null>(null)
   const [deleting, setDeleting] = useState<HotelService | null>(null)
   const update = useUpdateService()
@@ -314,7 +314,7 @@ function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
           {hotel.services.map((s) => (
             <li key={s.id} className="flex flex-wrap items-center gap-3 py-3">
               <div className="min-w-0 flex-1">
-                <p className={cn('font-medium', s.isActive ? 'text-text' : 'text-subtle line-through')}>{s.name}</p>
+                <p className={cn('font-medium', s.isActive ? 'text-text' : 'text-subtle line-through')}>{s.name} {s.isSample && <SampleBadge className="ml-1" />}</p>
                 {s.description && <p className="truncate text-sm text-muted">{s.description}</p>}
               </div>
               <span className="text-sm font-semibold text-text">{money(Number(s.price), hotel.currency)} <span className="font-normal text-subtle">{SERVICE_PRICING_LABEL[s.pricing]}</span></span>
@@ -515,7 +515,7 @@ export function RoomTypesCard({ hotel, mode = 'all' }: { hotel: ContentHotelDeta
             <li key={t.id} className="flex flex-wrap items-center gap-3 px-4 py-3">
               <div className="min-w-0 flex-1">
                 <p className="font-medium text-text">
-                  {t.name} {t.isActive === false && <ToneBadge tone="neutral" className="ml-1">Switched off</ToneBadge>}
+                  {t.name} {t.isSample && <SampleBadge className="ml-1" />} {t.isActive === false && <ToneBadge tone="neutral" className="ml-1">Switched off</ToneBadge>}
                 </p>
                 <p className="text-xs text-subtle">
                   {money(Number(t.basePrice), hotel.currency)}/night · up to {t.maxAdults ?? '?'} adult{t.maxAdults === 1 ? '' : 's'}{t.maxChildren ? ` + ${t.maxChildren} ${t.maxChildren === 1 ? 'child' : 'children'}` : ''}{t.beds ? ` · ${t.beds}` : ''}
@@ -524,7 +524,7 @@ export function RoomTypesCard({ hotel, mode = 'all' }: { hotel: ContentHotelDeta
                   {unitsOf(t).map((r) => (
                     <Link key={r.id} to="/dashboard/rooms/$roomId" params={{ roomId: r.id }}
                       className={cn('rounded-lg px-2 py-0.5 font-medium', r.isActive === false ? 'bg-surface-3 text-subtle line-through' : 'bg-primary-soft text-primary hover:underline')}>
-                      {r.roomNumber ?? r.name}
+                      {r.roomNumber ?? r.name}{r.isSample && !t.isSample ? ' (sample)' : ''}
                     </Link>
                   ))}
                   {unitsOf(t).length === 0 && <span className="text-subtle">No rooms yet</span>}

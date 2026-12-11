@@ -36,6 +36,7 @@ export const useDeletePhoto = () => useHotelMutation((id: string) => content.del
 /** Stage 18.5: the setup wizard. */
 export const useSetSetupStep = () => useHotelMutation(({ hotelId, step }: { hotelId: string; step: SetupStep }) => content.setSetupStep(hotelId, step))
 export const useSubmitForReview = () => useHotelMutation((hotelId: string) => content.submitForReview(hotelId))
+export const useResolveSamples = () => useHotelMutation(({ hotelId, action }: { hotelId: string; action: 'keep' | 'remove' }) => content.resolveSamples(hotelId, action))
 
 function useLookupMutation<V>(fn: (v: V) => Promise<unknown>) {
   const qc = useQueryClient()
