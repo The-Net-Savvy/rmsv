@@ -127,6 +127,11 @@ plain text input). Never block a page because a key is missing.
   staff and guest pages to their own address (`hrefOn`); never hard-code another address. The server mirrors it with
   `ROOT_DOMAIN` (subdomain CORS, booking emails → `{slug}.`, staff emails → `app.`). Owner sign-up is the `owner_signup`
   setting (main admin); off, Postgres refuses owner accounts (`RVO05`). `npm run tenant:test` checks the resolver.
+  Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
+  `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
+  `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request
+  body (`POST /bookings/manage`, `/bookings/manage/cancel` → `booking_by_link`, `cancel_booking_by_link`; 404 unknown,
+  410 expired `RVT01`). Guest cancels share `app.guest_cancel`. Never put a token in a server URL or log it.
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

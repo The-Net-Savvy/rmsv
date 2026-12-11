@@ -58,6 +58,14 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
 
+## booking_links
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff see their hotels' booking links | SELECT | authenticated |
+
+Grants: none for anon/authenticated
+
 ## booking_services
 
 | Policy | Command | Roles |

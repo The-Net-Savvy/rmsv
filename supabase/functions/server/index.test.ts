@@ -552,3 +552,26 @@ Deno.test('site routing: GET /site/:slug turns away malformed addresses without 
     assertEquals((await res.json()).error, 'No property uses this address')
   }
 })
+
+Deno.test('manage links: emails open the booking from a fragment token; malformed tokens never reach the database', async () => {
+  const { renderEmail } = await import('./index.ts')
+  const booking = {
+    reference: 'RV-1A2B3C4D', references: ['RV-1A2B3C4D'], status: 'confirmed', payment_status: 'unpaid', payment_method: 'pay_at_hotel',
+    hotel: { name: 'Eko Bay', slug: 'eko-bay-suites', check_in_time: '14:00' }, room_type: { name: 'Business Room' }, check_in: '2027-02-10',
+    check_out: '2027-02-12', rooms: 1, total: 1000, currency: 'NGN', guest: { name: 'Ada' },
+  }
+  const token = 'ab'.repeat(32)
+  const mail = renderEmail('booking_confirmed', booking, {}, 'https://eko-bay-suites.rooms.test', token)
+  if (!mail.text.includes(`https://eko-bay-suites.rooms.test/manage#k=${token}`)) throw new Error(mail.text)
+  if (!mail.text.includes('View or cancel your booking') || mail.text.includes('@') || mail.text.includes('asked for this email')) throw new Error(mail.text)
+  const bad = renderEmail('booking_confirmed', booking, {}, 'https://x.test', 'not-a-token')
+  if (!bad.text.includes('https://x.test/booking/RV-1A2B3C4D')) throw new Error('a malformed token falls back to the lookup link')
+  const post = (path: string, body: unknown) => req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  for (const [path, body] of [['/bookings/manage', { token: 'short' }], ['/bookings/manage/cancel', {}], ['/bookings/manage', { token, email: 'a@b.co' }]] as const) {
+    const res = await post(path, body)
+    assertEquals(res.status, 400, `${path} ${JSON.stringify(body)}`)
+    // The manage routes answer (not /bookings/:reference/cancel, which would say "Booking references look like…").
+    const err = (await res.json()).error as string
+    if (!/link|Unknown field|not allowed/i.test(err)) throw new Error(`${path}: ${err}`)
+  }
+})

@@ -1,7 +1,7 @@
-import { useState, type FormEvent } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { CalendarDays, CheckCircle2, Clock, MapPin, Printer, ReceiptText, RotateCcw, Search, Users, XCircle } from 'lucide-react'
+import { CalendarDays, CheckCircle2, Clock, Link2Off, MapPin, Printer, ReceiptText, RotateCcw, Search, Users, XCircle } from 'lucide-react'
 import { Button, Card, ErrorNote, Field, Input, Modal } from '../../components/ui'
 import { Breadcrumb, LoadingSpinner } from '../../components/shared'
 import { useAuth } from '../../lib/auth'
@@ -109,7 +109,75 @@ export function BookingConfirmationPage() {
   return <Confirmation booking={data!} email={email} />
 }
 
-function Confirmation({ booking: b, email }: { booking: BookingConfirmation; email: string | null }) {
+/**
+ * Stage 18.7: "manage my booking" from the link in a booking email ({site}/manage#k=<token>). The token arrives in
+ * the URL fragment (never sent to a server), moves into this tab's storage and out of the address bar, and goes to
+ * the API in a request body. It opens that booking only: view, print and cancel. No email, no account needed.
+ */
+const MANAGE_KEY = 'roomsville:manage-token'
+/** The link's token; '' for a link that was cut off (a #k= that isn't 64 hex characters); null for none. */
+let lastTaken: string | null | undefined // the same answer again once the fragment is gone (StrictMode runs initializers twice)
+function takeManageToken(): string | null {
+  if (!window.location.hash && lastTaken !== undefined) return lastTaken
+  return (lastTaken = readManageToken())
+}
+function readManageToken(): string | null {
+  const raw = /(?:^#|&)k=([^&]*)/.exec(window.location.hash)?.[1]
+  if (raw !== undefined && !/^[0-9a-fA-F]{64}$/.test(raw)) {
+    try { sessionStorage.removeItem(MANAGE_KEY) } catch { /* ignore */ }
+    window.history.replaceState(window.history.state, '', window.location.pathname)
+    return ''
+  }
+  const fromHash = raw?.toLowerCase()
+  if (fromHash) {
+    try { sessionStorage.setItem(MANAGE_KEY, fromHash) } catch { /* private mode: keep it in memory only */ }
+    window.history.replaceState(window.history.state, '', window.location.pathname)
+    return fromHash
+  }
+  try { return sessionStorage.getItem(MANAGE_KEY) } catch { return null }
+}
+export const manageQuery = (token: string) => ({
+  queryKey: ['manage-booking', token] as const,
+  queryFn: () => holdApi.openBookingLink(token),
+  retry: (n: number, e: unknown) => !(e instanceof ApiRequestError && e.status >= 400 && e.status < 500) && n < 2,
+})
+
+export function ManageBookingPage() {
+  const [token, setToken] = useState(takeManageToken)
+  // Another link opened in this same tab changes only the #fragment: take that one instead.
+  useEffect(() => {
+    const onHash = () => { if (window.location.hash) setToken(takeManageToken()) }
+    onHash()
+    window.addEventListener('hashchange', onHash)
+    return () => window.removeEventListener('hashchange', onHash)
+  }, [])
+  const { data, error, isPending, refetch } = useQuery({ ...manageQuery(token ?? ''), enabled: !!token })
+
+  if (token && isPending) return <div className="grid min-h-[50vh] place-items-center"><LoadingSpinner label="Opening your booking" /></div>
+  if (!token || error) {
+    const status = error instanceof ApiRequestError ? error.status : null
+    const title = token === '' ? "This link isn't complete" : status === 410 ? 'This link has expired' : status === 0 ? "We couldn't open your booking" : "This link doesn't open a booking"
+    const text = token === '' ? 'Part of the link is missing. Copy the whole link from your booking email, or find your booking with its reference and email.'
+      : !token ? 'Open the link from your booking email again, or find your booking with its reference and email.'
+      : status === 0 ? "We couldn't reach Roomsville. Check your connection and try again." : (error as Error).message
+    return (
+      <Page crumb="Manage booking">
+        <Card className="mx-auto max-w-lg space-y-4 p-8">
+          <div className="space-y-2 text-center">
+            <span className="mx-auto grid size-12 place-items-center rounded-2xl bg-surface-2 text-muted"><Link2Off className="size-6" /></span>
+            <h1 className="text-2xl font-extrabold tracking-tight text-strong">{title}</h1>
+            <p className="text-muted">{text}</p>
+            {status === 0 && <Button variant="outline" onClick={() => refetch()}>Try again</Button>}
+          </div>
+          {status !== 0 && <LookupForm initialReference="" />}
+        </Card>
+      </Page>
+    )
+  }
+  return <Confirmation booking={data!} email={null} manageToken={token} />
+}
+
+function Confirmation({ booking: b, email, manageToken }: { booking: BookingConfirmation; email: string | null; manageToken?: string }) {
   const nights = nightsBetween(b.checkIn, b.checkOut)
   const cancelled = b.status === 'cancelled'
   return (
@@ -120,7 +188,9 @@ function Confirmation({ booking: b, email }: { booking: BookingConfirmation; ema
         <p className="text-muted">
           {b.references.length > 1 ? 'References' : 'Reference'}{' '}
           <span className="font-mono text-base font-bold text-strong">{b.references.join(', ')}</span>
-          {!cancelled && <> · Keep it: with <span className="font-medium text-text">{b.guest.email}</span> it opens this booking again</>}
+          {!cancelled && (manageToken
+            ? <> · Opened from your private booking link: keep that email to come back</>
+            : <> · Keep it: with <span className="font-medium text-text">{b.guest.email}</span> it opens this booking again</>)}
         </p>
       </Card>
 
@@ -155,7 +225,7 @@ function Confirmation({ booking: b, email }: { booking: BookingConfirmation; ema
             {b.hotel.cancellationPolicy && <p className="text-sm text-muted"><span className="font-medium text-text">Cancellation: </span>{b.hotel.cancellationPolicy}</p>}
           </Card>
 
-          <CancelCard booking={b} email={email} />
+          <CancelCard booking={b} email={email} manageToken={manageToken} />
 
           <div className="flex flex-wrap gap-3 print:hidden">
             <Button variant="outline" onClick={() => window.print()}><Printer className="size-4" /> Print</Button>
@@ -205,8 +275,8 @@ const fmtMoment = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekd
  * What cancelling would mean now, and the button. Gone once cancelled, checked in or past check-in time.
  * `inline` drops the card frame (the account's booking list); `onCancelled` lets that list refresh.
  */
-export function CancelCard({ booking: b, email, inline, onCancelled }: {
-  booking: BookingConfirmation; email: string | null; inline?: boolean; onCancelled?: (after: BookingConfirmation) => void
+export function CancelCard({ booking: b, email, manageToken, inline, onCancelled }: {
+  booking: BookingConfirmation; email: string | null; manageToken?: string; inline?: boolean; onCancelled?: (after: BookingConfirmation) => void
 }) {
   const qc = useQueryClient()
   const [open, setOpen] = useState(false)
@@ -229,8 +299,9 @@ export function CancelCard({ booking: b, email, inline, onCancelled }: {
     setBusy(true)
     setProblem(null)
     try {
-      const after = await holdApi.cancelBooking(b.reference, email)
-      qc.setQueryData(bookingQuery(b.reference, email).queryKey, after)
+      const after = manageToken ? await holdApi.cancelBookingByLink(manageToken) : await holdApi.cancelBooking(b.reference, email)
+      if (manageToken) qc.setQueryData(manageQuery(manageToken).queryKey, after)
+      else qc.setQueryData(bookingQuery(b.reference, email).queryKey, after)
       onCancelled?.(after)
       setOpen(false)
       const back = (after.refunds ?? []).reduce((s, r) => s + r.amount, 0)

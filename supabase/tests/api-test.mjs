@@ -8,6 +8,7 @@
 // Calls POST /seed (idempotent) and signs in as the seeded admin and guest.
 
 import { execSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 
 function stackEnv() {
   if (process.env.API_URL && process.env.ANON_KEY) return { API_URL: process.env.API_URL, ANON_KEY: process.env.ANON_KEY, SERVICE_KEY: process.env.SERVICE_ROLE_KEY }
@@ -788,6 +789,41 @@ if (payMode === 'simulated') {
     check('emails were queued and sent (or logged): confirmed, cancelled, refunded', kinds === 'booking_cancelled,booking_cancelled,booking_confirmed,booking_confirmed,refund_processed'
       && mails.every((m) => ['sent', 'logged'].includes(m.status) && m.to_email === 'api.tester@example.com'), JSON.stringify(mails))
   }
+}
+
+// --- Stage 18.7: "manage my booking" links ----------------------------------------------------------
+if (SERVICE_KEY) {
+  r = await call('/holds', { method: 'POST', json: holdBody(370, 372, 1, 'apitest-manage-1') })
+  r = await call(`/holds/${r.json.holdGroup}/checkout`, { method: 'POST', json: { clientId: 'apitest-manage-1', guest: guestBody } })
+  const m187 = r.json
+  check('18.7 fixture: a guest books without an account', r.status === 201 || r.status === 200, show(r))
+  await call('/admin/outbox/run', { method: 'POST', token: adminToken, json: {} })
+  const sent187 = await (await rest(`booking_links?booking_reference=eq.${m187.reference}&select=token_hash,expires_at`)).json()
+  check('18.7 sending the confirmation email issued a manage link (stored as a hash)', Array.isArray(sent187) && sent187.length >= 1
+    && /^[0-9a-f]{64}$/.test(sent187[0].token_hash), JSON.stringify(sent187).slice(0, 160))
+  // The token itself only exists in the email; issue one the way the server does to test the endpoints.
+  const issue = async () => (await rest('rpc/issue_booking_link', { method: 'POST', body: JSON.stringify({ p_reference: m187.reference }) })).json()
+  const t187 = await issue()
+  r = await fetch(`${API_URL}/rest/v1/rpc/issue_booking_link`, { method: 'POST', headers: { apikey: ANON_KEY, 'content-type': 'application/json' }, body: JSON.stringify({ p_reference: m187.reference }) })
+  check('18.7 guests cannot issue links through the REST API', r.status === 401 || r.status === 403 || r.status === 404, String(r.status))
+  r = await call('/bookings/manage', { method: 'POST', json: { token: t187 } })
+  check('18.7 POST /bookings/manage opens the booking from the link alone', r.status === 200 && r.json.reference === m187.reference
+    && r.json.cancellation?.canCancel === true, show(r))
+  r = await call('/bookings/manage', { method: 'POST', json: { token: 'f'.repeat(64) } })
+  check('18.7 … a link that was never issued → 404', isErr(r, 404, /isn't valid/), show(r))
+  r = await call('/bookings/manage', { method: 'POST', json: { token: 'abc' } })
+  check('18.7 … a cut-off link → 400', isErr(r, 400, /isn't complete/), show(r))
+  const old187 = await issue()
+  await rest(`booking_links?token_hash=eq.${createHash('sha256').update(old187).digest('hex')}`, { method: 'PATCH', body: JSON.stringify({ expires_at: new Date(Date.now() - 60_000).toISOString() }) })
+  r = await call('/bookings/manage', { method: 'POST', json: { token: old187 } })
+  check('18.7 … an expired link → 410 saying so', isErr(r, 410, /expired/), show(r))
+  r = await call('/bookings/manage/cancel', { method: 'POST', json: { token: t187 } })
+  check('18.7 POST /bookings/manage/cancel cancels from the link', r.status === 200 && r.json.status === 'cancelled' && r.json.alreadyCancelled === false
+    && r.json.cancelledBy === 'guest', show(r))
+  r = await call('/bookings/manage/cancel', { method: 'POST', json: { token: t187 } })
+  check('18.7 … again → alreadyCancelled', r.status === 200 && r.json.alreadyCancelled === true, show(r))
+  r = await call('/bookings/manage', { method: 'POST', json: { token: t187 } })
+  check('18.7 … and the link still shows the (now cancelled) booking', r.status === 200 && r.json.status === 'cancelled', show(r))
 }
 
 // --- Stage 11: the guest's own area --------------------------------------------------------------
