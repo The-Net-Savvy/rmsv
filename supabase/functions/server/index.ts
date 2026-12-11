@@ -15,7 +15,8 @@ import { Hono, type Context } from 'hono'
 import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
-export const VERSION = '0.15.0'
+/** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
+export const VERSION = '0.18.1'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -290,9 +291,24 @@ app.notFound((c) => c.json({ error: `No such endpoint: ${c.req.method} ${new URL
 
 // --- health ----------------------------------------------------------------
 
+/**
+ * Is the API up, which function version runs, and which migration the database has reached (Stage 16).
+ * The admin client because deployment_info is server-only: it returns only a migration version and a count.
+ */
 app.get('/health', async (c) => {
-  const db = await admin.from('reservation_statuses').select('id', { count: 'exact', head: true })
-  return c.json({ status: db.error ? 'degraded' : 'ok', version: VERSION, database: db.error ? 'unreachable' : 'ok' }, db.error ? 503 : 200)
+  const [db, info] = await Promise.all([
+    admin.from('reservation_statuses').select('id', { count: 'exact', head: true }),
+    admin.rpc('deployment_info'),
+  ])
+  const migration = info.error ? null : (info.data as { latest_migration: string | null; migrations: number | null } | null)
+  return c.json({
+    status: db.error ? 'degraded' : 'ok',
+    version: VERSION,
+    database: db.error ? 'unreachable' : 'ok',
+    // null when the database predates Stage 16 (deployment_info missing): push the migrations.
+    migration: migration?.latest_migration ?? null,
+    migrations: migration?.migrations ?? null,
+  }, db.error ? 503 : 200)
 })
 
 // --- who am I --------------------------------------------------------------

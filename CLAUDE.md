@@ -180,6 +180,12 @@ plain text input). Never block a page because a key is missing.
 - Experiments run against a separate test Supabase project. Never push migrations,
   functions or secrets to production without the owner's explicit approval.
 
+### Environments (Stage 16)
+- Three environments: local, a disposable test project, production (`docs/DEPLOYMENT.md`). One gitignored file each:
+  `.env.local`, `.env.test.local`, `.env.production.local`. Releases follow `docs/RELEASE_CHECKLIST.md`.
+- `GET /server/health` reports the function `VERSION` and the newest applied migration (`deployment_info`, service
+  role only). Bump `VERSION` with every function change; `npm run env:check` compares both with the checkout.
+
 ### Edge Function (`supabase/functions/server/index.ts`)
 - One Hono app under `/server`. Add endpoints there; reuse `verifyUserToken`,
   `getUserRole`, `requireUser`, the param validators and `must()`/`fromDb()`.
@@ -231,7 +237,7 @@ Stages, in order (one per branch):
 13. Notifications (Realtime)
 14. Admin panel: KPIs, bookings, guests, hotels, rooms, staff roles, earnings, settings
 15. Brand and content CMS
-16. Environments and deployment (paused after the Vercel config; resumes after Stage 18)
+16. Environments and deployment: `docs/DEPLOYMENT.md`, `docs/RELEASE_CHECKLIST.md`, `npm run env:check`
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
