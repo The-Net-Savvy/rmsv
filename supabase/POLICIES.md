@@ -241,6 +241,14 @@ Grants: **authenticated**: DELETE
 
 Grants: **authenticated**: SELECT
 
+## property_status_events
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff see their properties' status history | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## refunds
 
 | Policy | Command | Roles |

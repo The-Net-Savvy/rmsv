@@ -2183,6 +2183,89 @@ w187 = await attempt('anon', null, `select cancel_booking($1, $2) b`, [b187.refe
 check('… and still cancels with it (rolled back here)', w187.ok && w187.rows[0].b.status === 'cancelled', w187.message)
 check('the booking itself is unchanged after those rolled-back cancels', (await one(`select status_id from bookings where reference = $1`, [b187.reference])).status_id === 2)
 
+// --- Stage 18.8: the super-admin panel ---------------------------------------------------------------
+const hist188 = async (id) => (await db.query(`select from_status, to_status, reason, actor_id from property_status_events where hotel_id = $1 order by created_at desc`, [id])).rows
+check('18.8 every property has a status history (where it stood when the history began)',
+  (await one(`select count(*)::int n from hotels h where not exists (select 1 from property_status_events e where e.hotel_id = h.id)`)).n === 0)
+let w188 = await attempt('authenticated', owner184, `select hotel_id from property_status_events`)
+check("18.8 … owners read their own property's history, nobody else's", w188.ok && w188.rows.length > 0 && w188.rows.every((r) => r.hotel_id === hotel184), JSON.stringify(w188).slice(0, 200))
+w188 = await attempt('authenticated', U.ekoAdmin, `select count(*)::int n from property_status_events where hotel_id = $1`, [hotel184])
+check('18.8 … staff of another organization see none of it', w188.ok && w188.rows[0].n === 0, JSON.stringify(w188))
+w188 = await attempt('anon', null, `select count(*) from property_status_events`)
+check('18.8 … guests see none of it', !w188.ok && w188.code === '42501', w188.code)
+w188 = await attempt('authenticated', U.main, `insert into property_status_events (hotel_id, to_status) values ($1, 'active')`, [hotel184])
+check('18.8 … and nobody writes it by hand (only the trigger)', !w188.ok && w188.code === '42501', w188.code)
+
+const overview188 = async (uid, role = 'authenticated') => attempt(role, uid, `select admin_platform_overview() o`)
+w188 = await overview188(U.main)
+const ov188 = w188.rows?.[0]?.o
+const orgOf188 = ov188?.organizations?.find((o) => o.properties.some((p) => p.id === hotel184))
+const p188 = orgOf188?.properties.find((p) => p.id === hotel184)
+check('18.8 admin_platform_overview: every organization with its owner and properties', w188.ok && ov188.organizations.length === (await one(`select count(*)::int n from organizations`)).n
+  && orgOf188?.owner?.id === owner184 && !!orgOf188.owner.email && orgOf188.members >= 1, JSON.stringify(orgOf188)?.slice(0, 300))
+check('18.8 … with counts: properties by status and those awaiting review', ov188?.totals.properties === (await one(`select count(*)::int n from hotels`)).n && ov188.totals.awaiting_review >= 1
+  && ov188.totals.active + ov188.totals.pending + ov188.totals.suspended === ov188.totals.properties && typeof ov188.totals.bookings_30d === 'number', JSON.stringify(ov188?.totals))
+check('18.8 … a submitted, finished property shows as ready (submitted, nothing missing, a room)', p188?.status === 'pending' && !!p188.submitted_at && p188.problems === 0 && p188.rooms === 1, JSON.stringify(p188))
+w188 = await overview188(owner184)
+check("18.8 … owners can't see the whole platform", !w188.ok && w188.code === '42501', w188.code)
+w188 = await overview188(null, 'anon')
+check('18.8 … nor can guests', !w188.ok && w188.code === '42501', w188.code)
+
+const set188 = async (uid, hotel, status, reason = null) => keep12('authenticated', uid, `select admin_set_property_status($1, $2, $3) r`, [hotel, status, reason])
+const inbox188 = async (kind) => (await one(`select count(*)::int n from notifications where user_id = $1 and kind = $2 and hotel_id = $3`, [owner184, kind, hotel184])).n
+w188 = await set188(owner184, hotel184, 'active')
+check('18.8 owners cannot approve their own property', !w188.ok && w188.code === '42501', w188.code)
+w188 = await set188(U.ekoAdmin, hotel184, 'active')
+check('18.8 … nor can other staff', !w188.ok && w188.code === '42501', w188.code)
+w188 = await attempt('anon', null, `select admin_set_property_status($1, 'active')`, [hotel184])
+check('18.8 … nor guests', !w188.ok && w188.code === '42501', w188.code)
+w188 = await set188(U.main, '00000000-0000-4000-8000-00000000dead', 'active')
+check('18.8 an unknown property → not found', !w188.ok && w188.code === 'P0002', w188.code)
+w188 = await set188(U.main, hotel184, 'pending')
+check('18.8 … and only active or suspended can be chosen', !w188.ok && w188.code === '22023', w188.code)
+
+const org184 = (await one(`select organization_id o from hotels where id = $1`, [hotel184])).o
+const fresh188 = (await one(`insert into hotels (name, slug, city, country, organization_id, is_active) values ('Draft Inn', 'draft-inn-188', 'Lagos', 'Nigeria', $1, false) returning id`, [org184])).id
+w188 = await set188(U.main, fresh188, 'active')
+check("18.8 approving a property its team hasn't submitted → RVO07", !w188.ok && w188.code === 'RVO07', w188.message)
+await db.query(`update hotel_setup set submitted_at = now() where hotel_id = $1`, [fresh188])
+w188 = await set188(U.main, fresh188, 'active')
+check('18.8 … nor one that is unfinished (RVO03, naming what is missing)', !w188.ok && w188.code === 'RVO03' && /room type/.test(w188.message), w188.message)
+w188 = await set188(U.main, fresh188, 'suspended', 'Spam')
+check("18.8 … and a pending property can't be suspended (only live ones) → RVO06", !w188.ok && w188.code === 'RVO06', w188.code)
+await db.query(`delete from hotels where id = $1`, [fresh188])
+
+w188 = await set188(U.main, hotel184, 'active')
+let h188 = await one(`select status, is_active from hotels where id = $1`, [hotel184])
+check('18.8 the super admin approves a submitted, finished property: live and bookable', w188.ok && w188.rows[0].r.status === 'active' && h188.status === 'active' && h188.is_active === true, JSON.stringify([w188, h188]))
+check('18.8 … the change is in its history, with who made it', (await hist188(hotel184))[0]?.to_status === 'active' && (await hist188(hotel184))[0]?.from_status === 'pending'
+  && (await hist188(hotel184))[0]?.actor_id === U.main, JSON.stringify((await hist188(hotel184))[0]))
+check('18.8 … and the owner is told it is approved', (await inbox188('property_approved')) === 1)
+w188 = await set188(U.main, hotel184, 'active')
+check('18.8 approving again → RVO06 (already active)', !w188.ok && w188.code === 'RVO06', w188.code)
+
+w188 = await set188(U.main, hotel184, 'suspended')
+check('18.8 suspending needs a reason (the owners see it)', !w188.ok && w188.code === '22023', w188.code)
+w188 = await set188(U.main, hotel184, 'suspended', 'x'.repeat(501))
+check('18.8 … of at most 500 characters', !w188.ok && w188.code === '22023', w188.code)
+await db.query(`update hotels set is_featured = true where id = $1`, [hotel184])
+w188 = await set188(U.main, hotel184, 'suspended', '  Guests reported the wrong address.  ')
+h188 = await one(`select status, is_active, is_featured from hotels where id = $1`, [hotel184])
+check('18.8 the super admin suspends a live property: hidden, unbookable, no longer featured', w188.ok && h188.status === 'suspended' && !h188.is_active && !h188.is_featured, JSON.stringify(h188))
+check('18.8 … the reason is kept (trimmed) in its history', (await hist188(hotel184))[0]?.reason === 'Guests reported the wrong address.', JSON.stringify((await hist188(hotel184))[0]))
+const sus188 = await one(`select body from notifications where user_id = $1 and kind = 'property_suspended' and hotel_id = $2`, [owner184, hotel184])
+check('18.8 … and the owner is told why', /wrong address/.test(sus188?.body ?? ''), JSON.stringify(sus188))
+w188 = await set188(U.main, hotel184, 'active')
+check('18.8 the super admin reactivates it', w188.ok && (await one(`select status from hotels where id = $1`, [hotel184])).status === 'active'
+  && (await hist188(hotel184))[0]?.reason === null && (await inbox188('property_reactivated')) === 1, JSON.stringify(w188))
+await set188(U.main, hotel184, 'suspended', 'Second time')
+check('18.8 … a second suspension tells the owner again (each change is its own notification)', (await inbox188('property_suspended')) === 2)
+await set188(U.main, hotel184, 'active')
+await keep12('authenticated', U.main, `update hotels set is_active = false where id = $1`, [hotel184])
+check("18.8 the main admin's Active switch is logged too (no reason)", (await hist188(hotel184))[0]?.to_status === 'suspended' && (await hist188(hotel184))[0]?.reason === null,
+  JSON.stringify((await hist188(hotel184))[0]))
+await db.query(`update hotels set status = 'active' where id = $1`, [hotel184])
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -2208,6 +2291,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'site_status',
   // Stage 18.7: the manage-booking link (the token is the key; 244 random bits, stored only as a hash)
   'booking_by_link', 'cancel_booking_by_link',
+  // Stage 18.8: the super-admin panel (each checks app.is_super_admin itself)
+  'admin_platform_overview', 'admin_set_property_status',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace

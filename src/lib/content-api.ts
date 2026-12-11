@@ -10,7 +10,7 @@ import { IMG } from './seed'
 import { isSupabaseConfigured } from './supabase'
 import type {
   Amenity, AmenityInput, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
-  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, Room, RoomPhoto, ServiceInput, SetupProblem, SetupStep,
+  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, PropertyStatus, Room, RoomPhoto, ServiceInput, SetupProblem, SetupStep,
 } from './types'
 import { demoNotifyMainAdmins } from './demo-notifications'
 import { demoHoldIsLive, readDemoHolds } from './demo-holds'
@@ -58,6 +58,40 @@ export const slugify = (s: string) =>
 export interface DemoHotel extends Omit<ContentHotel, 'settings' | 'unitCount'> {
   /** Rooms in the demo dashboard whose `location` belongs to this hotel. */
   locations: string[]
+  /** Stage 18.8: set once the status is moved (older demo hotels derive it: see demoStatus). */
+  status?: PropertyStatus
+  /** Stage 18.8: status changes, newest first (Postgres: property_status_events). */
+  statusLog?: DemoStatusChange[]
+  /** Stage 18.8: the organization a signed-up property belongs to (none = the demo organization). */
+  organizationId?: string
+  createdAt?: string
+}
+export interface DemoStatusChange { from: PropertyStatus | null; to: PropertyStatus; reason: string | null; at: string }
+
+/** A demo hotel's status: live, being set up (it has a setup wizard) or switched off. */
+export const demoStatus = (h: Pick<DemoHotel, 'status' | 'isActive' | 'setup'>): PropertyStatus =>
+  h.status ?? (h.isActive ? 'active' : h.setup ? 'pending' : 'suspended')
+
+/** Move a demo property's status as the hotel_tenancy trigger does (rules live in platform-api). */
+export function demoWriteStatus(id: string, to: PropertyStatus, reason: string | null) {
+  const db = loadContent()
+  const h = findHotel(db, id)
+  applyStatus(h, to, reason)
+  saveContent(db)
+  return h
+}
+function applyStatus(h: DemoHotel, to: PropertyStatus, reason: string | null) {
+  const from = demoStatus(h)
+  if (from === to) return
+  h.status = to
+  h.isActive = to === 'active'
+  if (!h.isActive) h.isFeatured = false
+  h.statusLog = [{ from, to, reason, at: new Date().toISOString() }, ...(h.statusLog ?? [])].slice(0, 50)
+}
+/** What still stops a demo property going live (the panel counts them). */
+export function demoProblemsFor(id: string): SetupProblem[] {
+  const db = loadContent()
+  return demoSetupProblems(db, findHotel(db, id))
 }
 interface ContentDb {
   hotels: DemoHotel[]
@@ -200,13 +234,14 @@ function saveContent(db: ContentDb) {
 export function resetDemoContent() { saveContent(freshContent()) }
 
 /** Demo owner signup (Stage 18.4): the new property waits, inactive, for the main admin to approve it. */
-export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string }) {
+export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string; organizationId?: string }) {
   const db = loadContent()
   if (db.hotels.some((h) => h.slug === p.slug)) throw new Error('That address is already taken: choose another')
   const id = `h-${uid()}`
   // Its own location, so room types added in the wizard belong to it; a wizard from step 1.
   db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, starRating: null, isActive: false,
-    locations: [p.name], setup: { step: 1, submittedAt: null } }))
+    locations: [p.name], setup: { step: 1, submittedAt: null }, status: 'pending', organizationId: p.organizationId, createdAt: new Date().toISOString(),
+    statusLog: [{ from: null, to: 'pending', reason: null, at: new Date().toISOString() }] }))
   db.settings[id] = settings({})
   saveContent(db)
   return id
@@ -254,7 +289,7 @@ function demoSetupProblems(db: ContentDb, h: DemoHotel): SetupProblem[] {
 }
 function demoSetup(db: ContentDb, h: DemoHotel): HotelSetup | null {
   if (!h.setup) return null
-  return { ...h.setup, status: h.isActive ? 'active' : 'pending', problems: demoSetupProblems(db, h) }
+  return { ...h.setup, status: demoStatus(h), problems: demoSetupProblems(db, h) }
 }
 
 function findHotel(db: ContentDb, id: string) {
@@ -333,7 +368,12 @@ const localContent: ContentApi = {
     }
     if (patch.isActive === false) next.isFeatured = false
     if (next.isFeatured && !next.isActive) throw new Error('Activate the hotel before featuring it.')
+    const switched = patch.isActive !== undefined && patch.isActive !== h.isActive
+    const to: PropertyStatus = patch.isActive ? 'active' : demoStatus(h) === 'pending' ? 'pending' : 'suspended'
+    delete (next as Partial<DemoHotel>).isActive
     Object.assign(h, next)
+    // The Active switch moves the status too (as hotel_tenancy does), and the change is logged.
+    if (switched) applyStatus(h, to, null)
     saveContent(db)
     return latency(demoHotel(db, h))
   },
@@ -491,7 +531,7 @@ const localContent: ContentApi = {
     const db = loadContent()
     const h = findHotel(db, hotelId)
     if (!h.setup) throw new Error('This property has no setup to submit')
-    if (h.isActive) throw new Error('This property is already active')
+    if (demoStatus(h) !== 'pending') throw new Error(`This property is already ${demoStatus(h)}`)
     const problems = demoSetupProblems(db, h)
     if (problems.length) throw new Error(`Not ready yet: ${problems.map((p) => p.message).join('; ')}`)
     if (!h.setup.submittedAt) {

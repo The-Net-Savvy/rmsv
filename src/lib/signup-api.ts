@@ -7,6 +7,7 @@
 import { latency } from './api'
 import { readDemoSettings } from './demo-admin'
 import { demoAddPendingHotel, demoCatalog } from './content-api'
+import { demoRecordOrganization } from './platform-api'
 import { logDemoEmail } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
@@ -94,7 +95,9 @@ export async function signUpOwner(f: OwnerSignupInput): Promise<OwnerSignupResul
   }
   await latency(null)
   if (readDemoSettings().ownerSignup === 'off') throw new ApiRequestError(403, 'Hotel sign-ups are closed on this site')
-  demoAddPendingHotel({ name: body.propertyName, slug: body.slug, city: body.city, country: body.country, currency: body.currency })
+  if (demoCatalog().hotels.some((h) => h.slug === body.slug)) throw new ApiRequestError(409, 'That address is already taken: choose another')
+  const organizationId = demoRecordOrganization({ name: body.organizationName ?? body.propertyName, ownerName: body.fullName, ownerEmail: body.email })
+  demoAddPendingHotel({ name: body.propertyName, slug: body.slug, city: body.city, country: body.country, currency: body.currency, organizationId })
   logDemoEmail(body.email, 'Confirm your email to finish signing up', [
     `Hi ${body.fullName},`, '',
     `Thanks for signing up ${body.propertyName} (${body.organizationName ?? body.propertyName}).`,

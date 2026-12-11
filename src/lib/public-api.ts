@@ -5,7 +5,7 @@
  */
 import { demoRoomBlocked } from './demo-admin'
 import { latency, localDb } from './api'
-import { demoCatalog, type DemoHotel } from './content-api'
+import { demoCatalog, demoStatus, type DemoHotel } from './content-api'
 import { ApiRequestError, fetchAPI } from './http'
 import { stayProblem } from './search'
 import { isSupabaseConfigured } from './supabase'
@@ -119,8 +119,7 @@ const localPublic: PublicApi = {
     await latency(null)
     const h = demoCatalog().hotels.find((x) => x.slug === slug.toLowerCase())
     if (!h) throw new ApiRequestError(404, 'No property uses this address')
-    // Demo hotels have no status column: live, being set up (a setup wizard) or switched off.
-    return { slug: h.slug, name: h.name, status: h.isActive ? 'active' : h.setup ? 'pending' : 'suspended' }
+    return { slug: h.slug, name: h.name, status: demoStatus(h) }
   },
   async searchHotels(q) {
     checkStay(q.stay)

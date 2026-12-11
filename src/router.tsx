@@ -50,6 +50,7 @@ import { StaffNotificationsPage } from './routes/dashboard/notifications'
 import { EarningsPage } from './routes/dashboard/earnings'
 import { TeamPage } from './routes/dashboard/team'
 import { SettingsPage as PlatformSettingsPage } from './routes/dashboard/settings'
+import { PlatformPage, platformQuery } from './routes/dashboard/platform'
 import { AcceptInvitePage } from './routes/auth/accept-invite'
 import { ContentPage } from './routes/public/content'
 import { BlogIndexPage, BlogPostPage } from './routes/public/blog'
@@ -270,6 +271,9 @@ const dashboardRoute = createRoute({
     await staffOnly({ location })
     await staffAuth.ready()
     if (!staffAuth.user) throw redirect({ to: '/admin/login' })
+    // Stage 18.8: admin.<root> is the super admin's address; hotel staff work on app.<root>.
+    if (site.kind === 'admin' && staffAuth.user.role !== 'main_admin') return leaveFor('app', location.href)
+    if (site.kind === 'admin' && location.pathname.replace(/\/$/, '') === '/dashboard') throw redirect({ to: '/dashboard/platform' })
   },
   component: DashboardLayout,
 })
@@ -428,6 +432,17 @@ const acceptInviteRoute = createRoute({
   component: AcceptInvitePage,
 })
 
+/** Stage 18.8: the super-admin panel (main admin only; the admin.<root> address opens on it). */
+const platformRoute = createRoute({
+  getParentRoute: () => dashboardRoute,
+  path: '/platform',
+  beforeLoad: () => {
+    if (staffAuth.user?.role !== 'main_admin') throw redirect({ to: '/dashboard' })
+  },
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(platformQuery()),
+  component: PlatformPage,
+})
+
 const designRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/design',
@@ -449,7 +464,7 @@ const routeTree = rootRoute.addChildren([
   adminBrandContentRoute,
   dashboardRoute.addChildren([
     overviewRoute, roomsRoute, roomDetailRoute, bookingsRoute, guestsRoute, hotelsRoute, hotelDetailRoute, hotelSetupRoute, reviewsRoute, staffNotificationsRoute, lookupsRoute, designRoute,
-    earningsRoute, teamRoute, platformSettingsRoute, brandContentRoute,
+    earningsRoute, teamRoute, platformSettingsRoute, brandContentRoute, platformRoute,
   ]),
 ])
 

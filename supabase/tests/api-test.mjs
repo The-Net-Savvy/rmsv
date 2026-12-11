@@ -826,6 +826,44 @@ if (SERVICE_KEY) {
   check('18.7 … and the link still shows the (now cancelled) booking', r.status === 200 && r.json.status === 'cancelled', show(r))
 }
 
+// --- Stage 18.8: the super-admin panel ----------------------------------------------------------------
+r = await call('/admin/platform')
+check('18.8 GET /admin/platform needs a staff session → 401', isErr(r, 401), show(r))
+r = await call('/admin/platform', { token: guestToken })
+check('18.8 … guests → 403', isErr(r, 403), show(r))
+r = await call('/admin/platform', { token: adminToken })
+const eko188 = r.json?.organizations?.flatMap((o) => o.properties).find((p) => p.slug === 'eko-bay-suites')
+check('18.8 GET /admin/platform (super admin): organizations, owners, properties and counts, in camelCase', r.status === 200
+  && Array.isArray(r.json.organizations) && typeof r.json.totals?.awaitingReview === 'number' && typeof r.json.totals?.bookings30d === 'number'
+  && eko188?.status === 'active' && typeof eko188.bookings30d === 'number' && 'lastChange' in eko188, show(r))
+r = await call('/admin/properties/not-a-uuid/status', { method: 'POST', token: adminToken, json: { status: 'active' } })
+check('18.8 POST /admin/properties/:id/status: a bad id → 400', isErr(r, 400, /UUID/), show(r))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'pending' } })
+check('18.8 … only active or suspended → 400', isErr(r, 400, /status/), show(r))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'suspended', why: 'x' } })
+check('18.8 … unknown fields → 400', isErr(r, 400), show(r))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: guestToken, json: { status: 'suspended', reason: 'x' } })
+check('18.8 … guests → 403', isErr(r, 403), show(r))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'active' } })
+check('18.8 … approving a live property → 409', isErr(r, 409, /already active/), show(r))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'suspended' } })
+check('18.8 … suspending without a reason → 400', isErr(r, 400, /why/i), show(r))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'suspended', reason: 'API test: paused for a check' } })
+check('18.8 the super admin suspends a property', r.status === 200 && r.json.status === 'suspended' && r.json.isActive === false && r.json.reason === 'API test: paused for a check', show(r))
+r = await call('/site/eko-bay-suites')
+check('18.8 … its address now says it is paused', r.status === 200 && r.json.status === 'suspended', show(r))
+r = await call('/hotels/eko-bay-suites')
+check('18.8 … and guests can no longer open it', r.status === 404, show(r))
+r = await call('/admin/platform', { token: adminToken })
+const eko188b = r.json?.organizations?.flatMap((o) => o.properties).find((p) => p.slug === 'eko-bay-suites')
+check('18.8 … the panel shows why', eko188b?.status === 'suspended' && eko188b.lastChange?.reason === 'API test: paused for a check', JSON.stringify(eko188b?.lastChange))
+r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'active' } })
+check('18.8 the super admin reactivates it', r.status === 200 && r.json.status === 'active' && r.json.isActive === true, show(r))
+r = await call('/hotels/eko-bay-suites')
+check('18.8 … and guests can book it again', r.status === 200, show(r))
+// Suspending un-features a hotel (reactivating doesn't feature it again): put the seed back.
+await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { isFeatured: true } })
+
 // --- Stage 11: the guest's own area --------------------------------------------------------------
 r = await call('/me/bookings')
 check('GET /me/bookings needs a session → 401', isErr(r, 401), show(r))
