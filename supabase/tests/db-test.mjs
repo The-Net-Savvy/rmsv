@@ -2126,6 +2126,63 @@ await db.query(`update app_config set value = '"on"' where key = 'owner_signup'`
 const open186 = await signup184('00000000-0000-4000-8000-000000018603', 'open@sunrise.test', meta184({ slug: 'open-signup', property_name: 'Open' }))
 check('… and with "on" owners sign up again', open186.ok && (await one(`select status from hotels where slug = 'open-signup'`))?.status === 'pending', JSON.stringify(open186))
 
+// --- Stage 18.7: "manage my booking" links ---------------------------------------------------------
+const hold187 = (await hold8(700, 703, 1, 2, [], 'manage-link-187')).v
+const done187 = await checkout9(hold187.hold_group, 'manage-link-187', { name: 'Lin Guest', email: 'lin187@example.com', phone: '+356 2100 1870' })
+const b187 = await one(`select reference, hotel_id, guest_email, check_out::text check_out from bookings where hold_group = $1 and confirmed_at is not null`, [hold187.hold_group])
+check('18.7 fixture: an upcoming confirmed booking (booked as a guest, no account)', done187.ok && !!b187?.reference, done187.message)
+let w187 = await attempt('anon', null, `select issue_booking_link($1) t`, [b187.reference])
+check('only the server issues links (anon refused)', !w187.ok && w187.code === '42501', w187.code)
+w187 = await attempt('authenticated', U.main, `select issue_booking_link($1) t`, [b187.reference])
+check('… staff too (it is the Edge Function, when it sends an email)', !w187.ok && w187.code === '42501', w187.code)
+const token187 = (await one(`select issue_booking_link($1) t`, [b187.reference])).t
+check('a link token is 64 random hex characters', /^[0-9a-f]{64}$/.test(token187), token187)
+const row187 = await one(`select * from booking_links where booking_reference = $1 order by created_at desc limit 1`, [b187.reference])
+check('… only its SHA-256 hash is stored, never the token', row187.token_hash !== token187 && !JSON.stringify(row187).includes(token187)
+  && row187.token_hash === (await one(`select encode(sha256(convert_to($1, 'UTF8')), 'hex') h`, [token187])).h)
+check('… it expires 30 days after check-out', Math.abs(new Date(row187.expires_at) - (new Date(`${b187.check_out}T00:00:00Z`).getTime() + 30 * 86_400_000)) < 86_400_000 * 1.01, String(row187.expires_at))
+const second187 = (await one(`select issue_booking_link($1) t`, [b187.reference])).t
+check('… and each email gets its own link', second187 !== token187)
+w187 = await attempt('service_role', null, `select issue_booking_link('RV-00000000') t`)
+check('… only for a confirmed booking (P0002)', !w187.ok && w187.code === 'P0002', w187.code)
+
+w187 = await attempt('anon', null, `select booking_by_link($1) b`, [token187])
+check('the link opens the booking for anyone holding it (no email, no account)', w187.ok && w187.rows[0].b.reference === b187.reference
+  && w187.rows[0].b.guest.email === b187.guest_email, JSON.stringify(w187).slice(0, 200))
+await db.query(`select booking_by_link($1)`, [token187])
+check('… and records when it was last used', !!(await one(`select last_used_at from booking_links where id = $1`, [row187.id])).last_used_at)
+w187 = await attempt('anon', null, `select booking_by_link($1) b`, ['f'.repeat(64)])
+check('a link that was never issued opens nothing (P0002)', !w187.ok && w187.code === 'P0002' && /isn't valid/.test(w187.message), w187.message)
+w187 = await attempt('anon', null, `select booking_by_link($1) b`, [b187.reference])
+check('… nor does a reference (or anything not shaped like a token)', !w187.ok && w187.code === 'P0002', w187.code)
+await db.query(`update booking_links set expires_at = now() - interval '1 minute' where id = $1`, [row187.id])
+w187 = await attempt('anon', null, `select booking_by_link($1) b`, [token187])
+check('an expired link says so (RVT01)', !w187.ok && w187.code === 'RVT01' && /expired/.test(w187.message), w187.message)
+await db.query(`update booking_links set expires_at = now() + interval '1 day', revoked_at = now() where id = $1`, [row187.id])
+w187 = await attempt('anon', null, `select booking_by_link($1) b`, [token187])
+check('a revoked link opens nothing', !w187.ok && w187.code === 'P0002', w187.code)
+await db.query(`update booking_links set revoked_at = null where id = $1`, [row187.id])
+
+w187 = await attempt('anon', null, `select id from booking_links`)
+check('guests never read the links table', !w187.ok && w187.code === '42501', w187.code)
+w187 = await attempt('authenticated', U.main, `select id, last_used_at from booking_links where booking_reference = $1`, [b187.reference])
+check('staff of the hotel see that links were sent and used', w187.ok && w187.rows.length >= 2, JSON.stringify(w187).slice(0, 160))
+w187 = await attempt('authenticated', U.main, `select token_hash from booking_links`)
+check('… but never the hashes', !w187.ok && w187.code === '42501', w187.code)
+w187 = await attempt('authenticated', owner184, `select id from booking_links where booking_reference = $1`, [b187.reference])
+check("… and other organizations' staff see nothing", w187.ok && w187.rows.length === 0, JSON.stringify(w187))
+
+w187 = await attempt('anon', null, `select cancel_booking_by_link($1) b`, [token187])
+check('the guest cancels from the link, as with reference + email (rolled back here)', w187.ok && w187.rows[0].b.status === 'cancelled'
+  && w187.rows[0].b.already_cancelled === false, w187.message ?? JSON.stringify(w187.rows?.[0]?.b).slice(0, 160))
+w187 = await attempt('anon', null, `select cancel_booking_by_link($1) b`, ['e'.repeat(64)])
+check('… a made-up link cancels nothing', !w187.ok && w187.code === 'P0002', w187.code)
+w187 = await attempt('anon', null, `select cancel_booking($1, $2) b`, [b187.reference, 'someone@else.com'])
+check('cancel_booking still needs the booking email', !w187.ok && w187.code === 'P0002', w187.code)
+w187 = await attempt('anon', null, `select cancel_booking($1, $2) b`, [b187.reference, b187.guest_email])
+check('… and still cancels with it (rolled back here)', w187.ok && w187.rows[0].b.status === 'cancelled', w187.message)
+check('the booking itself is unchanged after those rolled-back cancels', (await one(`select status_id from bookings where reference = $1`, [b187.reference])).status_id === 2)
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -2149,6 +2206,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'hotel_setup_status', 'submit_hotel_for_review',
   // Stage 18.6: what a property address shows (slug, name, status: nothing private)
   'site_status',
+  // Stage 18.7: the manage-booking link (the token is the key; 244 random bits, stored only as a hash)
+  'booking_by_link', 'cancel_booking_by_link',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace

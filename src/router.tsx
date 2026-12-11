@@ -14,7 +14,7 @@ import { RoomPage } from './routes/public/room'
 import { ComparePage } from './routes/public/compare'
 import { WishlistPage } from './routes/public/wishlist'
 import { BookPage } from './routes/public/book'
-import { BookingConfirmationPage, FindBookingPage } from './routes/public/booking'
+import { BookingConfirmationPage, FindBookingPage, ManageBookingPage } from './routes/public/booking'
 import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
 import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
@@ -172,6 +172,9 @@ const findBookingRoute = createRoute({
 
 /** A booking confirmation (the email comes from this tab, the guest's account, or the lookup form). */
 const bookingRoute = createRoute({ getParentRoute: () => publicRoute, path: '/booking/$reference', component: BookingConfirmationPage })
+
+/** Stage 18.7: "manage my booking" from the private link in a booking email (the token is in the #fragment). */
+const manageBookingRoute = createRoute({ getParentRoute: () => publicRoute, path: '/manage', component: ManageBookingPage })
 
 /** `?redirect=/somewhere` brings a guest back after signing in (same-site paths only). */
 const redirectSearch = (s: Record<string, unknown>): { redirect?: string } => ({ redirect: safeNext(s.redirect) })
@@ -432,7 +435,7 @@ const designRoute = createRoute({
 })
 
 const routeTree = rootRoute.addChildren([
-  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute,
+  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute, manageBookingRoute,
     ...systemPageRoutes, customPageRoute, blogIndexRoute, blogPostRoute,
     accountRoute.addChildren(accountChildren)]),
   loginRoute,

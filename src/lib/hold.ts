@@ -88,6 +88,10 @@ export interface HoldApi {
    * (alreadyCancelled). 409 once checked in or after check-in time.
    */
   cancelBooking(reference: string, email?: string | null): Promise<BookingConfirmation>
+  /** Stage 18.7: the booking a "manage my booking" link opens. 404 not a link, 410 expired. */
+  openBookingLink(token: string): Promise<BookingConfirmation>
+  /** Stage 18.7: the guest cancels from their link (same rules as cancelBooking). */
+  cancelBookingByLink(token: string): Promise<BookingConfirmation>
   holdMinutes(): Promise<number>
   /** Main admin only. */
   setHoldMinutes(minutes: number): Promise<number>
@@ -164,6 +168,37 @@ function writeDemoConfirmations(list: DemoConfirmation[]) {
 
 const demoDone = (group: string) => readDemoConfirmations().find((c) => c.group === group)
 
+/**
+ * Stage 18.7: demo "manage my booking" links. The server keeps only a hash; demo mode's "inbox" is this same
+ * browser storage (the logged email holds the link), so it stores the token itself. Same expiry rule:
+ * 30 days after check-out, at least 7 days after the email.
+ */
+const LINKS_KEY = 'roomsville:demo-booking-links'
+interface DemoLink { token: string; reference: string; expiresAt: string }
+function readDemoLinks(): DemoLink[] {
+  try { return JSON.parse(localStorage.getItem(LINKS_KEY) ?? '[]') as DemoLink[] } catch { return [] }
+}
+function demoIssueLink(reference: string): string | null {
+  const c = readDemoConfirmations().find((x) => x.data.references.includes(reference))
+  if (!c) return null
+  const bytes = crypto.getRandomValues(new Uint8Array(32))
+  const token = Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('')
+  const expires = Math.max(Date.parse(`${c.data.checkOut}T00:00:00Z`) + 30 * 86_400_000, Date.now() + 7 * 86_400_000)
+  try { localStorage.setItem(LINKS_KEY, JSON.stringify([...readDemoLinks(), { token, reference: c.data.reference, expiresAt: new Date(expires).toISOString() }].slice(-50))) } catch { /* storage full */ }
+  return token
+}
+const LINK_INVALID = "This booking link isn't valid. Check you copied all of it, or find your booking with its reference and email."
+function demoLinkConfirmation(token: string): DemoConfirmation {
+  const t = token.trim().toLowerCase()
+  if (!/^[0-9a-f]{64}$/.test(t)) throw new ApiRequestError(400, "This booking link isn't complete: copy the whole link from your email")
+  const link = readDemoLinks().find((l) => l.token === t)
+  if (!link) throw new ApiRequestError(404, LINK_INVALID)
+  if (Date.parse(link.expiresAt) <= Date.now()) throw new ApiRequestError(410, 'This booking link has expired. Find your booking with its reference and email instead.')
+  const c = readDemoConfirmations().find((x) => x.data.references.includes(link.reference))
+  if (!c) throw new ApiRequestError(404, LINK_INVALID)
+  return c
+}
+
 /** Demo mode sends no email: each one is logged (console + localStorage), as the server does without RESEND_API_KEY. */
 const EMAILS_KEY = 'roomsville:demo-emails'
 /** What the email was about (Stage 11 lists them on the guest's Notifications page). */
@@ -175,7 +210,9 @@ export function readDemoEmails(): DemoEmail[] {
 export function logDemoEmail(to: string, subject: string, lines: string[], meta?: DemoEmailMeta) {
   // Booking emails end with a link to the booking; others (a staff invite) carry their own.
   const ref = subject.match(/RV-[0-9A-F]{8}/)?.[0]
-  const link = ref ? ['', `Open your booking: ${location.origin}/booking/${ref}`] : []
+  const token = ref ? demoIssueLink(ref) : null
+  const link = token ? ['', `View or cancel your booking: ${location.origin}/manage#k=${token}`, "This private link is just for you: don't share it."]
+    : ref ? ['', `Open your booking: ${location.origin}/booking/${ref}`] : []
   const mail: DemoEmail = { to, subject, text: [...lines, ...link].join('\n'), at: new Date().toISOString(), ...meta }
   console.info(`[email:logged] to=${to} subject="${subject}"\n${mail.text}`)
   try { localStorage.setItem(EMAILS_KEY, JSON.stringify([...readDemoEmails(), mail].slice(-30))) } catch { /* storage full or blocked */ }
@@ -310,6 +347,50 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
     paid ? `Paid online: ${data.total} ${data.currency}.` : `Total ${data.total} ${data.currency}, paid at the hotel.`,
   ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
   return { ...data, refunds: [], cancellation: demoTerms(data) }
+}
+
+/** The guest cancels (demo): whole group, refund by the hotel's policy, as app.guest_cancel does. */
+async function demoGuestCancel(found: DemoConfirmation, ref: string): Promise<BookingConfirmation> {
+  const now = demoView(found)
+  if (now.status === 'cancelled') return latency({ ...now, alreadyCancelled: true })
+  const db = localDb.load()
+  const desk = db.bookings.filter((b) => !!b.reference && now.references.includes(b.reference))
+  if (now.status === 'completed' || desk.some((b) => b.status === 'checked_in' || b.status === 'checked_out')) {
+    throw new ApiRequestError(409, `Booking ${ref} has already started (checked in), so it can't be cancelled online: contact the hotel`)
+  }
+  const terms = now.cancellation!
+  if (terms.refundPercentNow === null) throw new ApiRequestError(409, `Check-in time for ${ref} has passed, so it can't be cancelled online: contact the hotel`)
+  const pct = terms.refundPercentNow
+  const paid = now.paymentMethod === 'online' && now.paymentStatus === 'paid'
+  // One refund per room, as in the database; simulated payments are refunded at once.
+  const refunds: RefundLine[] = []
+  if (paid && pct > 0) {
+    const share = Math.round(now.total * pct) / 100
+    let left = share
+    now.references.forEach((r, i) => {
+      const amount = i === now.references.length - 1 ? Math.round(left * 100) / 100 : Math.round((share / now.references.length) * 100) / 100
+      left -= amount
+      refunds.push({ reference: `RVR-${Array.from({ length: 20 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('')}`,
+        bookingReference: r, amount, currency: now.currency, status: 'processed', processedAt: new Date().toISOString() })
+    })
+  }
+  const paymentStatus = paid && pct > 0 ? (pct === 100 ? 'refunded' : 'partially_refunded') : now.paymentStatus
+  for (const b of desk) { b.status = 'cancelled'; b.paymentStatus = paymentStatus }
+  localDb.save(db)
+  const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus, cancelledAt: new Date().toISOString(), cancelledBy: 'guest', refunds }
+  writeDemoConfirmations(readDemoConfirmations().map((c) => (c.group === found.group ? { ...c, data } : c)))
+  logDemoEmail(now.guest.email, `Booking cancelled: ${ref} at ${now.hotel.name}`, [
+    `Hi ${now.guest.name},`, `Booking ${now.references.join(', ')} at ${now.hotel.name} was cancelled as you asked.`,
+    paid ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.',
+  ], { kind: 'booking_cancelled', bookingReference: ref, hotel: emailHotel(now) })
+  demoCancelledNotices({ ...found, data }, 'guest')
+  const back = refunds.reduce((s, r) => s + r.amount, 0)
+  if (back > 0) {
+    logDemoEmail(now.guest.email, `Refund of ${back} ${now.currency} for ${ref}`, [
+      `Hi ${now.guest.name},`, `We have refunded ${back} ${now.currency} for booking ${now.references.join(', ')} at ${now.hotel.name} (simulated).`],
+      { kind: 'refund_processed', bookingReference: ref, hotel: emailHotel(now), amount: back, currency: now.currency })
+  }
+  return latency({ ...demoView({ ...found, data }), alreadyCancelled: false })
 }
 
 const localHolds: HoldApi = {
@@ -464,50 +545,18 @@ const localHolds: HoldApi = {
     if (!/^RV-[0-9A-F]{8}$/.test(ref)) throw new ApiRequestError(400, 'Booking references look like RV-1A2B3C4D')
     const user = customerAuth.user
     if (!email?.trim() && !user) throw new ApiRequestError(400, 'Enter the email address the booking was made with')
-    const all = readDemoConfirmations()
-    const found = all.find((c) => c.data.references.includes(ref)
+    const found = readDemoConfirmations().find((c) => c.data.references.includes(ref)
       && ((email && c.data.guest.email === email.trim().toLowerCase()) || (!!user && c.userId === user.id)))
     if (!found) throw new ApiRequestError(404, 'No booking matches that reference and email')
-    const now = demoView(found)
-    if (now.status === 'cancelled') return latency({ ...now, alreadyCancelled: true })
-    const db = localDb.load()
-    const desk = db.bookings.filter((b) => !!b.reference && now.references.includes(b.reference))
-    if (now.status === 'completed' || desk.some((b) => b.status === 'checked_in' || b.status === 'checked_out')) {
-      throw new ApiRequestError(409, `Booking ${ref} has already started (checked in), so it can't be cancelled online: contact the hotel`)
-    }
-    const terms = now.cancellation!
-    if (terms.refundPercentNow === null) throw new ApiRequestError(409, `Check-in time for ${ref} has passed, so it can't be cancelled online: contact the hotel`)
-    const pct = terms.refundPercentNow
-    const paid = now.paymentMethod === 'online' && now.paymentStatus === 'paid'
-    // One refund per room, as in the database; simulated payments are refunded at once.
-    const refunds: RefundLine[] = []
-    if (paid && pct > 0) {
-      const share = Math.round(now.total * pct) / 100
-      let left = share
-      now.references.forEach((r, i) => {
-        const amount = i === now.references.length - 1 ? Math.round(left * 100) / 100 : Math.round((share / now.references.length) * 100) / 100
-        left -= amount
-        refunds.push({ reference: `RVR-${Array.from({ length: 20 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('')}`,
-          bookingReference: r, amount, currency: now.currency, status: 'processed', processedAt: new Date().toISOString() })
-      })
-    }
-    const paymentStatus = paid && pct > 0 ? (pct === 100 ? 'refunded' : 'partially_refunded') : now.paymentStatus
-    for (const b of desk) { b.status = 'cancelled'; b.paymentStatus = paymentStatus }
-    localDb.save(db)
-    const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus, cancelledAt: new Date().toISOString(), cancelledBy: 'guest', refunds }
-    writeDemoConfirmations(all.map((c) => (c === found ? { ...c, data } : c)))
-    logDemoEmail(now.guest.email, `Booking cancelled: ${ref} at ${now.hotel.name}`, [
-      `Hi ${now.guest.name},`, `Booking ${now.references.join(', ')} at ${now.hotel.name} was cancelled as you asked.`,
-      paid ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.',
-    ], { kind: 'booking_cancelled', bookingReference: ref, hotel: emailHotel(now) })
-    demoCancelledNotices({ ...found, data }, 'guest')
-    const back = refunds.reduce((s, r) => s + r.amount, 0)
-    if (back > 0) {
-      logDemoEmail(now.guest.email, `Refund of ${back} ${now.currency} for ${ref}`, [
-        `Hi ${now.guest.name},`, `We have refunded ${back} ${now.currency} for booking ${now.references.join(', ')} at ${now.hotel.name} (simulated).`],
-        { kind: 'refund_processed', bookingReference: ref, hotel: emailHotel(now), amount: back, currency: now.currency })
-    }
-    return latency({ ...demoView({ ...found, data }), alreadyCancelled: false })
+    return demoGuestCancel(found, ref)
+  },
+
+  async openBookingLink(token) {
+    return latency(demoView(demoLinkConfirmation(token)))
+  },
+  async cancelBookingByLink(token) {
+    const found = demoLinkConfirmation(token)
+    return demoGuestCancel(found, found.data.reference)
   },
 
   async holdMinutes() { return demoHoldMinutes() },
@@ -692,6 +741,13 @@ const supabaseHolds: HoldApi = {
     return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/bookings/${encodeURIComponent(reference.trim().toUpperCase())}/cancel`, {
       method: 'POST', body: email?.trim() ? { email: email.trim() } : {}, token: await customerAuth.token(),
     }))
+  },
+  // The token goes in the body, never in a URL (it came to the page in the fragment).
+  async openBookingLink(token) {
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/manage', { method: 'POST', body: { token } }))
+  },
+  async cancelBookingByLink(token) {
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/manage/cancel', { method: 'POST', body: { token } }))
   },
   async holdMinutes() {
     return (await fetchAPI<{ holdMinutes: number }>('/config')).holdMinutes

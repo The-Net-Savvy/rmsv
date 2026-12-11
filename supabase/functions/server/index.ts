@@ -127,6 +127,8 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVB01':
     case 'RVB02':
     case 'RVB03': return new ApiError(409, err.message ?? 'This booking can no longer be changed')
+    // Stage 18.7: a manage-booking link past its expiry.
+    case 'RVT01': return new ApiError(410, err.message ?? 'This booking link has expired')
     // Accounts (Stage 11): an upcoming stay blocks deleting the account.
     // Admin operations (Stage 14a): a room switched off or under maintenance, a block over a booking,
     // or a desk payment that doesn't fit the booking.
@@ -1231,6 +1233,15 @@ app.post('/webhooks/paystack', async (c) => {
 // claimed with SKIP LOCKED, so overlapping runs never send twice.
 
 const REFUND_REF = /^RVR-[0-9A-F]{20}$/
+/** Stage 18.7: manage-booking tokens are 64 lowercase hex characters. */
+const MANAGE_TOKEN = /^[0-9a-f]{64}$/
+async function manageToken(c: Context): Promise<string> {
+  const body = await jsonBody(c)
+  onlyFields(body, ['token'])
+  const token = typeof body.token === 'string' ? body.token.trim().toLowerCase() : ''
+  if (!MANAGE_TOKEN.test(token)) throw new ApiError(400, 'This booking link isn\'t complete: copy the whole link from your email')
+  return token
+}
 const BOOKING_REF = /^RV-[0-9A-F]{8}$/
 
 /** Run work after the response when the runtime allows it; errors are logged, never thrown at the guest. */
@@ -1329,9 +1340,16 @@ export interface EmailBooking {
   guest: { name: string }; cancellation?: { free_until?: string; late_refund_percent?: number }
 }
 
-/** Subject, HTML and text for one outbox email. The link never carries the guest's email. */
-export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = propertyUrl(b.hotel.slug)) {
-  const link = `${siteUrl}/booking/${encodeURIComponent(b.reference)}`
+/**
+ * Subject, HTML and text for one outbox email. The link never carries the guest's email. With a manage token
+ * (Stage 18.7) it opens the booking straight away: the token is in the URL fragment, which browsers never send
+ * to a server. Without one it opens the reference + email lookup.
+ */
+export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = propertyUrl(b.hotel.slug), manageToken?: string | null) {
+  const manage = !!manageToken && MANAGE_TOKEN.test(manageToken)
+  const link = manage ? `${siteUrl}/manage#k=${manageToken}` : `${siteUrl}/booking/${encodeURIComponent(b.reference)}`
+  const linkLabel = manage ? (b.status === 'cancelled' ? 'View your booking' : 'View or cancel your booking') : 'Open your booking'
+  const linkNote = manage ? 'This private link is just for you: don\'t share it.' : '(you will be asked for this email address)'
   const refs = b.references?.length ? b.references.join(', ') : b.reference
   const stay = `${fmtDay(b.check_in)} to ${fmtDay(b.check_out)} · ${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}`
   let subject: string
@@ -1354,9 +1372,9 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
       `Refund reference: ${payload.refund_reference ?? ''}`, 'Your bank may take a few days to show it.']
   }
   lines = lines.filter(Boolean)
-  const text = [...lines, '', `Open your booking: ${link}`, '(you will be asked for this email address)'].join('\n')
+  const text = [...lines, '', `${linkLabel}: ${link}`, linkNote].join('\n')
   const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
-    `<p><a href="${esc(link)}">Open your booking</a> (you will be asked for this email address)</p></div>`
+    `<p><a href="${esc(link)}">${esc(linkLabel)}</a> ${esc(linkNote)}</p></div>`
   return { subject, text, html }
 }
 
@@ -1387,7 +1405,10 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
     try {
       const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
       if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
-      const mail = renderEmail(row.kind, booking, row.payload ?? {})
+      // A fresh manage link for this email (Stage 18.7). Service role: links are issued only by this server.
+      const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
+      if (token.error) console.error('Manage link not issued', token.error.message)
+      const mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null)
       const key = env('RESEND_API_KEY')
       if (!key) {
         console.log(`[email:logged] to=${row.to_email} subject="${mail.subject}"\n${mail.text}`)
@@ -1412,6 +1433,28 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
   }
   return out
 }
+
+/**
+ * Registered before /bookings/:reference/cancel, which would otherwise match /bookings/manage/cancel.
+ * Stage 18.7: the "manage my booking" link. POST { token } (in the body, never the URL) → the booking, as the
+ * lookup returns it. 404 for a link that doesn't exist, 410 once it has expired.
+ */
+app.post('/bookings/manage', async (c) => {
+  const token = await manageToken(c)
+  const res = await clientFor().rpc('booking_by_link', { p_token: token })
+  return c.json(keysToCamel(must(res, 'booking') as Row))
+})
+
+/** The guest cancels from their link: POST { token }. Same rules and answer as POST /bookings/:reference/cancel. */
+app.post('/bookings/manage/cancel', async (c) => {
+  const token = await manageToken(c)
+  const db = clientFor()
+  const res = must(await db.rpc('cancel_booking_by_link', { p_token: token }), 'booking') as Row
+  await processRefunds().catch((e) => console.error('Refunds failed', e))
+  later(sendQueuedEmails())
+  const fresh = must(await db.rpc('booking_by_link', { p_token: token }), 'booking') as Row
+  return c.json(keysToCamel({ ...fresh, already_cancelled: res.already_cancelled, refund_percent: res.refund_percent ?? null }))
+})
 
 /**
  * The guest cancels: POST { email? } (email optional for the signed-in guest who booked). Every room
