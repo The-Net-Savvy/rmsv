@@ -1,4 +1,4 @@
-import { QueryClient } from '@tanstack/react-query'
+import { QueryClient, queryOptions, useQuery } from '@tanstack/react-query'
 import {
   Link, Outlet, createRootRouteWithContext, createRoute, createRouter, redirect,
 } from '@tanstack/react-router'
@@ -6,6 +6,8 @@ import { customerAuth, staffAuth } from './lib/auth'
 import { ApiRequestError } from './lib/http'
 import { LandingPage } from './routes/landing'
 import { MarketingPage } from './routes/marketing'
+import { ownerSignupOpen } from './lib/signup-api'
+import { LoadingSpinner } from './components/shared'
 import { hrefOn, site } from './lib/tenant'
 import { PublicLayout } from './components/public/PublicLayout'
 import { HotelsPage as PublicHotelsPage } from './routes/public/hotels'
@@ -99,12 +101,25 @@ const landingRoute = createRoute({
   validateSearch: parseStaySearch,
   loaderDeps: ({ search }) => search,
   loader: ({ context: { queryClient: qc }, deps }) =>
-    site.kind === 'property' && site.slug ? qc.ensureQueryData(publicHotelQuery(site.slug, stayFromSearch(deps))) : undefined,
+    site.kind === 'property' && site.slug ? qc.ensureQueryData(publicHotelQuery(site.slug, stayFromSearch(deps)))
+      // A single site picks its home from the owner_signup setting; a failed read falls back to the guest home.
+      : site.kind === 'single' ? qc.ensureQueryData(ownerSignupQuery()).catch(() => undefined) : undefined,
   component: site.kind === 'property' ? function PropertyHome() { return <HotelPage slug={site.slug!} /> }
-    : site.kind === 'marketing' ? MarketingPage : LandingPage,
+    : site.kind === 'marketing' ? MarketingPage : SingleSiteHome,
   errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
 })
 
+/**
+ * Stage 18.9: one site with no root domain. While it takes owner sign-ups it is the Roomsville platform, so its
+ * home markets to hotels (guests still have /hotels and Find my booking); with sign-ups off it is a single hotel
+ * group's own site and keeps the guest home.
+ */
+const ownerSignupQuery = () => queryOptions({ queryKey: ['owner-signup-open'], queryFn: ownerSignupOpen, staleTime: 60_000 })
+function SingleSiteHome() {
+  const open = useQuery(ownerSignupQuery())
+  if (open.isPending) return <div className="grid min-h-[60vh] place-items-center"><LoadingSpinner /></div>
+  return open.data === true ? <MarketingPage /> : <LandingPage />
+}
 /** The all-hotels catalogue is single-tenant only (until the Phase 2 marketplace): elsewhere these go home. */
 const catalogueOnly = () => { if (!site.catalogue) throw redirect({ to: '/' }) }
 

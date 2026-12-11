@@ -29,5 +29,5 @@ export const useAddStaff = () => useInvalidating((input: StaffInput) => teamApi.
 export const useUpdateStaff = () => useInvalidating(({ id, patch }: { id: string; patch: StaffPatch }) => teamApi.updateStaff(id, patch), [['team']])
 export const useRemoveStaff = () => useInvalidating(({ id, organizationId }: { id: string; organizationId?: string }) => teamApi.removeStaff(id, organizationId), [['team']])
 export const useResendInvite = () => useInvalidating((id: string) => teamApi.resendInvite(id), [['team']])
-// Settings feed the hold length, Pay now and the footer, all under ['config'].
-export const useUpdateSettings = () => useInvalidating((patch: PlatformSettingsPatch) => teamApi.updateSettings(patch), [['config'], ['cms']])
+// Settings feed the hold length, Pay now and the footer, all under ['config'], and owner sign-up (the single site's home).
+export const useUpdateSettings = () => useInvalidating((patch: PlatformSettingsPatch) => teamApi.updateSettings(patch), [['config'], ['cms'], ['owner-signup-open']])

@@ -1478,6 +1478,34 @@ if (SERVICE_KEY) {
     check('18.4 … they can edit their pending property', r.status === 200, show(r))
     r = await call(`/admin/hotels/${harbour.id}`, { method: 'PATCH', token: t184, json: { description: 'nope' } })
     check("18.4 … but not another organization's hotel", isErr(r, 403) || isErr(r, 404), show(r))
+    // --- Stage 18.9: the owner adds a branch -------------------------------------------------------
+    const branch189 = { organizationId: hotel184.organization_id, name: `Apitest Sunrise Ikeja ${stamp184}`, slug: `apitest-ikeja-${stamp184}`, city: 'Lagos', country: 'Nigeria', currency: 'NGN' }
+    r = await call('/admin/properties', { method: 'POST', json: branch189 })
+    check('18.9 POST /admin/properties needs a staff session → 401', isErr(r, 401), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: guestToken, json: branch189 })
+    check('18.9 … guests → 403', isErr(r, 403), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: { ...branch189, organizationId: 'nope' } })
+    check('18.9 … a bad organization id → 400', isErr(r, 400, /UUID/), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: { ...branch189, isActive: true } })
+    check('18.9 … unknown fields (like isActive) → 400', isErr(r, 400), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: { ...branch189, slug: 'Not An Address' } })
+    check('18.9 … a badly shaped address → 400', isErr(r, 400), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: { ...branch189, slug: harbour.slug } })
+    check('18.9 … a taken address → 409', isErr(r, 409, /taken/), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: { ...branch189, name: harbour.name } })
+    check('18.9 … a name already on Roomsville → 409, saying how to tell branches apart', isErr(r, 409, /branch or area/), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: { ...branch189, organizationId: (await rest('hotels?slug=eq.harbour-house-valletta&select=organization_id').then(json184))?.[0]?.organization_id } })
+    check("18.9 … another organization → 403", isErr(r, 403), show(r))
+    r = await call('/admin/properties', { method: 'POST', token: t184, json: branch189 })
+    const added189 = r.json
+    check('18.9 the owner adds a branch: pending, in their organization, in camelCase', r.status === 201 && added189.status === 'pending'
+      && added189.organizationId === hotel184.organization_id && added189.slug === branch189.slug && !!added189.id, show(r))
+    r = await call('/me', { token: t184 })
+    check('18.9 … their roles cover it at once (owner)', r.json?.hotelRoles?.some((x) => x.hotelId === added189?.id && x.role === 'owner'), show(r))
+    r = await call(`/admin/hotels/${added189?.id}`, { token: t184 })
+    check('18.9 … with its own setup wizard at step 1', r.status === 200 && r.json.setup?.step === 1 && r.json.setup?.submittedAt === null, show(r))
+    r = await call(`/hotels/${branch189.slug}`)
+    check("18.9 … and guests can't open it until it is approved", r.status === 404, show(r))
     r = await call(`/hotels/${slug184}`)
     check('18.4 … guests can’t see the property until it is approved', isErr(r, 404), show(r))
     // --- Stage 18.5: the setup wizard, as the new owner ---
@@ -1556,7 +1584,8 @@ if (SERVICE_KEY) {
   } finally {
     if (owner184) await fetch(`${API_URL}/auth/v1/admin/users/${owner184}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })
     if (hotel184) {
-      await rest(`hotels?id=eq.${hotel184.id}`, { method: 'DELETE' })
+      // Every property of the test organization (the first one and any branch added in 18.9).
+      await rest(`hotels?organization_id=eq.${hotel184.organization_id}`, { method: 'DELETE' })
       await rest(`organizations?id=eq.${hotel184.organization_id}`, { method: 'DELETE' })
     }
   }

@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.1'
+export const VERSION = '0.18.2'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -151,7 +151,9 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     // Stage 18.8: a move the super admin can't make (already there, suspending a pending one) or approving
     // a property its team hasn't submitted.
     case 'RVO06':
-    case 'RVO07': return new ApiError(409, err.message ?? 'That property change is not possible')
+    case 'RVO07':
+    case 'RVO08':
+    case 'RVO09': return new ApiError(409, err.message ?? 'That property change is not possible')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
@@ -2770,6 +2772,38 @@ app.get('/admin/hotels', async (c) => {
   return c.json(keysToCamel({ items }))
 })
 
+const PROPERTY_FIELDS: Record<string, FieldSpec> = {
+  name: { kind: 'text', min: 1, max: 120 },
+  slug: { kind: 'text', min: 3, max: 63 },
+  city: { kind: 'text', min: 1, max: 80 },
+  country: { kind: 'text', min: 1, max: 80 },
+  phone: { kind: 'text', max: 40, nullable: true },
+  currency: { kind: 'text', min: 3, max: 3, nullable: true },
+}
+
+/**
+ * Stage 18.9: an owner adds another property (a branch) to their organization. It starts pending, with its
+ * own address and setup wizard, and goes live only when the super admin approves it. Postgres
+ * (create_property) checks ownership, the address and the limits again, as the caller.
+ */
+app.post('/admin/properties', async (c) => {
+  const { db } = await requireStaff(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['organizationId', ...Object.keys(PROPERTY_FIELDS)])
+  const organizationId = typeof body.organizationId === 'string' ? body.organizationId : ''
+  if (!UUID.test(organizationId)) throw new ApiError(400, '"organizationId" must be a UUID')
+  const f = readFieldsFrom({ ...body, organizationId: undefined }, PROPERTY_FIELDS, ['name', 'slug', 'city', 'country']) as Record<string, string | null | undefined>
+  const slug = String(f.slug).trim().toLowerCase()
+  const currency = f.currency ? String(f.currency).toUpperCase() : 'USD'
+  if (!/^[A-Z]{3}$/.test(currency)) throw new ApiError(400, '"currency" must be a 3-letter code like USD')
+  const check = await slugCheck(slug)
+  if (!check.available) throw new ApiError(check.reason === 'invalid' ? 400 : 409, SLUG_REASON[check.reason ?? 'invalid'])
+  const created = must(await db.rpc('create_property', {
+    p_organization: organizationId, p_name: f.name, p_slug: slug, p_city: f.city, p_country: f.country,
+    p_phone: f.phone ?? null, p_currency: currency,
+  }), 'property')
+  return c.json(keysToCamel(created as Row), 201)
+})
 app.get('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)

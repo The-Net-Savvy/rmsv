@@ -2266,6 +2266,56 @@ check("18.8 the main admin's Active switch is logged too (no reason)", (await hi
   JSON.stringify((await hist188(hotel184))[0]))
 await db.query(`update hotels set status = 'active' where id = $1`, [hotel184])
 
+// --- Stage 18.9: owners add more properties (branches) ----------------------------------------------
+const org189 = (await one(`select organization_id o from hotels where id = $1`, [hotel184])).o
+const add189 = (uid, slug, org = org189, role = 'authenticated', name = 'Sunrise Ikeja') =>
+  `select create_property('${org}', '${name}', '${slug}', 'Lagos', 'Nigeria', null, 'ngn') p`
+let w189 = await as('authenticated', owner184, async (tx) => {
+  const p = (await tx.query(add189(owner184, 'sunrise-ikeja'))).rows[0].p
+  const h = (await tx.query(`select h.organization_id, h.status, h.is_active, h.currency, h.created_by, s.step, s.submitted_at
+    from hotels h left join hotel_setup s on s.hotel_id = h.id where h.id = $1`, [p.id])).rows[0]
+  return { p, h }
+})
+check('18.9 an owner adds a branch to their organization: pending, with its own address',
+  w189.p.slug === 'sunrise-ikeja' && w189.p.status === 'pending' && w189.h?.organization_id === org189 && w189.h.status === 'pending' && w189.h.is_active === false,
+  JSON.stringify(w189))
+check('18.9 … with its own setup wizard from step 1, in the currency chosen, stamped with who added it',
+  w189.h.step === 1 && w189.h.submitted_at === null && w189.h.currency === 'NGN' && w189.h.created_by === owner184, JSON.stringify(w189.h))
+w189 = await as('authenticated', owner184, async (tx) => {
+  const p = (await tx.query(add189(owner184, 'sunrise-ikeja'))).rows[0].p
+  await tx.exec(`select set_config('request.jwt.claim.sub', '${U.ekoAdmin}', true)`)
+  const other = (await tx.query(`select count(*)::int n from hotels where id = $1`, [p.id])).rows[0].n
+  await tx.exec('reset role'); await tx.exec('set local role anon')
+  const anon = (await tx.query(`select count(*)::int n from hotels where id = $1`, [p.id])).rows[0].n
+  return { other, anon }
+})
+check("18.9 … other organizations' staff and guests can't see it", w189.other === 0 && w189.anon === 0, JSON.stringify(w189))
+w189 = await attempt('authenticated', U.ekoAdmin, add189(U.ekoAdmin, 'sunrise-ikeja'))
+check("18.9 staff of another organization can't add to it (42501)", !w189.ok && w189.code === '42501', w189.code)
+w189 = await attempt('authenticated', U.alice, add189(U.alice, 'sunrise-ikeja'))
+check("18.9 … nor can a guest account (42501)", !w189.ok && w189.code === '42501', w189.code)
+w189 = await attempt('anon', null, add189(null, 'sunrise-ikeja'))
+check('18.9 … and anon may not call it at all', !w189.ok && w189.code === '42501', w189.code)
+w189 = await attempt('authenticated', owner184, add189(owner184, 'harbour-house-valletta'))
+check('18.9 a taken address → RVO02', !w189.ok && w189.code === 'RVO02', w189.code)
+w189 = await attempt('authenticated', owner184, add189(owner184, 'admin'))
+check('18.9 a reserved address → RVO01', !w189.ok && w189.code === 'RVO01', w189.code)
+w189 = await attempt('authenticated', owner184, add189(owner184, 'Not An Address'))
+check('18.9 a badly shaped address → 22023', !w189.ok && w189.code === '22023', w189.code)
+w189 = await attempt('authenticated', owner184, add189(owner184, 'sunrise-yaba', org189, 'authenticated', 'HARBOUR house valletta'))
+check('18.9 a name already used on Roomsville → RVO09, saying how to tell branches apart', !w189.ok && w189.code === 'RVO09' && /branch or area/.test(w189.message), w189.message)
+w189 = await attempt('authenticated', owner184, add189(owner184, 'sunrise-yaba', org189, 'authenticated', ' '))
+check('18.9 a property needs a name → 22023', !w189.ok && w189.code === '22023', w189.code)
+w189 = await attempt('authenticated', owner184, add189(owner184, 'sunrise-yaba', '00000000-0000-4000-8000-0000000189ff'))
+check('18.9 an unknown organization → P0002', !w189.ok && w189.code === 'P0002', w189.code)
+w189 = await as('authenticated', owner184, async (tx) => {
+  for (const s of ['sunrise-a1', 'sunrise-a2', 'sunrise-a3', 'sunrise-a4', 'sunrise-a5']) await tx.query(add189(owner184, s, org189, 'authenticated', s))
+  try { await tx.query(add189(owner184, 'sunrise-a6', org189, 'authenticated', 'sunrise-a6')); return 'added' } catch (e) { return e.code }
+})
+check('18.9 at most 5 properties being set up at once → RVO08', w189 === 'RVO08', w189)
+w189 = await attempt('authenticated', U.main, add189(U.main, 'sunrise-by-admin'))
+check('18.9 the super admin may add a property to any organization', w189.ok && w189.rows[0].p.organization_id === org189, JSON.stringify(w189))
+
 // --- Stage 16: what the database has applied (for /health) ------------------------------------------
 let w16 = await attempt('service_role', null, `select deployment_info() d`)
 check('Stage 16 deployment_info answers for the server (nulls where the CLI never ran)', w16.ok && 'latest_migration' in w16.rows[0].d && 'migrations' in w16.rows[0].d, JSON.stringify(w16))
@@ -2291,6 +2341,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'admin_staff_list', 'admin_set_staff', 'admin_remove_staff', 'admin_earnings',
   // Stage 18.3: owners manage their organization's team (each checks app.owns_organization itself)
   'admin_set_member', 'admin_remove_member',
+  // Stage 18.9: owners add properties to their organization (checks app.owns_organization itself)
+  'create_property',
   // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
   'slug_available',
   // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)

@@ -253,6 +253,13 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
       return data.session?.access_token ?? null
     },
 
+    /** Load the profile again (GET /me), e.g. after adding a property, so roles cover it. Demo sessions don't change. */
+    async reload() {
+      if (!sb) return state.user
+      const { data } = await sb.auth.getSession()
+      return data.session ? hydrate(data.session) : null
+    },
+
     async login(email: string, password: string) {
       email = email.trim()
       if (sb) return passwordSignIn(email, password)

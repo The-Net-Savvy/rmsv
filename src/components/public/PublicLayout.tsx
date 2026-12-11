@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useState } from 'react'
 import { Link, Outlet } from '@tanstack/react-router'
 import { Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
 import { Logo, ThemeToggle } from '../ui'
@@ -10,7 +10,7 @@ import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
 import { useSite } from '../../lib/site'
 import { SmartLink } from './SmartLink'
-import { isCataloguePath, site as tenant } from '../../lib/tenant'
+import { hrefOn, isCataloguePath, site as tenant } from '../../lib/tenant'
 
 const PROMO_KEY = 'roomsville:promo:dismissed'
 
@@ -46,18 +46,29 @@ function Count({ n }: { n: number }) {
   return <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-bold leading-5 text-white">{n}</span>
 }
 
+/**
+ * A page that brings its own header (the marketing home, 18.9) calls useOwnHeader() and the layout leaves its
+ * header out while that page is showing. The promo banner and footer stay.
+ */
+const OwnHeaderContext = createContext<(own: boolean) => void>(() => {})
+export function useOwnHeader() {
+  const set = useContext(OwnHeaderContext)
+  useLayoutEffect(() => { set(true); return () => set(false) }, [set])
+}
+
 const navLink = 'inline-flex items-center gap-2 rounded-2xl px-2 py-2.5 sm:px-3 text-sm font-medium text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
 
 export function PublicLayout() {
   const { user } = useAuth()
   const { ids: saved } = useWishlist()
   const { ids: comparing } = useCompare()
+  const [ownHeader, setOwnHeader] = useState(false)
 
   return (
     <NotificationProvider audience="customer">
     <div className="flex min-h-screen flex-col">
       <PromoBanner />
-      <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
+      {!ownHeader && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto"><Logo /></Link>
           {tenant.catalogue && <nav aria-label="Main" className="flex items-center gap-1">
@@ -70,12 +81,20 @@ export function PublicLayout() {
             </Link>
           </nav>}
           {/* On phones a signed-in guest has the bell instead; the theme is also under Account → Settings. */}
-          <ThemeToggle className={user ? 'max-sm:hidden' : undefined} />
+          <ThemeToggle className={user || tenant.kind === 'marketing' ? 'max-sm:hidden' : undefined} />
           {user && <NotificationBell allTo="/account/notifications" />}
           {user ? (
             <Link to="/account" aria-label="Your account" className="inline-flex h-11 items-center gap-2 rounded-2xl border border-border bg-surface px-3 text-sm font-semibold text-text hover:border-border-strong">
               <UserRound className="size-4" /><span className="hidden max-w-28 truncate md:inline">{user.name.split(' ')[0]}</span>
             </Link>
+          ) : tenant.kind === 'marketing' ? (
+            // The Roomsville home speaks to hotels: staff sign-in and sign-up live on app.<root>.
+            <>
+              <a href={hrefOn('app', '/admin/login')} className={navLink}>Sign in</a>
+              <a href={hrefOn('app', '/signup')} className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
+                <span className="sm:hidden">Get started</span><span className="max-sm:hidden">List your property</span>
+              </a>
+            </>
           ) : (
             <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
               className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
@@ -83,9 +102,9 @@ export function PublicLayout() {
             </Link>
           )}
         </div>
-      </header>
+      </header>}
       <main className="flex-1">
-        <Outlet />
+        <OwnHeaderContext.Provider value={setOwnHeader}><Outlet /></OwnHeaderContext.Provider>
       </main>
       <Footer />
     </div>

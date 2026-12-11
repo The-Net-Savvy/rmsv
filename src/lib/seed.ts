@@ -18,6 +18,8 @@ export const IMG = {
   exterior: unsplash('photo-1542314831-068cd1dbfeeb'),
   hotel2: unsplash('photo-1571896349842-33c89424de2d'),
   hotel3: unsplash('photo-1551882547-ff40c63fe5fa'),
+  /** Clear blue sky with clouds low down (marketing hero). */
+  sky: unsplash('photo-1531147646552-1eec68116469', 2400),
 }
 
 const created = new Date(2026, 0, 10).toISOString()
