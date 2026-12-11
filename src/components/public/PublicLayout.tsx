@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { createContext, useContext, useLayoutEffect, useState } from 'react'
 import { Link, Outlet } from '@tanstack/react-router'
 import { Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
 import { Logo, ThemeToggle } from '../ui'
@@ -46,18 +46,29 @@ function Count({ n }: { n: number }) {
   return <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-bold leading-5 text-white">{n}</span>
 }
 
+/**
+ * A page that brings its own header (the marketing home, 18.9) calls useOwnHeader() and the layout leaves its
+ * header out while that page is showing. The promo banner and footer stay.
+ */
+const OwnHeaderContext = createContext<(own: boolean) => void>(() => {})
+export function useOwnHeader() {
+  const set = useContext(OwnHeaderContext)
+  useLayoutEffect(() => { set(true); return () => set(false) }, [set])
+}
+
 const navLink = 'inline-flex items-center gap-2 rounded-2xl px-2 py-2.5 sm:px-3 text-sm font-medium text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
 
 export function PublicLayout() {
   const { user } = useAuth()
   const { ids: saved } = useWishlist()
   const { ids: comparing } = useCompare()
+  const [ownHeader, setOwnHeader] = useState(false)
 
   return (
     <NotificationProvider audience="customer">
     <div className="flex min-h-screen flex-col">
       <PromoBanner />
-      <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
+      {!ownHeader && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto"><Logo /></Link>
           {tenant.catalogue && <nav aria-label="Main" className="flex items-center gap-1">
@@ -91,9 +102,9 @@ export function PublicLayout() {
             </Link>
           )}
         </div>
-      </header>
+      </header>}
       <main className="flex-1">
-        <Outlet />
+        <OwnHeaderContext.Provider value={setOwnHeader}><Outlet /></OwnHeaderContext.Provider>
       </main>
       <Footer />
     </div>
