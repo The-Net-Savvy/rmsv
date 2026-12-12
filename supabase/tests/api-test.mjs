@@ -637,6 +637,28 @@ check('the desk sees live holds', r.status === 200 && !!deskHold && deskHold.sta
 check('the desk does not list released holds', !r.json.items.some((b) => hold3.references.includes(b.reference)))
 await call(`/holds/${guestHold.holdGroup}`, { method: 'DELETE', token: guestToken })
 
+// Stage 17: many people reaching for the last room in the same moment. Only real, simultaneous requests can test this.
+{
+  const villa = (await call('/hotels/caldera-cliffs-oia')).json.roomTypes?.find((t) => t.name === 'Caldera Villa')
+  const race = (from, client) => call('/holds', { method: 'POST', json: { roomTypeId: villa.id, checkIn: day(from), checkOut: day(from + 2), rooms: 1, adults: 2, clientId: client } })
+  const rounds = []
+  for (let n = 0; n < 5; n++) {
+    const from = 400 + n * 3
+    const first = await race(from, `apitest-race-${n}-first`) // the villa has two rooms: one is left after this
+    const rest = await Promise.all(Array.from({ length: 10 }, (_, i) => race(from, `apitest-race-${n}-${i}`)))
+    const won = rest.filter((x) => x.status === 201 || x.status === 200)
+    const lost = rest.filter((x) => isErr(x, 409, /No Caldera Villa is left/))
+    rounds.push({ first: first.status, won: won.length, lost: lost.length, other: rest.filter((x) => !won.includes(x) && !lost.includes(x)).map(show) })
+    for (const [h, client] of [[first, `apitest-race-${n}-first`], ...rest.map((x, i) => [x, `apitest-race-${n}-${i}`])]) {
+      if (h.json?.holdGroup) await call(`/holds/${h.json.holdGroup}?clientId=${client}`, { method: 'DELETE' })
+    }
+  }
+  check('10 people reach for the last room at once, five times: one gets it each time, nine hear it is gone', rounds.every((x) => x.first < 300 && x.won === 1 && x.lost === 9), JSON.stringify(rounds))
+  const back = await race(400, 'apitest-race-after')
+  check('… and the rooms are free again afterwards', back.status < 300, show(back))
+  if (back.json?.holdGroup) await call(`/holds/${back.json.holdGroup}?clientId=apitest-race-after`, { method: 'DELETE' })
+}
+
 r = await call('/holds', { method: 'POST', json: { ...holdBody(240, 241, 1, C1), adults: 9 } })
 check('a party too big for the room type → 400 naming its size', isErr(r, 400, /sleeps/), show(r))
 r = await call('/config')

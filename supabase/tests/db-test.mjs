@@ -441,6 +441,51 @@ for (const ex of examples) {
     && money(got.tax_total) === e.taxTotal && money(got.total) === e.total
   check(`pricing example ${ex.name}`, !!same, q.ok ? JSON.stringify({ room: got.room_total, child: got.child_fees, services: got.services_total, tax: got.tax_total, total: got.total }) : q.message)
 }
+// Stage 17: 200 made-up stays, priced by Postgres and by the client's copy of the rules, to the cent.
+// The numbers come from a fixed seed, so a failure can be repeated; PRICING_SEED=<n> tries another set.
+const { priceStay } = await import('../../src/lib/pricing.ts')
+let seed17 = Number(process.env.PRICING_SEED ?? 17)
+const first17 = seed17
+/** mulberry32: a whole number from lo to hi. */
+const rnd = (lo, hi) => {
+  seed17 = (seed17 + 0x6d2b79f5) | 0
+  let t = Math.imul(seed17 ^ (seed17 >>> 15), 1 | seed17)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return lo + Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * (hi - lo + 1))
+}
+const MODES17 = ['per_booking', 'per_night', 'per_guest', 'per_guest_night']
+await db.query(`delete from services where hotel_id = $1 and name like 'Example %'`, [valletta.id])
+const extras17 = []
+for (const pricing of MODES17) {
+  extras17.push({ id: (await one(`insert into services (hotel_id, name, price, pricing) values ($1, $2, 1, $3) returning id`, [valletta.id, `Random ${pricing}`, pricing])).id, pricing })
+}
+const wrong17 = []
+let sums17 = 0
+for (let i = 0; i < 200; i++) {
+  // Prices of every size (naira rates run to hundreds of thousands), with cents, and taxes with two decimals.
+  const infantMaxAge = rnd(0, 4)
+  const rules = { infantMaxAge, childMaxAge: rnd(infantMaxAge + 1, 16), infantFee: rnd(0, 1) * rnd(0, 2000) / 100, childFee: rnd(0, 900000) / 100,
+    teenFee: rnd(0, 900000) / 100, taxRate: rnd(0, 3000) / 100 }
+  const rooms = rnd(1, 9)
+  const stay = { nightlyRate: rnd(1, i % 2 ? 50000 : 99999999) / 100, nights: rnd(1, 30), rooms, adults: rnd(rooms, 36),
+    childAges: Array.from({ length: rnd(0, 8) }, () => rnd(0, 17)), rules }
+  const services = extras17.filter(() => rnd(0, 1)).map((s) => ({ ...s, name: s.pricing, price: rnd(0, 3000000) / 100, quantity: rnd(1, 20) }))
+  await db.query(`update hotel_settings set infant_max_age = $2, child_max_age = $3, infant_fee = $4, child_fee = $5, teen_fee = $6, tax_rate = $7
+    where hotel_id = $1`, [valletta.id, rules.infantMaxAge, rules.childMaxAge, rules.infantFee, rules.childFee, rules.teenFee, rules.taxRate])
+  await db.query(`update room_types set base_price = $2 where id = $1`, [avType.id, stay.nightlyRate])
+  for (const s of services) await db.query(`update services set price = $2 where id = $1`, [s.id, s.price])
+  const q = await attempt('anon', null, `select quote_stay($1, current_date + 100, current_date + 100 + $2::int, $3, $4, $5::int[], $6::jsonb) as q`,
+    [avType.id, stay.nights, stay.rooms, stay.adults, `{${stay.childAges.join(',')}}`, JSON.stringify(services.map((s) => ({ service_id: s.id, quantity: s.quantity })))])
+  const mine = priceStay({ ...stay, services })
+  const server = q.ok ? q.rows[0].q : {}
+  const pairs = [['room_total', mine.roomTotal], ['child_fees', mine.childFees], ['services_total', mine.servicesTotal], ['subtotal', mine.subtotal],
+    ['tax_total', mine.taxTotal], ['total', mine.total]]
+  const off = pairs.filter(([k, v]) => money(server[k]) !== v)
+  const bands = (server.child_bands ?? []).every((b, j) => b.count === mine.childBands[j].count && money(b.total) === mine.childBands[j].total)
+  if (!q.ok || off.length || !bands) wrong17.push(`#${i} ${q.message ?? off.map(([k, v]) => `${k}: ${server[k]} ≠ ${v}`).join(', ')} ${JSON.stringify({ ...stay, services })}`)
+  else sums17 += mine.total > 0 ? 1 : 0
+}
+check(`200 random stays cost the same in Postgres and in pricing.ts (seed ${first17})`, wrong17.length === 0 && sums17 === 200, `${wrong17.length} differ: ${wrong17.slice(0, 2).join(' | ')}`)
 await db.exec('rollback to savepoint pricing7')
 
 let bad7 = await attempt('anon', null, `select quote_stay($1, current_date + 5, current_date + 7, 1, 2, '{19}')`, [avType.id])
@@ -762,6 +807,20 @@ r10 = await rpc8(`select get_payment($1, $2)`, [ref10.toLowerCase(), 'pay-browse
 check('the hold\'s browser can read its payment', r10.ok && r10.v.status === 'initialized' && r10.v.hold_group === h10.hold_group, r10.message)
 r10 = await rpc8(`select get_payment($1, $2)`, [ref10, 'pay-browser-2'])
 check('another browser cannot (P0002)', !r10.ok && r10.code === 'P0002', r10.code)
+
+// Stage 17: the right number in the wrong currency is not the right money (5,000 naira is not 5,000 dollars).
+for (const currency of ['NGN', 'usd', null]) {
+  await db.exec('savepoint currency17')
+  const c17 = await confirm10(ref10, sub10, currency)
+  const rows17 = (await db.query(`select status_id, payment_status, confirmed_at from bookings where hold_group = $1`, [h10.hold_group])).rows
+  check(`a payment in ${currency ?? 'no currency'} instead of USD books nothing`, c17.ok && c17.v.outcome === 'needs_refund' && c17.v.booking === null && /expected .* USD/.test(c17.v.reason)
+    && rows17.length === 2 && rows17.every((b) => b.status_id !== 2 && b.payment_status !== 'paid' && b.confirmed_at === null), c17.message ?? JSON.stringify([c17.v, rows17]))
+  const owed17 = (await db.query(`select f.amount, f.status, f.requested_by from refunds f join payment_attempts a on a.id = f.attempt_id where a.reference = $1`, [ref10])).rows
+  check('… and is refunded in full', owed17.length === 1 && Number(owed17[0].amount) === Number(p10.v.amount) && owed17[0].requested_by === 'system', JSON.stringify(owed17))
+  const again17 = await confirm10(ref10, sub10, 'USD')
+  check('… and can\'t be confirmed by sending the right currency afterwards', again17.ok && again17.v.outcome === 'needs_refund', JSON.stringify(again17.v))
+  await db.exec('rollback to savepoint currency17')
+}
 
 let c10 = await confirm10(ref10, sub10)
 check('a verified payment confirms every room: paid, online', c10.ok && c10.v.outcome === 'confirmed' && c10.v.booking.payment_method === 'online'
