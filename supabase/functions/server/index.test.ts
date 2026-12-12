@@ -73,8 +73,8 @@ Deno.test('a malformed hotel id is a 400, not a database error', async () => {
 })
 
 Deno.test('staff endpoints need a signed-in user (401 before anything else)', async () => {
-  for (const path of ['/admin/rooms', '/admin/bookings', '/admin/guests']) {
-    const res = await req(path)
+  for (const [method, path] of [['GET', '/admin/rooms'], ['POST', '/admin/bookings/search'], ['POST', '/admin/guests/search'], ['GET', '/admin/overview']] as const) {
+    const res = await req(path, { method })
     assertEquals(res.status, 401, path)
     assertEquals(Object.keys(await res.json()), ['error'])
   }

@@ -50,6 +50,17 @@ const show = (r) => `${r.status} ${JSON.stringify(r.json).slice(0, 160)}`
 /** Reopen a confirmation: the email travels in the body, never in the URL (Stage 17). */
 const lookup = (reference, email, token) => call('/bookings/lookup', { method: 'POST', token, json: { reference, email } })
 
+/** Every row of a paged staff list (Stage 17), as the last answer with all the items. */
+async function listAll(path, token) {
+  const items = []
+  for (let page = 1; ; page++) {
+    const r = await call(path, { method: 'POST', token, json: { page, pageSize: 100 } })
+    if (r.status !== 200) return r
+    items.push(...r.json.items)
+    if (page * 100 >= r.json.total) return { ...r, json: { ...r.json, items } }
+  }
+}
+
 async function signIn({ email, password }) {
   const res = await fetch(`${API_URL}/auth/v1/token?grant_type=password`, {
     method: 'POST', headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' }, body: JSON.stringify({ email, password }),
@@ -244,12 +255,12 @@ r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, 
 check('PATCH /admin/rooms/:id with a bad status → 400', isErr(r, 400, /available, maintenance/), show(r))
 
 // --- staff: bookings ---------------------------------------------------------------------------
-r = await call('/admin/bookings', { token: guestToken })
-check('GET /admin/bookings as a guest → 403', isErr(r, 403), show(r))
-r = await call('/admin/bookings', { token: adminToken })
+r = await listAll('/admin/bookings/search', guestToken)
+check('POST /admin/bookings/search as a guest → 403', isErr(r, 403), show(r))
+r = await listAll('/admin/bookings/search', adminToken)
 const bookings = r.json.items ?? []
 const DESK = ['pending', 'confirmed', 'checked_in', 'checked_out', 'cancelled']
-check('GET /admin/bookings → seeded bookings with desk status, room and guest', r.status === 200 && bookings.length >= 11 &&
+check('POST /admin/bookings/search → seeded bookings with desk status, room and guest', r.status === 200 && bookings.length >= 11 &&
   bookings.every((b) => DESK.includes(b.status) && b.room?.hotel && b.guest?.email && b.guestId === b.guest.id), show(r))
 const conf = bookings.find((b) => b.status === 'confirmed')
 r = await call(`/admin/bookings/${conf.id}`, { method: 'PATCH', token: adminToken, json: { status: 'checked_in' } })
@@ -268,15 +279,56 @@ check('a guest cannot change bookings through the staff endpoint → 403', isErr
 r = await call('/admin/bookings/00000000-0000-4000-8000-000000000000', { method: 'PATCH', token: adminToken, json: { status: 'cancelled' } })
 check('unknown booking → 404', isErr(r, 404, /Booking not found/), show(r))
 
+// paging, search and filters (Stage 17)
+const bsearch = (json, token = adminToken) => call('/admin/bookings/search', { method: 'POST', token, json })
+r = await bsearch({ pageSize: 2 })
+const pg1 = r.json
+check('bookings come a page at a time, with the real total and a count per tab', r.status === 200 && pg1.items.length === 2 && pg1.page === 1 && pg1.total === bookings.length
+  && pg1.counts.all === bookings.length && pg1.counts.cancelled === bookings.filter((b) => b.status === 'cancelled').length
+  && pg1.counts.inHouse === bookings.filter((b) => b.status === 'checked_in').length, show(r))
+r = await bsearch({ pageSize: 2, page: 2 })
+check('… the next page carries on where the first stopped', r.json.items?.length === 2 && r.json.items.every((b) => !pg1.items.some((a) => a.id === b.id))
+  && pg1.items[1].checkIn >= r.json.items[0].checkIn, show(r))
+r = await bsearch({ pageSize: 2, page: 99999 })
+check('… a page past the end is the last page', r.status === 200 && r.json.page === Math.ceil(pg1.total / 2) && r.json.items.length >= 1, show(r))
+r = await bsearch({ q: conf.reference.toLowerCase() })
+check('search by reference, any case', r.json.total === 1 && r.json.items[0].id === conf.id, show(r))
+r = await bsearch({ q: conf.guest.email })
+check('search by guest email finds all of their bookings', r.json.total === bookings.filter((b) => b.guest.email === conf.guest.email).length && r.json.total >= 1, show(r))
+r = await bsearch({ q: '%' })
+check('a % in the search is a character, not a wildcard', r.status === 200 && r.json.total === 0, show(r))
+r = await bsearch({ filter: 'cancelled', hotelId: conf.room.hotel.id })
+check('filter and hotel together', r.status === 200 && r.json.items.every((b) => b.status === 'cancelled' && b.room.hotel.id === conf.room.hotel.id), show(r))
+r = await bsearch({ roomId: conf.roomId, filter: 'scheduled' })
+check("a room's stays from today on", r.status === 200 && r.json.items.every((b) => b.roomId === conf.roomId && b.status !== 'cancelled'), show(r))
+for (const [json, re] of [[{ filter: 'soon' }, /"filter" must be one of/], [{ page: 0 }, /"page" must be a whole number/], [{ pageSize: 101 }, /"pageSize"/],
+  [{ hotelId: 'x' }, /must be a UUID/], [{ from: '2027-02-31' }, /"from" must be a date/], [{ q: 5 }, /"q" must be text/], [{ sort: 'x' }, /Unknown field: sort/]]) {
+  r = await bsearch(json)
+  check(`bookings search refuses ${JSON.stringify(json)} → 400`, isErr(r, 400, re), show(r))
+}
+r = await call('/admin/bookings?email=a@b.co', { token: adminToken })
+check('the old full list is gone', r.status === 404, show(r))
+r = await call('/admin/overview', { token: adminToken })
+check('GET /admin/overview → numbers, today at the desk and 14 nights', r.status === 200 && r.json.occupancy?.length === 14 && r.json.arriving.length === Math.min(40, r.json.arrivals)
+  && r.json.inHouse === pg1.counts.inHouse && r.json.recent.length === 5 && !!r.json.recent[0].guest && Array.isArray(r.json.month), show(r))
+r = await call('/admin/overview?today=2027-02-31', { token: adminToken })
+check('… with a date that does not exist → 400', isErr(r, 400, /"today" must be a date/), show(r))
+r = await call('/admin/overview', { token: guestToken })
+check('… as a guest → 403', isErr(r, 403), show(r))
+
 // --- staff: guests -----------------------------------------------------------------------------
-r = await call('/admin/guests', { token: adminToken })
+r = await listAll('/admin/guests/search', adminToken)
 const guests = r.json.items ?? []
-check('GET /admin/guests → registered users and walk-in contacts, deduped by email', r.status === 200 &&
+check('POST /admin/guests/search → registered users and walk-in contacts, deduped by email', r.status === 200 &&
   guests.some((g) => g.email === GUEST.email && g.registered) &&
   new Set(guests.map((g) => g.email.toLowerCase())).size === guests.length, show(r))
 check('every booking guest appears in the guest list', bookings.every((b) => guests.some((g) => g.id === b.guestId)))
-r = await call('/admin/guests', { token: guestToken })
-check('GET /admin/guests as a guest → 403', isErr(r, 403), show(r))
+r = await call('/admin/guests/search', { method: 'POST', token: adminToken, json: { q: GUEST.email.toUpperCase(), pageSize: 1 } })
+const mine17 = bookings.filter((b) => b.guest.email === GUEST.email && b.status !== 'cancelled')
+check('guest search by email brings their stays and spend; the summary still covers everyone', r.status === 200 && r.json.total === 1 && r.json.items[0].stays === mine17.length
+  && r.json.items[0].spent.reduce((s, m) => s + m.amount, 0).toFixed(2) === mine17.reduce((s, b) => s + Number(b.total), 0).toFixed(2) && r.json.summary.guests === guests.length, show(r))
+r = await listAll('/admin/guests/search', guestToken)
+check('POST /admin/guests/search as a guest → 403', isErr(r, 403), show(r))
 
 // --- Stage 5: hotel content ----------------------------------------------------------------
 r = await call('/hotels?featured=true')
@@ -579,7 +631,7 @@ r = await call('/holds', { method: 'POST', token: guestToken, json: holdBody(230
 const guestHold = r.json
 r = await call(`/holds/${guestHold.holdGroup}?clientId=apitest-guest-phone`, { token: guestToken })
 check('a signed-in guest finds their hold from another device', r.status === 200 && r.json.status === 'held', show(r))
-r = await call('/admin/bookings', { token: adminToken })
+r = await listAll('/admin/bookings/search', adminToken)
 const deskHold = r.json.items?.find((b) => guestHold.references.includes(b.reference))
 check('the desk sees live holds', r.status === 200 && !!deskHold && deskHold.status === 'pending', show(r))
 check('the desk does not list released holds', !r.json.items.some((b) => hold3.references.includes(b.reference)))
@@ -631,7 +683,7 @@ r = await lookup('RV-12', 'a@b.co')
 check('lookup with a malformed reference → 400', isErr(r, 400, /RV-1A2B3C4D/), show(r))
 r = await call(`/holds/${ck.holdGroup}?clientId=${CK}`)
 check('a confirmed hold is no longer a live hold → 410', r.status === 410, show(r))
-r = await call('/admin/bookings', { token: adminToken })
+r = await listAll('/admin/bookings/search', adminToken)
 const desk9 = r.json.items?.filter((b) => conf9.references.includes(b.reference)) ?? []
 check('the desk lists online bookings as confirmed with the guest', desk9.length === 2 && desk9.every((b) => b.status === 'confirmed' && b.guest.fullName === 'Api Tester'), show(r))
 
@@ -706,7 +758,7 @@ if (payMode === 'simulated') {
   check('Pay now on a booked hold → 200 with the booking, nothing new to pay', r.status === 200 && r.json.alreadyConfirmed === true && r.json.booking.paymentStatus === 'paid', show(r))
   r = await lookup(paid.booking.reference, 'api.tester@example.com')
   check('the confirmation shows it was paid online', r.status === 200 && r.json.paymentMethod === 'online' && r.json.paymentStatus === 'paid', show(r))
-  r = await call('/admin/bookings', { token: adminToken })
+  r = await listAll('/admin/bookings/search', adminToken)
   check('the desk sees the booking as paid', r.json.items?.some((b) => b.reference === paid.booking.reference && b.paymentStatus === 'paid'), show(r))
 
   r = await call('/holds', { method: 'POST', json: { roomTypeId: ekoType10, checkIn: day(320), checkOut: day(322), rooms: 1, adults: 1, clientId: 'apitest-pay-ngn' } })
@@ -770,12 +822,12 @@ if (payMode === 'simulated') {
   check('cancelling again → 200 alreadyCancelled, no second refund', r.status === 200 && r.json.alreadyCancelled === true && r.json.refunds.length === 1, show(r))
   r = await call(`/admin/refunds/${'RVR-0123456789ABCDEF0123'}/retry`, { method: 'POST', token: adminToken, json: {} })
   check('retrying an unknown refund → 404', isErr(r, 404, /Refund not found/), show(r))
-  const desk10 = (await call('/admin/bookings', { token: adminToken })).json.items?.find((b) => b.reference === c1.reference)
+  const desk10 = (await listAll('/admin/bookings/search', adminToken)).json.items?.find((b) => b.reference === c1.reference)
   r = await call(`/admin/bookings/${desk10?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'confirmed' } })
   check('a refunded booking can\'t be reopened at the desk → 409', isErr(r, 409, /refunded/), show(r))
 
   const c2 = await paidStay(350, 351, 'apitest-cancel-2')
-  const desk2 = (await call('/admin/bookings', { token: adminToken })).json.items?.find((b) => b.reference === c2.reference)
+  const desk2 = (await listAll('/admin/bookings/search', adminToken)).json.items?.find((b) => b.reference === c2.reference)
   r = await call(`/admin/bookings/${desk2?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'cancelled' } })
   check('the desk cancels a paid booking', r.status === 200 && r.json.status === 'cancelled', show(r))
   r = await lookup10(c2.reference)
@@ -1164,8 +1216,8 @@ check('PATCH /admin/guests for a guest without an account → 400 that says why'
   check('PATCH /admin/guests/:id never changes the email → 400', isErr(r, 400, /Unknown field: email/), show(r))
   r = await call(`/admin/guests/${me14.id}`, { method: 'PATCH', token: adminToken, json: { city: 'Valletta', country: 'Malta' } })
   check('… staff correct the address', r.status === 200 && r.json.city === 'Valletta' && r.json.country === 'Malta' && r.json.email === GUEST.email, show(r))
-  r = await call('/admin/guests', { token: adminToken })
-  check('GET /admin/guests includes the address', r.json.items?.find((g) => g.id === me14.id)?.city === 'Valletta', show(r))
+  r = await listAll('/admin/guests/search', adminToken)
+  check('POST /admin/guests/search includes the address', r.json.items?.find((g) => g.id === me14.id)?.city === 'Valletta', show(r))
   await call(`/admin/guests/${me14.id}`, { method: 'PATCH', token: adminToken, json: { city: me14.city ?? null, country: me14.country ?? null } })
 }
 
@@ -1474,7 +1526,7 @@ if (SERVICE_KEY) {
     check('18.4 once confirmed: /me is hotel staff, owner of the new organization and property', r.status === 200 && r.json.role === 'hotel_admin'
       && r.json.organizations?.length === 1 && r.json.organizations[0].role === 'owner' && r.json.organizations[0].name === 'Apitest Sunrise Hotels'
       && r.json.hotelRoles?.some((x) => x.hotelId === hotel184.id && x.role === 'owner'), show(r))
-    r = await call('/admin/bookings', { token: t184 })
+    r = await listAll('/admin/bookings/search', t184)
     check('18.4 … the dashboard works for them', r.status === 200, show(r))
     r = await call(`/admin/hotels/${hotel184.id}`, { method: 'PATCH', token: t184, json: { description: 'Sea views in Lekki.' } })
     check('18.4 … they can edit their pending property', r.status === 200, show(r))
@@ -1735,10 +1787,10 @@ if (SERVICE_KEY) {
     check('18.2 GET /admin/hotels/:id of another organization is refused (403/404)', isErr(r, 403) || isErr(r, 404), show(r))
     r = await call(`/admin/room-types/${aRoom.room_type_id}`, { method: 'PATCH', token: ownerToken, json: { basePrice: 1 } })
     check('18.2 PATCH another organization’s room price → 404', isErr(r, 404), show(r))
-    r = await call('/admin/bookings', { token: ownerToken })
-    check('18.2 GET /admin/bookings: none of another organization’s', r.status === 200 && (r.json.items ?? r.json).every((b) => (b.hotel?.id ?? b.hotelId) === hotel18.id), show(r))
-    r = await call('/admin/guests', { token: ownerToken })
-    check('18.2 GET /admin/guests: nobody who only booked elsewhere', r.status === 200 && (r.json.items ?? r.json).length === 0, show(r))
+    r = await listAll('/admin/bookings/search', ownerToken)
+    check('18.2 POST /admin/bookings/search: none of another organization’s', r.status === 200 && (r.json.items ?? r.json).every((b) => (b.hotel?.id ?? b.hotelId) === hotel18.id), show(r))
+    r = await listAll('/admin/guests/search', ownerToken)
+    check('18.2 POST /admin/guests/search: nobody who only booked elsewhere', r.status === 200 && (r.json.items ?? r.json).length === 0, show(r))
     r = await call('/admin/reviews?status=all', { token: ownerToken })
     check('18.2 GET /admin/reviews: none of another organization’s', r.status === 200 && r.json.items.length === 0, show(r))
     r = await call('/admin/enquiries?status=all', { token: ownerToken })
@@ -1772,7 +1824,7 @@ if (SERVICE_KEY) {
     const deskToken = await signIn(DESK18)
     r = await call('/me', { token: deskToken })
     check('18.3 GET /me: front desk at the hotel', JSON.stringify(r.json.hotelRoles) === JSON.stringify([{ hotelId: hotel18.id, role: 'front_desk' }]), show(r))
-    r = await call('/admin/bookings', { token: deskToken })
+    r = await listAll('/admin/bookings/search', deskToken)
     check('18.3 front desk reads bookings', r.status === 200, show(r))
     r = await call(`/admin/hotels/${hotel18.id}`, { token: deskToken })
     check('18.3 front desk reads their hotel', r.status === 200 && r.json.id === hotel18.id, show(r))
@@ -1796,7 +1848,7 @@ if (SERVICE_KEY) {
     check('18.3 … who then changes prices', r.status === 200 && Number(r.json.basePrice) === 41000, show(r))
     r = await call(`/admin/staff/${desk18}`, { method: 'DELETE', token: ownerToken })
     check('18.3 the owner removes them (204)', r.status === 204, show(r))
-    r = await call('/admin/bookings', { token: deskToken })
+    r = await listAll('/admin/bookings/search', deskToken)
     check('18.3 … and their dashboard access ends', isErr(r, 403), show(r))
   } finally {
     if (desk18) await fetch(`${API_URL}/auth/v1/admin/users/${desk18}`, { method: 'DELETE', headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } })

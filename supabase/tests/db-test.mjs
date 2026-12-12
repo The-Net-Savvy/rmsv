@@ -952,11 +952,13 @@ x10 = await attempt('authenticated', U.alice, `select * from claim_emails(5)`)
 check('guests cannot send queued emails (42501)', !x10.ok && x10.code === '42501', x10.code)
 const em10 = (await rpc8(`select coalesce(jsonb_agg(e), '[]') from claim_emails(50) e`)).v
 check('the server claims queued emails (pending → sending)', em10.length > 0 && em10.every((e) => e.status === 'sending' && e.attempts === 1))
-x10 = await rpc8(`select finish_email($1, 'logged')`, [em10[0].id])
-check('an email is finished as sent, logged or failed', x10.ok && (await one(`select status, sent_at from email_outbox where id = $1`, [em10[0].id])).status === 'logged')
-x10 = await rpc8(`select booking_for_email($1)`, [em10[0].booking_reference])
+// A real database may have other mail waiting (demo calls have no booking): use one of this test's own.
+const mail10 = em10.find((e) => e.booking_reference)
+x10 = await rpc8(`select finish_email($1, 'logged')`, [mail10.id])
+check('an email is finished as sent, logged or failed', x10.ok && (await one(`select status, sent_at from email_outbox where id = $1`, [mail10.id])).status === 'logged')
+x10 = await rpc8(`select booking_for_email($1)`, [mail10.booking_reference])
 check('the server reads the booking for the template', x10.ok && x10.v.reference !== undefined)
-x10 = await attempt('anon', null, `select booking_for_email('${em10[0].booking_reference}')`)
+x10 = await attempt('anon', null, `select booking_for_email('${mail10.booking_reference}')`)
 check('anon cannot read bookings through the email function (42501)', !x10.ok && x10.code === '42501', x10.code)
 x10 = await attempt('authenticated', U.main, `update hotel_settings set late_cancellation_refund_percent = 101 where hotel_id = '${valletta.id}'`)
 check('the late refund is a percentage (23514)', !x10.ok && x10.code === '23514', x10.code)
@@ -1917,6 +1919,44 @@ check('earnings: B’s owner gets only hotel B, A’s admin never gets hotel B',
   hotelsIn(earnB).every((id) => id === hotelB) && hotelsIn(earnB).includes(hotelB) && !hotelsIn(earnA).includes(hotelB),
   JSON.stringify({ b: hotelsIn(earnB), a: hotelsIn(earnA) }))
 
+// Stage 17: the desk's paged lists run as the caller, so the same walls hold.
+const page17 = async (uid, args = '') => (await as('authenticated', uid, (tx) => tx.query(`select admin_bookings_page(${args}) as p`))).rows[0].p
+let p17 = await page17(ownerB)
+check('paged bookings: B’s owner gets only their own booking and hotel', p17.total === 1 && p17.ids[0] === keptId && p17.hotels.length === 1 && p17.hotels[0].id === hotelB, JSON.stringify(p17))
+check('… and the booked value in that hotel’s currency only', p17.booked.length === 1 && p17.booked[0].currency === 'NGN', JSON.stringify(p17.booked))
+p17 = await page17(U.ekoAdmin, `p_hotel => '${hotelB}'`)
+check('asking for another organization’s hotel finds nothing', p17.total === 0 && p17.ids.length === 0, JSON.stringify(p17))
+p17 = await page17(U.main, 'p_page_size => 100')
+const all17 = (await one(`select count(*)::int n from bookings b where b.status_id in (1, 2, 3, 4) and (b.hold_group is null or b.status_id = 1 or b.confirmed_at is not null)
+  and not (b.status_id = 1 and b.hold_expires_at is not null and b.hold_expires_at <= now())`)).n
+check('the super admin’s page counts every desk booking', p17.total === all17 && p17.counts.all === all17 && p17.ids.length === Math.min(100, all17), JSON.stringify([p17.total, all17]))
+const g17 = await as('authenticated', ownerB, (tx) => tx.query(`select admin_guests_page() as p`))
+check('paged guests: B’s owner sees Bob with one stay', g17.rows[0].p.total === 1 && g17.rows[0].p.items[0].id === U.bob && g17.rows[0].p.items[0].stays === 1, JSON.stringify(g17.rows[0].p))
+const o17 = await as('authenticated', ownerB, (tx) => tx.query(`select admin_desk_overview(current_date + 30) as p`))
+check('overview on the check-in day: one arrival, one room taken for two nights', o17.rows[0].p.arrivals === 1 && o17.rows[0].p.arrival_ids[0] === keptId
+  && o17.rows[0].p.occupancy.map((n) => n.rooms).join('') === '11' + '0'.repeat(12), JSON.stringify(o17.rows[0].p))
+// The app functions behind them skip RLS for speed, so they must pick exactly the rows RLS would.
+const rls17 = `select (select coalesce(array_agg(b.id order by b.id), '{}') from bookings b where b.status_id in (1, 2, 3, 4)
+    and (b.hold_group is null or b.status_id = 1 or b.confirmed_at is not null)
+    and not (b.status_id = 1 and b.hold_expires_at is not null and b.hold_expires_at <= now())) as by_rls,
+  (select coalesce(array_agg(d.id order by d.id), '{}') from app.desk_bookings() d) as by_desk,
+  (select coalesce(array_agg(u.id::text order by u.id::text), '{}') from users u) as guests_rls,
+  (select coalesce(array_agg(g.id order by g.id), '{}') from app.desk_guests() g where g.registered) as guests_desk`
+for (const [who, uid] of [['the super admin', U.main], ['B’s owner', ownerB], ['A’s hotel admin', U.ekoAdmin]]) {
+  const r17 = (await as('authenticated', uid, (tx) => tx.query(rls17))).rows[0]
+  check(`the desk lists hold exactly what RLS shows ${who}`, String(r17.by_rls) === String(r17.by_desk) && String(r17.guests_rls) === String(r17.guests_desk), JSON.stringify(r17).slice(0, 300))
+}
+for (const [role, uid] of [['authenticated', U.alice], ['authenticated', U.bob]]) {
+  const r17 = (await as(role, uid, (tx) => tx.query(`select (select count(*)::int from app.desk_bookings()) b, (select count(*)::int from app.desk_guests()) g`))).rows[0]
+  check('a guest gets nothing from the desk functions, not even their own booking', r17.b === 0 && r17.g === 0, JSON.stringify(r17))
+}
+for (const call17 of ['admin_bookings_page()', 'admin_guests_page()', 'admin_desk_overview()']) {
+  g18 = await attempt('authenticated', U.alice, `select ${call17}`)
+  check(`a guest can't call ${call17} (42501)`, !g18.ok && g18.code === '42501', g18.code)
+  g18 = await attempt('anon', null, `select ${call17}`)
+  check(`a visitor can't call ${call17} (42501)`, !g18.ok && g18.code === '42501', g18.code)
+}
+
 // Writes across organizations are refused or change nothing.
 g18 = await attempt('authenticated', ownerB, `update room_types set base_price = 1 where hotel_id = '${eko.id}'`)
 check('B’s owner cannot change A’s prices', g18.ok && g18.affected === 0, g18.message)
@@ -2639,6 +2679,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'booking_by_link', 'cancel_booking_by_link',
   // Stage 18.8: the super-admin panel (each checks app.is_super_admin itself)
   'admin_platform_overview', 'admin_set_property_status',
+  // Stage 17: the desk's lists (staff only, and they run as the caller: RLS picks the rows)
+  'admin_bookings_page', 'admin_guests_page', 'admin_desk_overview',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace

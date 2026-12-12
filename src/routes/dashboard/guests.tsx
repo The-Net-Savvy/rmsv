@@ -1,54 +1,44 @@
 import { useState, type FormEvent } from 'react'
-import { useSuspenseQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { Mail, Pencil, Phone, Plus, Search } from 'lucide-react'
 import { PlacesAddressInput, placesEnabled } from '../../components/PlacesAddressInput'
 import { useUpdateGuest } from '../../lib/admin-queries'
 import { Avatar, Button, Card, ErrorNote, Field, Input, Modal, Select, TierBadge } from '../../components/ui'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
-import { bookingsQuery, guestsQuery, useCreateGuest } from '../../lib/queries'
+import { GUESTS_START, guestSearchQuery, useCreateGuest } from '../../lib/queries'
+import { useDebounced } from '../../lib/useDebounced'
 import { api } from '../../lib/api'
 import { IMG } from '../../lib/seed'
 import type { Guest, GuestTier } from '../../lib/types'
-import { fmtDate, moneyTotals } from '../../lib/utils'
+import { cn, fmtDate, moneyTotals } from '../../lib/utils'
 import { toast } from '../../lib/toast'
-import { ListPagination, usePagination } from '../../components/shared'
+import { ListPagination } from '../../components/shared'
 
 export function GuestsPage() {
-  const { data: guests } = useSuspenseQuery(guestsQuery())
-  const { data: bookings } = useSuspenseQuery(bookingsQuery())
-  const [q, setQ] = useState('')
+  const [search, setSearch] = useState('')
+  const q = useDebounced(search.trim())
+  const [page, setPage] = useState(1)
+  const { data, error, isFetching, isPlaceholderData, refetch } = useQuery({
+    ...guestSearchQuery({ q, page, pageSize: GUESTS_START.pageSize }), placeholderData: keepPreviousData,
+  })
+  const summary = data?.summary
   const [adding, setAdding] = useState(false)
   const [editing, setEditing] = useState<Guest | null>(null)
-
-  const stats = (id: string) => {
-    const mine = bookings.filter((b) => b.guestId === id && b.status !== 'cancelled')
-    return {
-      stays: mine.length,
-      spent: moneyTotals(mine.map((b) => ({ amount: Number(b.total), currency: b.currency }))),
-      last: mine.map((b) => b.checkIn).sort().at(-1),
-    }
-  }
-
-  const inHouse = bookings.filter((b) => b.status === 'checked_in').length
-  const lifetime = moneyTotals(bookings.filter((b) => b.status !== 'cancelled').map((b) => ({ amount: Number(b.total), currency: b.currency })))
-
-  const filtered = guests.filter((g) => (g.fullName + ' ' + g.email).toLowerCase().includes(q.trim().toLowerCase()))
-  const pager = usePagination(filtered, 6, q)
 
   return (
     <div>
       <PageBanner
         image={IMG.resort}
-        chip={`${inHouse} guests in house right now`}
+        chip={`${summary?.inHouse ?? 0} guests in house right now`}
         eyebrow="Guest directory"
         title="Every guest,"
         accent="remembered."
         subtitle="Stays, lifetime spend and membership tier for everyone who has booked with you."
         action={api.supports.addGuests && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add guest</BannerButton>}
         aside={<BannerStats items={[
-          { label: 'Guests', value: guests.length },
-          { label: 'Superstars', value: guests.filter((g) => g.tier === 'superstar').length },
-          { label: 'Lifetime', value: lifetime },
+          { label: 'Guests', value: summary?.guests ?? 0 },
+          { label: 'Superstars', value: summary?.superstars ?? 0 },
+          { label: 'Lifetime', value: moneyTotals(summary?.lifetime ?? []) },
         ]} />}
         overlap
       />
@@ -56,43 +46,47 @@ export function GuestsPage() {
       <BannerBar>
         <label className="relative block">
           <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-subtle" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search guests by name or email" className="h-12 border-transparent bg-surface-2 pl-10" />
+          <Input aria-label="Search guests" value={search} onChange={(e) => { setSearch(e.target.value); setPage(1) }} placeholder="Search guests by name or email" className="h-12 border-transparent bg-surface-2 pl-10" />
         </label>
       </BannerBar>
 
-      <div className="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
-        {pager.pageItems.map((g) => {
-          const s = stats(g.id)
-          return (
-            <Card key={g.id} className="p-5">
-              <div className="flex items-start gap-3">
-                <Avatar name={g.fullName} className="size-14" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate font-medium text-text">{g.fullName}</p>
-                  <p className="truncate text-xs text-subtle">{g.email}</p>
-                  {(g.city || g.country) && <p className="truncate text-xs text-subtle">{[g.city, g.country].filter(Boolean).join(', ')}</p>}
-                  <div className="mt-2 flex items-center gap-2"><TierBadge tier={g.tier} />{g.registered === false && <span className="text-[11px] text-subtle">No account</span>}</div>
-                </div>
+      {error && (
+        <div className="mt-6 flex flex-wrap items-center gap-3">
+          <ErrorNote>Couldn't load the guests: {error.message}</ErrorNote>
+          <Button type="button" size="sm" variant="outline" onClick={() => void refetch()}>Try again</Button>
+        </div>
+      )}
+      {!data && !error && <p className="mt-10 text-center text-muted">Loading guests…</p>}
+      <div className={cn('mt-6 grid gap-5 transition-opacity sm:grid-cols-2 xl:grid-cols-3', isPlaceholderData && 'opacity-60')} aria-busy={isFetching}>
+        {data?.items.map((g) => (
+          <Card key={g.id} className="p-5">
+            <div className="flex items-start gap-3">
+              <Avatar name={g.fullName} className="size-14" />
+              <div className="min-w-0 flex-1">
+                <p className="truncate font-medium text-text">{g.fullName}</p>
+                <p className="truncate text-xs text-subtle">{g.email}</p>
+                {(g.city || g.country) && <p className="truncate text-xs text-subtle">{[g.city, g.country].filter(Boolean).join(', ')}</p>}
+                <div className="mt-2 flex items-center gap-2"><TierBadge tier={g.tier} />{g.registered === false && <span className="text-[11px] text-subtle">No account</span>}</div>
               </div>
-              <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-surface-2 p-3 text-center">
-                <div><p className="font-bold text-strong">{s.stays}</p><p className="text-[11px] text-subtle">Stays</p></div>
-                <div><p className="font-bold text-primary">{s.spent}</p><p className="text-[11px] text-subtle">Spent</p></div>
-                <div><p className="font-bold text-strong">{s.last ? fmtDate(s.last) : '—'}</p><p className="text-[11px] text-subtle">Latest</p></div>
-              </div>
-              <div className="mt-4 flex gap-2 text-xs">
-                <a href={`mailto:${g.email}`} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Mail className="size-3.5" /> Email</a>
-                {g.phone && <a href={`tel:${g.phone.replace(/\s/g, '')}`} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Phone className="size-3.5" /> Call</a>}
-                {g.registered !== false && (
-                  <button type="button" onClick={() => setEditing(g)} aria-label={`Edit ${g.fullName}`}
-                    className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Pencil className="size-3.5" /> Edit</button>
-                )}
-              </div>
-            </Card>
-          )
-        })}
+            </div>
+            <div className="mt-5 grid grid-cols-3 gap-2 rounded-2xl bg-surface-2 p-3 text-center">
+              <div><p className="font-bold text-strong">{g.stays}</p><p className="text-[11px] text-subtle">Stays</p></div>
+              <div><p className="font-bold text-primary">{moneyTotals(g.spent)}</p><p className="text-[11px] text-subtle">Spent</p></div>
+              <div><p className="font-bold text-strong">{g.lastStay ? fmtDate(g.lastStay) : '—'}</p><p className="text-[11px] text-subtle">Latest</p></div>
+            </div>
+            <div className="mt-4 flex gap-2 text-xs">
+              <a href={`mailto:${g.email}`} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Mail className="size-3.5" /> Email</a>
+              {g.phone && <a href={`tel:${g.phone.replace(/\s/g, '')}`} className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Phone className="size-3.5" /> Call</a>}
+              {g.registered !== false && (
+                <button type="button" onClick={() => setEditing(g)} aria-label={`Edit ${g.fullName}`}
+                  className="flex flex-1 items-center justify-center gap-1.5 rounded-xl border border-border py-2 text-muted hover:bg-surface-2"><Pencil className="size-3.5" /> Edit</button>
+              )}
+            </div>
+          </Card>
+        ))}
       </div>
-      <ListPagination page={pager.page} pageSize={pager.pageSize} total={pager.total} onPageChange={pager.setPage} noun="guests" className="mt-6" />
-      {filtered.length === 0 && <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-muted">No guests match “{q}”.</p>}
+      <ListPagination page={data?.page ?? 1} pageSize={GUESTS_START.pageSize} total={data?.total ?? 0} onPageChange={setPage} noun="guests" className="mt-6" />
+      {data?.total === 0 && <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-muted">{q ? `No guests match “${q}”.` : 'No guests yet.'}</p>}
 
       <AddGuestModal open={adding} onClose={() => setAdding(false)} />
       {editing && <EditGuestModal guest={editing} onClose={() => setEditing(null)} />}

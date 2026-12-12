@@ -93,6 +93,56 @@ export interface BookingWithRelations extends Booking {
   guest: Guest
 }
 
+/* Desk lists (Stage 17): searched, counted and paged by the backend, never in the page. */
+
+/** An amount per currency; currencies are never added together (show with moneyTotals). */
+export interface CurrencyAmount { currency: string; amount: number }
+export type BookingFilter = 'upcoming' | 'in_house' | 'past' | 'cancelled' | 'all'
+export interface BookingSearch {
+  /** `scheduled`: a room's stays from today on that aren't cancelled. */
+  filter?: BookingFilter | 'scheduled'
+  q?: string
+  hotelId?: string
+  roomId?: string
+  from?: string
+  to?: string
+  page?: number
+  pageSize?: number
+}
+export interface BookingPage {
+  items: BookingWithRelations[]
+  total: number
+  page: number
+  pageSize: number
+  /** How many match on every tab. */
+  counts: { all: number; upcoming: number; inHouse: number; past: number; cancelled: number }
+  /** What the upcoming and in-house ones are worth. */
+  booked: CurrencyAmount[]
+  hotels: { id: string; name: string }[]
+}
+export interface GuestSearch { q?: string; page?: number; pageSize?: number }
+export interface GuestWithStays extends Guest { stays: number; lastStay: string | null; spent: CurrencyAmount[] }
+export interface GuestPage {
+  items: GuestWithStays[]
+  total: number
+  page: number
+  pageSize: number
+  summary: { guests: number; superstars: number; inHouse: number; lifetime: CurrencyAmount[] }
+}
+export interface DeskOverview {
+  inHouse: number
+  arrivals: number
+  departures: number
+  /** The first 40 of each; the counts above are complete. */
+  arriving: BookingWithRelations[]
+  departing: BookingWithRelations[]
+  recent: BookingWithRelations[]
+  /** Booked value of stays that check in this month. */
+  month: CurrencyAmount[]
+  /** Rooms taken on each of the next 14 nights, today first. */
+  occupancy: { date: string; rooms: number }[]
+}
+
 export type NewRoom = Omit<Room, 'id' | 'createdAt'>
 export type NewGuest = Pick<Guest, 'fullName' | 'email' | 'phone' | 'tier'>
 export interface NewBooking {

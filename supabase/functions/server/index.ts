@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.6'
+export const VERSION = '0.18.7'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -2211,21 +2211,72 @@ function shapeBooking(raw: RawBooking, ratings: Map<string, number | null>) {
   return { ...b, guest_id: guest.id, status: deskStatus(raw), room: shapeAdminRoom(room, ratings), guest }
 }
 
-app.get('/admin/bookings', async (c) => {
+/** Full bookings for these ids, by id (RLS still applies: an id the caller may not see is simply missing). */
+async function bookingsById(db: SupabaseClient, ids: string[]) {
+  if (!ids.length) return new Map<string, Row>()
+  const [rows, ratings] = await Promise.all([db.from('bookings').select(BOOKING_SELECT).in('id', ids), hotelRatings(db)])
+  return new Map((must(rows, 'bookings') as unknown as RawBooking[]).map((b) => [b.id as string, shapeBooking(b, ratings) as Row]))
+}
+const inOrder = (byId: Map<string, Row>, ids: string[]) => ids.map((id) => byId.get(id)).filter((b) => !!b)
+
+const BOOKING_FILTERS = ['upcoming', 'in_house', 'past', 'cancelled', 'all', 'scheduled'] as const
+
+/** A list search's fields. Unlike readFields, an empty body is fine: it is the first page of everything. */
+function searchFields(body: Record<string, unknown>, allowed: readonly string[]) {
+  onlyFields(body, allowed)
+  const whole = (k: string, fallback: number, max: number) => {
+    const v = body[k] ?? fallback
+    if (typeof v !== 'number' || !Number.isInteger(v) || v < 1 || v > max) throw new ApiError(400, `"${k}" must be a whole number from 1 to ${max}`)
+    return v
+  }
+  const text = (k: string) => {
+    const v = body[k] ?? ''
+    if (typeof v !== 'string' || v.length > 100) throw new ApiError(400, `"${k}" must be text of at most 100 characters`)
+    return v.trim()
+  }
+  const id = (k: string) => {
+    const v = body[k] ?? null
+    if (v !== null && (typeof v !== 'string' || !UUID.test(v))) throw new ApiError(400, `${k} must be a UUID`)
+    return v as string | null
+  }
+  const date = (k: string) => {
+    const v = body[k] ?? null
+    if (v !== null && (typeof v !== 'string' || !isDate(v))) throw new ApiError(400, `"${k}" must be a date like 2027-01-31`)
+    return v as string | null
+  }
+  return { whole, text, id, date }
+}
+const isDate = (v: string) => ISO_DATE.test(v) && new Date(`${v}T00:00:00Z`).toJSON()?.slice(0, 10) === v
+
+/**
+ * The desk's bookings, one page at a time: { filter?, q?, hotelId?, roomId?, from?, to?, today?, page?, pageSize? } →
+ * { items, total, page, pageSize, counts, booked, hotels }. A POST because staff search by a guest's email, which
+ * must not end up in a URL. Postgres does the searching, counting and paging (admin_bookings_page).
+ */
+app.post('/admin/bookings/search', async (c) => {
   const { db } = await requireStaff(c)
-  // Failed and expired checkouts never held a room; they appear in the admin panel's payment views (Stage 14).
-  const [rows, ratings] = await Promise.all([
-    // Released holds (cancelled, never confirmed) never were stays, so the desk doesn't list them;
-    // live holds and every booking confirmed online it does.
-    db.from('bookings').select(BOOKING_SELECT).in('status_id', [1, 2, 3, 4])
-      .or('hold_group.is.null,status_id.eq.1,confirmed_at.not.is.null').order('check_in', { ascending: false }),
-    hotelRatings(db),
-  ])
-  const now = Date.now()
-  const items = (must(rows, 'bookings') as unknown as RawBooking[])
-    .filter((b) => !(b.status_id === 1 && b.hold_expires_at && Date.parse(b.hold_expires_at) <= now))
-    .map((b) => shapeBooking(b, ratings))
-  return c.json(keysToCamel({ items }))
+  const body = await jsonBody(c)
+  const f = searchFields(body, ['filter', 'q', 'hotelId', 'roomId', 'from', 'to', 'today', 'page', 'pageSize'])
+  const filter = (body.filter ?? 'all') as typeof BOOKING_FILTERS[number]
+  if (!BOOKING_FILTERS.includes(filter)) throw new ApiError(400, `"filter" must be one of: ${BOOKING_FILTERS.join(', ')}`)
+  const { ids, ...page } = must(await db.rpc('admin_bookings_page', {
+    p_filter: filter, p_search: f.text('q'), p_hotel: f.id('hotelId'), p_room: f.id('roomId'), p_from: f.date('from'), p_to: f.date('to'),
+    p_today: f.date('today') ?? todayISO(), p_page: f.whole('page', 1, 100_000), p_page_size: f.whole('pageSize', 20, 100),
+  }), 'bookings') as Row & { ids: string[] }
+  return c.json(keysToCamel({ ...page, items: inOrder(await bookingsById(db, ids), ids) }))
+})
+
+/** The overview's numbers for the desk's own date (?today=YYYY-MM-DD), with the bookings it lists. */
+app.get('/admin/overview', async (c) => {
+  const { db } = await requireStaff(c)
+  const today = c.req.query('today') ?? todayISO()
+  if (!isDate(today)) throw new ApiError(400, '"today" must be a date like 2027-01-31')
+  const { arrival_ids, departure_ids, recent_ids, ...numbers } = must(await db.rpc('admin_desk_overview', { p_today: today }), 'overview') as
+    Row & { arrival_ids: string[]; departure_ids: string[]; recent_ids: string[] }
+  const byId = await bookingsById(db, [...new Set([...arrival_ids, ...departure_ids, ...recent_ids])])
+  return c.json(keysToCamel({
+    ...numbers, arriving: inOrder(byId, arrival_ids), departing: inOrder(byId, departure_ids), recent: inOrder(byId, recent_ids),
+  }))
 })
 
 app.patch('/admin/bookings/:id', async (c) => {
@@ -2917,26 +2968,16 @@ app.patch('/admin/reviews/:id', async (c) => {
 
 // --- guests -----------------------------------------------------------------------
 
-app.get('/admin/guests', async (c) => {
+/**
+ * The guest directory, one page at a time: { q?, page?, pageSize? } → { items, total, page, pageSize, summary }. Each guest
+ * comes with their stays and what they spent per currency. A POST for the same reason as the bookings search.
+ */
+app.post('/admin/guests/search', async (c) => {
   const { db } = await requireStaff(c)
-  const [users, contacts] = await Promise.all([
-    db.from('users').select('id, full_name, email, phone, tier, created_at, address_line, city, state, postal_code, country'),
-    db.from('bookings').select('guest_name, guest_email, guest_phone, created_at').is('user_id', null).not('guest_email', 'is', null).order('created_at'),
-  ])
-  const registered = (must(users, 'guests') as (Row & { email: string; full_name: string })[]).map((u) => ({ ...u, registered: true }))
-  const seen = new Set(registered.map((u) => u.email.toLowerCase()))
-  const walkIns: Row[] = []
-  for (const b of must(contacts, 'guests') as { guest_name: string; guest_email: string; guest_phone: string | null; created_at: string }[]) {
-    const key = b.guest_email.toLowerCase()
-    if (seen.has(key)) continue
-    seen.add(key)
-    walkIns.push({
-      id: contactGuestId(b.guest_email), full_name: b.guest_name, email: b.guest_email, phone: b.guest_phone,
-      tier: 'member', created_at: b.created_at, registered: false,
-    })
-  }
-  const items = [...registered, ...walkIns].sort((a, b) => String(a.full_name).localeCompare(String(b.full_name)))
-  return c.json(keysToCamel({ items }))
+  const f = searchFields(await jsonBody(c), ['q', 'page', 'pageSize'])
+  return c.json(keysToCamel(must(await db.rpc('admin_guests_page', {
+    p_search: f.text('q'), p_page: f.whole('page', 1, 100_000), p_page_size: f.whole('pageSize', 20, 100),
+  }), 'guests')))
 })
 
 // ---------------------------------------------------------------------------
