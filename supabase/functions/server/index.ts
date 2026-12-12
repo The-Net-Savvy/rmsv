@@ -1384,6 +1384,9 @@ export interface EmailBooking {
  * (Stage 18.7) it opens the booking straight away: the token is in the URL fragment, which browsers never send
  * to a server. Without one it opens the reference + email lookup.
  */
+/** The manage link's token opens the booking without any other check, so it must never reach a log. */
+export const redactManageToken = (text: string) => text.replace(/(\/manage#k=)[^\s"'<>]+/gi, '$1[hidden]')
+
 export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = propertyUrl(b.hotel.slug), manageToken?: string | null) {
   const manage = !!manageToken && MANAGE_TOKEN.test(manageToken)
   const link = manage ? `${siteUrl}/manage#k=${manageToken}` : `${siteUrl}/booking/${encodeURIComponent(b.reference)}`
@@ -1568,7 +1571,7 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
       }
       const key = env('RESEND_API_KEY')
       if (!key) {
-        console.log(`[email:logged] to=${row.to_email} subject="${mail.subject}"\n${mail.text}`)
+        console.log(`[email:logged] to=${row.to_email} subject="${mail.subject}"\n${redactManageToken(mail.text)}`)
         status = 'logged'
       } else {
         const res = await fetch('https://api.resend.com/emails', {
