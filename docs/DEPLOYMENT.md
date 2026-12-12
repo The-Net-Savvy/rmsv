@@ -129,7 +129,7 @@ supabase secrets list                                           # names and hash
 | `PUBLIC_SUPABASE_URL` | `https://<ref>.supabase.co` | `https://<ref>.supabase.co` |
 | `PAYSTACK_SECRET_KEY` | `sk_test_…` | `sk_test_…` until live payments are approved |
 | `PAYSTACK_ALLOW_UNVERIFIED_DEV` | `false` | `false` (it is ignored on hosted projects anyway) |
-| `RESEND_API_KEY`, `EMAIL_FROM` | optional (empty = emails are logged) | a key and a sender on the verified domain |
+| `RESEND_API_KEY`, `EMAIL_FROM` | optional (empty = emails are logged) | a key and a sender on the verified domain (3.7; sign-up emails are set up separately) |
 | `SEED_ENABLED` | `true` only while seeding, then `false` | **never set** |
 
 `SUPABASE_URL`, `SUPABASE_ANON_KEY` and `SUPABASE_SERVICE_ROLE_KEY` are provided to the function by Supabase.
@@ -140,7 +140,41 @@ supabase secrets list                                           # names and hash
 - **Redirect URLs**: the web app's `/**`, plus `https://*.roomsville.com/**` once `ROOT_DOMAIN` is set
   (staff on `app.`, guests on each property's address). Keep email confirmation on.
 
-### 3.7 Web app (Vercel)
+### 3.7 Emails through Resend
+
+Two systems send email, and **both** need Resend before real people can use the project:
+
+| Emails | Sent by | Set in |
+| --- | --- | --- |
+| Sign-up confirmation, staff invitation, password reset | Supabase Auth | dashboard → Authentication → Emails → SMTP settings |
+| Bookings, refunds, trial, demo calls | our Edge Function | `RESEND_API_KEY` and `EMAIL_FROM` (3.5) |
+
+Without the first, Supabase uses its built-in sender: a few emails an hour, and only to members of the Supabase
+project's own team. Hotel owners would never get their confirmation link, so they could not sign in.
+
+1. In Resend, add the domain (Domains → Add domain), create the DNS records it shows at the domain's DNS provider,
+   and wait for **Verified**. Leave click tracking off: it rewrites the links in confirmation emails.
+2. Create two API keys with **Sending access** only, limited to that domain: one for Supabase Auth, one for the Edge
+   Function, so either can be replaced on its own. Never commit them or paste them into a chat or ticket.
+3. Supabase dashboard → Authentication → Emails → SMTP settings → enable custom SMTP:
+
+   | Field | Value |
+   | --- | --- |
+   | Sender email | `no-reply@roomsville.com` (any address on the verified domain) |
+   | Sender name | `Roomsville` |
+   | Host | `smtp.resend.com` |
+   | Port | `465` |
+   | Username | `resend` |
+   | Password | the first API key |
+
+4. Authentication → Rate limits: check the emails-per-hour limit. Custom SMTP starts low (30); raise it before launch.
+5. Set `RESEND_API_KEY` (the second key) and `EMAIL_FROM="Roomsville <no-reply@roomsville.com>"` as in 3.5.
+6. Sign up as an owner with an address outside the team and open the link. Resend → Emails shows what was sent.
+
+No domain yet? Resend's test sender `onboarding@resend.dev` works, but only to the Resend account's own address.
+Don't run `supabase config push` to a hosted project: it would put the local auth settings over these.
+
+### 3.8 Web app (Vercel)
 
 `vercel.json` serves `index.html` for every path and caches built assets. In the Vercel project:
 
@@ -149,7 +183,7 @@ supabase secrets list                                           # names and hash
 - For the SaaS addresses, add `roomsville.com` and `*.roomsville.com` under Settings → Domains (a wildcard
   needs the domain's nameservers on Vercel), and set `VITE_ROOT_DOMAIN=roomsville.com` for Production only.
 
-### 3.8 Check it
+### 3.9 Check it
 
 ```bash
 curl https://<ref>.supabase.co/functions/v1/server/health -H "apikey: <anon key>"

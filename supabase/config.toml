@@ -235,15 +235,18 @@ otp_length = 6
 # Number of seconds before the email OTP expires (defaults to 1 hour).
 otp_expiry = 3600
 
-# Use a production-ready SMTP server
+# Sign-up, invitation and password emails stay in the local test inbox (http://127.0.0.1:54324).
+# To try real delivery through Resend: put RESEND_API_KEY in supabase/.env (gitignored), uncomment this, raise
+# email_sent above, then `supabase stop` and `supabase start`. Comment it out again before `npm run api:test`:
+# the tests sign up made-up addresses, and bounces harm the sending domain. Hosted projects: docs/DEPLOYMENT.md 3.7.
 # [auth.email.smtp]
 # enabled = true
-# host = "smtp.sendgrid.net"
-# port = 587
-# user = "apikey"
-# pass = "env(SENDGRID_API_KEY)"
-# admin_email = "admin@email.com"
-# sender_name = "Admin"
+# host = "smtp.resend.com"
+# port = 465
+# user = "resend"
+# pass = "env(RESEND_API_KEY)"
+# admin_email = "onboarding@resend.dev"
+# sender_name = "Roomsville"
 
 # Uncomment to customize email template
 # [auth.email.template.invite]
