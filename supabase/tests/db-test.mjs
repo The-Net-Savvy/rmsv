@@ -2644,6 +2644,13 @@ for (const role of ['anon', 'authenticated']) {
   check(`Stage 16 … ${role} can't call it`, !w16.ok && w16.code === '42501', w16.code)
 }
 
+// --- Stage 17: foreign keys that are looked up have an index ---------------------------------------
+for (const [table, column] of [['notifications', 'hotel_id'], ['payment_attempts', 'user_id'], ['contact_enquiries', 'user_id'], ['booking_status_logs', 'actor_id']]) {
+  const ix = await one(`select count(*)::int n from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+    where i.indrelid = $1::regclass and a.attname = $2`, [`public.${table}`, column])
+  check(`${table}.${column} is indexed`, ix.n >= 1)
+}
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
