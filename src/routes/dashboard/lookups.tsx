@@ -94,7 +94,7 @@ function LookupListCard({ code, canEdit }: { code: string; canEdit: boolean }) {
       </ul>
       {canEdit && (
         <form onSubmit={add} className="mt-5 flex gap-2">
-          <Input required maxLength={120} placeholder={`New item for ${list.name.toLowerCase()}`} value={label} onChange={(e) => { create.reset(); setLabel(e.target.value) }} />
+          <Input required maxLength={120} aria-label={`New item for ${list.name.toLowerCase()}`} placeholder={`New item for ${list.name.toLowerCase()}`} value={label} onChange={(e) => { create.reset(); setLabel(e.target.value) }} />
           <Button type="submit" loading={create.isPending}><Plus className="size-4" /> Add</Button>
         </form>
       )}

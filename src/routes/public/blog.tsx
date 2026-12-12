@@ -43,7 +43,7 @@ function PostCard({ post, large }: { post: BlogPost; large?: boolean }) {
   const cover = imageSrc(post.coverImage, post.coverUrl)
   return (
     <article className={cn('group flex flex-col overflow-hidden rounded-3xl border border-border bg-surface transition hover:border-border-strong', large && 'md:col-span-2 md:flex-row')}>
-      <Link to="/blog/$slug" params={{ slug: post.slug }} className={cn('block aspect-[16/10] shrink-0 overflow-hidden bg-surface-3', large && 'md:aspect-auto md:w-3/5')}>
+      <Link to="/blog/$slug" params={{ slug: post.slug }} aria-label={post.title} className={cn('block aspect-[16/10] shrink-0 overflow-hidden bg-surface-3', large && 'md:aspect-auto md:w-3/5')}>
         {cover
           ? <img src={cover} alt={post.coverAlt} loading="lazy" className="size-full object-cover transition duration-500 group-hover:scale-105" />
           : <span className="grid size-full place-items-center text-subtle"><Newspaper className="size-10" /></span>}
