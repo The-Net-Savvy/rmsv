@@ -28,11 +28,11 @@ export function Logo({ className, light }: { className?: string; light?: boolean
     )
   }
   return (
-    <span className={cn('inline-flex items-center gap-2.5 font-bold tracking-tight', className)}>
-      <span className="grid size-9 place-items-center rounded-xl bg-primary text-white shadow-[0_8px_20px_-8px_var(--color-primary)]">
+    <span className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 font-bold tracking-tight sm:gap-2.5', className)}>
+      <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-primary text-white sm:size-9 shadow-[0_8px_20px_-8px_var(--color-primary)]">
         <Compass className="size-5" strokeWidth={2.4} />
       </span>
-      <span className={cn('text-lg', light ? 'text-white' : 'text-strong')}>{site.siteName}</span>
+      <span className={cn('truncate text-base sm:text-lg', light ? 'text-white' : 'text-strong')}>{site.siteName}</span>
     </span>
   )
 }
