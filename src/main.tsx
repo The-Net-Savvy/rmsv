@@ -29,9 +29,12 @@ createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <QueryClientProvider client={queryClient}>
       <BrandWebsiteProvider>
-        <SiteGate>
-          <RouterProvider router={router} />
-        </SiteGate>
+        {/* The booking widget shows a property's state in its own small frame, not as a full page. */}
+        {location.pathname === '/widget' ? <RouterProvider router={router} /> : (
+          <SiteGate>
+            <RouterProvider router={router} />
+          </SiteGate>
+        )}
       </BrandWebsiteProvider>
       <AppToaster />
       <SeedLoader />
