@@ -47,6 +47,8 @@ async function call(path, { method = 'GET', token = ANON_KEY, headers = {}, body
 }
 const isErr = (r, status, re) => r.status === status && typeof r.json?.error === 'string' && Object.keys(r.json).length === 1 && (!re || re.test(r.json.error))
 const show = (r) => `${r.status} ${JSON.stringify(r.json).slice(0, 160)}`
+/** Reopen a confirmation: the email travels in the body, never in the URL (Stage 17). */
+const lookup = (reference, email, token) => call('/bookings/lookup', { method: 'POST', token, json: { reference, email } })
 
 async function signIn({ email, password }) {
   const res = await fetch(`${API_URL}/auth/v1/token?grant_type=password`, {
@@ -621,11 +623,11 @@ check('the booked total matches the quote', Math.abs(Number(conf9.total) - Numbe
   `booking ${conf9.total}, quote ${q9.json.total}`)
 r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: CK, guest: guestBody, services: extras9 } })
 check('a repeated submit → 200 with the same booking, flagged', r.status === 200 && r.json.alreadyConfirmed === true && r.json.reference === conf9.reference, show(r))
-r = await call(`/bookings/lookup?reference=${conf9.references[1].toLowerCase()}&email=${encodeURIComponent('API.TESTER@example.com')}`)
-check('GET /bookings/lookup reopens the confirmation by reference + email', r.status === 200 && r.json.reference === conf9.reference && r.json.hotel.name === 'Harbour House Valletta', show(r))
-r = await call(`/bookings/lookup?reference=${conf9.reference}&email=wrong@example.com`)
+r = await lookup(conf9.references[1].toLowerCase(), 'API.TESTER@example.com')
+check('POST /bookings/lookup reopens the confirmation by reference + email', r.status === 200 && r.json.reference === conf9.reference && r.json.hotel.name === 'Harbour House Valletta', show(r))
+r = await lookup(conf9.reference, 'wrong@example.com')
 check('lookup with the wrong email → 404 that says so', isErr(r, 404, /No booking matches that reference and email/), show(r))
-r = await call(`/bookings/lookup?reference=RV-12&email=a@b.co`)
+r = await lookup('RV-12', 'a@b.co')
 check('lookup with a malformed reference → 400', isErr(r, 400, /RV-1A2B3C4D/), show(r))
 r = await call(`/holds/${ck.holdGroup}?clientId=${CK}`)
 check('a confirmed hold is no longer a live hold → 410', r.status === 410, show(r))
@@ -638,7 +640,7 @@ const gk = r.json
 r = await call(`/holds/${gk.holdGroup}/checkout`, { method: 'POST', token: guestToken, json: { guest: { phone: '+356 7900 1234' } } })
 check('a signed-in guest checks out with profile details (no browser id or address needed)', r.status === 201 && r.json.guest.email && r.json.guest.name, show(r))
 const gref = r.json.reference
-r = await call(`/bookings/lookup?reference=${gref}`, { token: guestToken })
+r = await lookup(gref, undefined, guestToken)
 check('the guest reopens their booking without the email', r.status === 200 && r.json.reference === gref, show(r))
 
 r = await call('/holds', { method: 'POST', json: holdBody(280, 281, 1, 'apitest-expire-ck') })
@@ -702,7 +704,7 @@ if (payMode === 'simulated') {
   check('verifying again → the same booking, flagged', r.status === 200 && r.json.alreadyConfirmed === true && r.json.booking.reference === paid.booking.reference, show(r))
   r = await call(`/holds/${ph.holdGroup}/payments`, { method: 'POST', json: payBody })
   check('Pay now on a booked hold → 200 with the booking, nothing new to pay', r.status === 200 && r.json.alreadyConfirmed === true && r.json.booking.paymentStatus === 'paid', show(r))
-  r = await call(`/bookings/lookup?reference=${paid.booking.reference}&email=api.tester@example.com`)
+  r = await lookup(paid.booking.reference, 'api.tester@example.com')
   check('the confirmation shows it was paid online', r.status === 200 && r.json.paymentMethod === 'online' && r.json.paymentStatus === 'paid', show(r))
   r = await call('/admin/bookings', { token: adminToken })
   check('the desk sees the booking as paid', r.json.items?.some((b) => b.reference === paid.booking.reference && b.paymentStatus === 'paid'), show(r))
@@ -747,7 +749,7 @@ r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token
 check('staff set the refund policy', r.status === 200 && r.json.freeCancellationHours === 48 && r.json.lateCancellationRefundPercent === 25, show(r))
 await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { freeCancellationHours: 24, lateCancellationRefundPercent: 0 } })
 
-const lookup10 = (ref) => call(`/bookings/lookup?reference=${ref}&email=api.tester@example.com`)
+const lookup10 = (ref) => lookup(ref, 'api.tester@example.com')
 if (payMode === 'simulated') {
   const paidStay = async (from, to, client) => {
     const h = (await call('/holds', { method: 'POST', json: holdBody(from, to, 1, client) })).json

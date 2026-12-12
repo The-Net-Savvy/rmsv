@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.5'
+export const VERSION = '0.18.6'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -1665,10 +1665,17 @@ app.post('/admin/outbox/run', async (c) => {
   return c.json({ refunds, emails, expiredHolds, trials, emailMode: emailMode() })
 })
 
-/** Reopen a confirmation: ?reference=RV-…&email=… (email optional for the signed-in guest who booked). */
-app.get('/bookings/lookup', async (c) => {
-  const reference = c.req.query('reference')?.trim()
-  const email = c.req.query('email')?.trim() || null
+/**
+ * Reopen a confirmation: POST { reference, email? } (email optional for the signed-in guest who booked).
+ * A POST so the guest's email stays out of URLs, and so out of access logs and browser history.
+ */
+app.post('/bookings/lookup', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['reference', 'email'])
+  if (body.reference !== undefined && typeof body.reference !== 'string') throw new ApiError(400, '"reference" must be text')
+  if (body.email !== undefined && body.email !== null && typeof body.email !== 'string') throw new ApiError(400, '"email" must be text')
+  const reference = body.reference?.trim()
+  const email = body.email?.trim() || null
   if (!reference) throw new ApiError(400, '"reference" is required (it looks like RV-1A2B3C4D)')
   if (email !== null && email.length > 254) throw new ApiError(400, '"email" is too long')
   const auth = await verifyUserToken(c)

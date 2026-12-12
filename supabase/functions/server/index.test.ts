@@ -208,12 +208,22 @@ Deno.test('checkout and booking lookup validate the request before any database 
     assertEquals(res.status, 400, JSON.stringify(body))
     assertEquals(await res.json(), { error }, JSON.stringify(body))
   }
-  let res = await req('/bookings/lookup?email=a@b.co')
-  assertEquals(res.status, 400)
-  assertEquals(await res.json(), { error: '"reference" is required (it looks like RV-1A2B3C4D)' })
-  res = await req('/bookings/lookup?reference=RV-1A2B3C4D')
-  assertEquals(res.status, 400)
-  assertEquals(await res.json(), { error: 'Enter the email address the booking was made with' })
+  const lookup = (body: unknown) => req('/bookings/lookup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  for (const [body, error] of [
+    [{ email: 'a@b.co' }, '"reference" is required (it looks like RV-1A2B3C4D)'],
+    [{ reference: 'RV-1A2B3C4D' }, 'Enter the email address the booking was made with'],
+    [{ reference: 42 }, '"reference" must be text'],
+    [{ reference: 'RV-1A2B3C4D', email: ['a@b.co'] }, '"email" must be text'],
+    [{ reference: 'RV-1A2B3C4D', token: 'x' }, 'Unknown field: token (allowed: reference, email)'],
+  ] as const) {
+    const res = await lookup(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    assertEquals(await res.json(), { error }, JSON.stringify(body))
+  }
+  // The old GET put the guest's email in the URL: it is gone.
+  const old = await req('/bookings/lookup?reference=RV-1A2B3C4D&email=a@b.co')
+  assertEquals(old.status, 404)
+  await old.body?.cancel()
 })
 
 Deno.test('payment mode: Paystack with a secret key, simulated only when allowed on a local stack, else off', async () => {

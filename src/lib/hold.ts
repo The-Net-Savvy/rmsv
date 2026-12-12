@@ -732,9 +732,10 @@ const supabaseHolds: HoldApi = {
     return res.status === 'paid' ? { ...res, booking: confirmationFromServer(res.booking) } : res
   },
   async findBooking(reference, email) {
-    const p = new URLSearchParams({ reference: reference.trim() })
-    if (email?.trim()) p.set('email', email.trim())
-    return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/bookings/lookup?${p}`, { token: await customerAuth.token() }))
+    // The email goes in the body, never in a URL.
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/lookup', {
+      method: 'POST', body: { reference: reference.trim(), ...(email?.trim() ? { email: email.trim() } : {}) }, token: await customerAuth.token(),
+    }))
   },
   async cancelBooking(reference, email) {
     // The email goes in the body, never in a URL.

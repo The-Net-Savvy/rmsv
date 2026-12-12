@@ -316,7 +316,7 @@ RLS decides what each caller sees.
 | POST | `/bookings/:reference/cancel` | optional | `{ email }` (optional for the guest who booked) → 200 the confirmation, cancelled, with `refunds`; a repeat → `alreadyCancelled`; 404 wrong email; 409 checked in or past check-in time |
 | POST | `/admin/refunds/:reference/retry` | staff | Put a failed or stuck refund back in the queue and send it now; 409 if already processed |
 | POST | `/admin/outbox/run` | main admin | Send queued refunds and emails now → counts and `emailMode` |
-| GET | `/bookings/lookup` | optional | `?reference=RV-…&email=…` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
+| POST | `/bookings/lookup` | optional | `{ reference, email? }` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
 | GET | `/config` | none | `{ holdMinutes, onlinePayment, email, contact }` (`onlinePayment`: `paystack`, `simulated` or `null`, also `null` when the main admin switched it off; `email`: `resend` or `log`; `contact`: `{ email, phone, address }`) |
 | GET | `/admin/settings` | staff | `{ holdMinutes, onlinePayments, contact, paymentProvider, emailMode, canEdit }` |
 | PATCH | `/admin/config` | main admin | Any of `holdMinutes` (1–60), `onlinePayments` (`on`/`off`), `contactEmail`, `contactPhone`, `contactAddress` → the settings |
