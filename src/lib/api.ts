@@ -228,7 +228,7 @@ async function staffToken() {
 }
 export { staffToken }
 const staffGet = async <T,>(path: string) => fetchAPI<T>(path, { token: await staffToken() })
-const staffPost = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'POST', body, token: await staffToken() })
+const staffSearch = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'POST', readOnly: true, body, token: await staffToken() })
 const staffPatch = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'PATCH', body, token: await staffToken() })
 
 const demoOnly = (what: string) =>
@@ -298,13 +298,13 @@ const supabaseApi: Api = {
     return toRoom(await staffPatch<AdminRoom>(`/admin/rooms/${id}`, { status: patch.status, reopensOn: patch.reopensOn ?? null }))
   },
   async searchGuests(q) {
-    const r = await staffPost<Omit<GuestPage, 'items'> & { items: (AdminGuest & { stays: number; lastStay: string | null; spent: CurrencyAmount[] })[] }>('/admin/guests/search', q)
+    const r = await staffSearch<Omit<GuestPage, 'items'> & { items: (AdminGuest & { stays: number; lastStay: string | null; spent: CurrencyAmount[] })[] }>('/admin/guests/search', q)
     return { ...r, items: r.items.map((g) => ({ ...toGuest(g), stays: g.stays, lastStay: g.lastStay, spent: g.spent })) }
   },
   async createGuest() { throw demoOnly('Adding guests') },
   // "today" is the desk's own date, not the server's.
   async searchBookings(q) {
-    const r = await staffPost<Omit<BookingPage, 'items'> & { items: AdminBooking[] }>('/admin/bookings/search', { ...q, today: todayISO() })
+    const r = await staffSearch<Omit<BookingPage, 'items'> & { items: AdminBooking[] }>('/admin/bookings/search', { ...q, today: todayISO() })
     return { ...r, items: r.items.map(toBooking) }
   },
   async deskOverview() {

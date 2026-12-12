@@ -62,7 +62,11 @@ import { teamQuery } from './lib/team-queries'
 import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false } },
+  defaultOptions: { queries: {
+    staleTime: 30_000, refetchOnWindowFocus: false,
+    // A read that timed out has already kept someone waiting 20 s: show the error rather than start over three times.
+    retry: (failures, err) => failures < 3 && !(err instanceof ApiRequestError && err.timedOut),
+  } },
 })
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
