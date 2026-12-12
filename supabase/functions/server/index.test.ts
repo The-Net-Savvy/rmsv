@@ -73,8 +73,8 @@ Deno.test('a malformed hotel id is a 400, not a database error', async () => {
 })
 
 Deno.test('staff endpoints need a signed-in user (401 before anything else)', async () => {
-  for (const path of ['/admin/rooms', '/admin/bookings', '/admin/guests']) {
-    const res = await req(path)
+  for (const [method, path] of [['GET', '/admin/rooms'], ['POST', '/admin/bookings/search'], ['POST', '/admin/guests/search'], ['GET', '/admin/overview']] as const) {
+    const res = await req(path, { method })
     assertEquals(res.status, 401, path)
     assertEquals(Object.keys(await res.json()), ['error'])
   }
@@ -208,12 +208,22 @@ Deno.test('checkout and booking lookup validate the request before any database 
     assertEquals(res.status, 400, JSON.stringify(body))
     assertEquals(await res.json(), { error }, JSON.stringify(body))
   }
-  let res = await req('/bookings/lookup?email=a@b.co')
-  assertEquals(res.status, 400)
-  assertEquals(await res.json(), { error: '"reference" is required (it looks like RV-1A2B3C4D)' })
-  res = await req('/bookings/lookup?reference=RV-1A2B3C4D')
-  assertEquals(res.status, 400)
-  assertEquals(await res.json(), { error: 'Enter the email address the booking was made with' })
+  const lookup = (body: unknown) => req('/bookings/lookup', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  for (const [body, error] of [
+    [{ email: 'a@b.co' }, '"reference" is required (it looks like RV-1A2B3C4D)'],
+    [{ reference: 'RV-1A2B3C4D' }, 'Enter the email address the booking was made with'],
+    [{ reference: 42 }, '"reference" must be text'],
+    [{ reference: 'RV-1A2B3C4D', email: ['a@b.co'] }, '"email" must be text'],
+    [{ reference: 'RV-1A2B3C4D', token: 'x' }, 'Unknown field: token (allowed: reference, email)'],
+  ] as const) {
+    const res = await lookup(body)
+    assertEquals(res.status, 400, JSON.stringify(body))
+    assertEquals(await res.json(), { error }, JSON.stringify(body))
+  }
+  // The old GET put the guest's email in the URL: it is gone.
+  const old = await req('/bookings/lookup?reference=RV-1A2B3C4D&email=a@b.co')
+  assertEquals(old.status, 404)
+  await old.body?.cancel()
 })
 
 Deno.test('payment mode: Paystack with a secret key, simulated only when allowed on a local stack, else off', async () => {
@@ -589,7 +599,7 @@ Deno.test('site routing: GET /site/:slug turns away malformed addresses without 
 })
 
 Deno.test('manage links: emails open the booking from a fragment token; malformed tokens never reach the database', async () => {
-  const { renderEmail } = await import('./index.ts')
+  const { renderEmail, redactManageToken, maskEmail } = await import('./index.ts')
   const booking = {
     reference: 'RV-1A2B3C4D', references: ['RV-1A2B3C4D'], status: 'confirmed', payment_status: 'unpaid', payment_method: 'pay_at_hotel',
     hotel: { name: 'Eko Bay', slug: 'eko-bay-suites', check_in_time: '14:00' }, room_type: { name: 'Business Room' }, check_in: '2027-02-10',
@@ -599,6 +609,9 @@ Deno.test('manage links: emails open the booking from a fragment token; malforme
   const mail = renderEmail('booking_confirmed', booking, {}, 'https://eko-bay-suites.rooms.test', token)
   if (!mail.text.includes(`https://eko-bay-suites.rooms.test/manage#k=${token}`)) throw new Error(mail.text)
   if (!mail.text.includes('View or cancel your booking') || mail.text.includes('@') || mail.text.includes('asked for this email')) throw new Error(mail.text)
+  assertEquals(maskEmail('ada.lovelace@example.com'), 'a***@example.com')
+  const logged = redactManageToken(mail.text)
+  if (logged.includes(token) || !logged.includes('/manage#k=[hidden]') || !logged.includes('RV-1A2B3C4D')) throw new Error(logged)
   const bad = renderEmail('booking_confirmed', booking, {}, 'https://x.test', 'not-a-token')
   if (!bad.text.includes('https://x.test/booking/RV-1A2B3C4D')) throw new Error('a malformed token falls back to the lookup link')
   const post = (path: string, body: unknown) => req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })

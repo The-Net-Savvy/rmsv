@@ -10,7 +10,7 @@ import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../componen
 import { CATEGORIES, DEFAULT_CHECK_IN, DEFAULT_CHECK_OUT, type Room } from '../../lib/types'
 import { Avatar, Button, Card, ConfirmModal, ErrorNote, FacilityIcon, Field, Img, Input, Modal, StatusBadge, Switch } from '../../components/ui'
 import { api } from '../../lib/api'
-import { bookingsQuery, roomQuery, useUpdateRoom } from '../../lib/queries'
+import { roomQuery, roomStaysQuery, useUpdateRoom } from '../../lib/queries'
 import { roomCalendarQuery, useAddBlock, useRemoveBlock, useUpdateUnit } from '../../lib/admin-queries'
 import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
 import { cn, fmtDate, fmtRange, fmtTime, money, toISO, todayISO, addDays } from '../../lib/utils'
@@ -32,7 +32,7 @@ function bedSetup(capacity: number) {
 export function RoomDetailPage() {
   const { roomId } = routeApi.useParams()
   const { data: room } = useSuspenseQuery(roomQuery(roomId))
-  const { data: bookings } = useSuspenseQuery(bookingsQuery())
+  const { data: stays } = useSuspenseQuery(roomStaysQuery(roomId))
   const updateRoom = useUpdateRoom()
   // Stage 18.3: front desk sees rooms and blocked dates but doesn't change them (Postgres refuses it too).
   const can = useStaffPermissions()
@@ -43,18 +43,17 @@ export function RoomDetailPage() {
   const [editingUnit, setEditingUnit] = useState(false)
   const [pausing, setPausing] = useState(false)
 
-  const roomBookings = bookings.filter((b) => b.roomId === room.id)
   const maintenance = room.status === 'maintenance'
 
   const gallery = room.gallery.length ? room.gallery : [room.image]
-  const upcoming = roomBookings.filter((b) => b.checkOut >= todayISO() && b.status !== 'cancelled').sort((a, b) => a.checkIn.localeCompare(b.checkIn))
+  const upcoming = stays.items
 
   return (
     <div className="space-y-6">
     <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Rooms', to: '/dashboard/rooms' }, { label: room.name }]} className="-mt-1 px-1" />
     <PageBanner
       image={gallery[active] ?? room.image}
-      chip={maintenance ? `Under maintenance · ${room.reopensOn ? `reopens ${fmtDate(room.reopensOn)}` : 'bookings paused'}` : `${upcoming.length} upcoming stays · ${CATEGORY_LABEL[room.category]}`}
+      chip={maintenance ? `Under maintenance · ${room.reopensOn ? `reopens ${fmtDate(room.reopensOn)}` : 'bookings paused'}` : `${stays.total} upcoming stays · ${CATEGORY_LABEL[room.category]}`}
       eyebrow={room.location}
       title={room.name}
       accent={`${money(room.price, room.currency ?? 'USD')} / night`}
@@ -88,7 +87,7 @@ export function RoomDetailPage() {
       aside={<BannerStats items={[
         { label: 'Rating', value: room.rating.toFixed(1).replace('.', ',') },
         { label: 'Sleeps', value: room.capacity },
-        { label: 'Upcoming', value: upcoming.length },
+        { label: 'Upcoming', value: stays.total },
       ]} />}
       overlap
     />
@@ -196,6 +195,7 @@ export function RoomDetailPage() {
               ))}
             </ul>
           )}
+          {stays.total > upcoming.length && <p className="mt-3 text-xs text-subtle">The next {upcoming.length} of {stays.total}; the rest are in Bookings.</p>}
         </Card>
       </div>
 

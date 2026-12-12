@@ -43,7 +43,10 @@ function PromoBanner() {
 
 function Count({ n }: { n: number }) {
   if (!n) return null
-  return <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-bold leading-5 text-white">{n}</span>
+  // On phones it sits on the icon's corner, so a full compare list doesn't push the header wider.
+  return (
+    <span className="grid min-w-5 place-items-center rounded-full bg-accent px-1.5 text-[11px] font-bold leading-5 text-white max-sm:absolute max-sm:right-0 max-sm:top-0.5 max-sm:min-w-4 max-sm:px-1 max-sm:text-[10px] max-sm:leading-4">{n}</span>
+  )
 }
 
 /**
@@ -56,7 +59,7 @@ export function useOwnHeader() {
   useLayoutEffect(() => { set(true); return () => set(false) }, [set])
 }
 
-const navLink = 'inline-flex items-center gap-2 rounded-2xl px-2 py-2.5 sm:px-3 text-sm font-medium text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
+const navLink = 'relative inline-flex items-center gap-2 rounded-2xl px-1.5 py-2.5 min-[375px]:px-2 sm:px-3 text-sm font-medium text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
 
 export function PublicLayout() {
   const { user } = useAuth()
@@ -70,8 +73,8 @@ export function PublicLayout() {
       <PromoBanner />
       {!ownHeader && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
-          <Link to="/" className="mr-auto"><Logo /></Link>
-          {tenant.catalogue && <nav aria-label="Main" className="flex items-center gap-1">
+          <Link to="/" className="mr-auto min-w-0"><Logo /></Link>
+          {tenant.catalogue && <nav aria-label="Main" className="flex items-center sm:gap-1">
             <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>
             <Link to="/compare" className={navLink} aria-label={`Compare rooms${comparing.length ? ` (${comparing.length})` : ''}`}>
               <Rows3 className="size-4" /><span className="hidden sm:inline">Compare</span><Count n={comparing.length} />
@@ -97,7 +100,7 @@ export function PublicLayout() {
             </>
           ) : (
             <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
-              className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
+              className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-3 text-sm font-semibold text-white hover:bg-primary-hover sm:px-4">
               Sign in
             </Link>
           )}

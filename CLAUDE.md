@@ -157,6 +157,12 @@ plain text input). Never block a page because a key is missing.
   `hotel_setup.sample_policy`); only that trigger may set it (`app.seeding_samples`), and any real edit clears it (`guard_sample_flag`). `app.setup_problems`
   lists unchecked samples, so a property can't be submitted with them; `resolve_sample_data` (`POST /admin/hotels/:id/samples`) keeps or removes the rest
   (never a sample room with bookings, `RVO11`). Demo mode mirrors it in `content-api.ts` (its rooms are room types, so there is no separate rooms check).
+- Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
+  `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
+  `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,
+  so change them together with the policies. Searches and lookups that carry an email are POSTs (`readOnly: true` in `fetchAPI`), never query strings.
+  `fetchAPI` always has a time limit (20 s reads, 30 s changes, 2 min uploads). `cn()` merges Tailwind classes, the last one wins: new theme
+  shadow names must be added to it in `lib/utils.ts`. Manage tokens are redacted in logs (`redactManageToken`).
 - RLS helpers live in the `app` schema (not exposed by PostgREST): `app.is_admin()`,
   `app.is_main_admin()`, `app.manages_hotel(id)`, `app.hotel_is_public(id)`. Use them
   in new policies instead of re-deriving staff scope.

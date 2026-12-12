@@ -1,13 +1,14 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
-import { ArrowRight, CircleCheck, X } from 'lucide-react'
+import { ArrowRight, CircleCheck, Search, X } from 'lucide-react'
 import { Calendar } from '../Calendar'
-import { Button, ErrorNote, Field, Input, Select, Textarea } from '../ui'
+import { Avatar, Button, ErrorNote, Field, Input, Select, Textarea } from '../ui'
 import { roomCalendarQuery, useCreateDeskBooking } from '../../lib/admin-queries'
-import { guestsQuery, roomsQuery } from '../../lib/queries'
+import { guestSearchQuery, roomsQuery } from '../../lib/queries'
+import { useDebounced } from '../../lib/useDebounced'
 import { publicApi } from '../../lib/public-api'
 import { toast } from '../../lib/toast'
-import type { BookingDetail, NightState, Room } from '../../lib/types'
+import type { BookingDetail, Guest, NightState, Room } from '../../lib/types'
 import { addDays, cn, fmtRange, money, nightsBetween, toISO, todayISO } from '../../lib/utils'
 
 const NIGHT_LABEL: Partial<Record<NightState, string>> = {
@@ -24,6 +25,59 @@ function useTakenNights(roomId: string | undefined, month: Date) {
   return { taken, loading: cal.isLoading, error: cal.error }
 }
 
+/** Find someone who has stayed before by name or email, or leave it and type a new guest's details. */
+function GuestPicker({ picked, onPick }: { picked: Guest | null; onPick: (g: Guest | null) => void }) {
+  const [text, setText] = useState('')
+  const q = useDebounced(text.trim())
+  const search = useQuery({ ...guestSearchQuery({ q, pageSize: 5 }), enabled: !picked && q.length >= 2 })
+  if (picked) {
+    return (
+      <div className="flex items-center gap-3 rounded-2xl border border-border bg-surface-2 p-3">
+        <Avatar name={picked.fullName} className="size-9 rounded-xl" />
+        <div className="min-w-0 flex-1">
+          <p className="truncate text-sm font-medium text-text">{picked.fullName}</p>
+          <p className="truncate text-xs text-subtle">{picked.email}{picked.registered ? ' · has an account' : ''}</p>
+        </div>
+        <Button type="button" size="sm" variant="ghost" onClick={() => { setText(''); onPick(null) }}>Someone else</Button>
+      </div>
+    )
+  }
+  const asked = q.length >= 2
+  return (
+    <div className="space-y-2">
+      <Field label="Find a past guest (optional)">
+        <div className="relative">
+          <Search aria-hidden className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-subtle" />
+          {/* Enter picks nothing here: it must not submit the booking. */}
+          <Input value={text} onChange={(e) => setText(e.target.value)} onKeyDown={(e) => { if (e.key === 'Enter') e.preventDefault() }}
+            placeholder="Name or email" autoComplete="off" maxLength={100} className="pl-10" />
+        </div>
+      </Field>
+      {asked && search.error && <ErrorNote>Couldn't search the guests: {search.error.message}</ErrorNote>}
+      {asked && search.data && (
+        <div aria-live="polite">
+          {search.data.items.length === 0 ? <p className="px-1 text-xs text-subtle">Nobody found. Fill in their details below.</p> : (
+            <ul className="divide-y divide-border overflow-hidden rounded-2xl border border-border">
+              {search.data.items.map((g) => (
+                <li key={g.id}>
+                  <button type="button" onClick={() => onPick(g)} className="flex w-full items-center gap-3 px-3 py-2 text-left transition hover:bg-hover">
+                    <span className="min-w-0 flex-1">
+                      <span className="block truncate text-sm font-medium text-text">{g.fullName}</span>
+                      <span className="block truncate text-xs text-subtle">{g.email}</span>
+                    </span>
+                    <span className="shrink-0 text-xs text-muted">{g.stays} stay{g.stays === 1 ? '' : 's'}</span>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+          {search.data.total > search.data.items.length && <p className="px-1 pt-1 text-xs text-subtle">{search.data.total} match: keep typing to narrow it down.</p>}
+        </div>
+      )}
+    </div>
+  )
+}
+
 /**
  * A booking made at the front desk for one room: dates on an availability-aware calendar (taken
  * nights greyed out), the guest (a known guest or someone new), the party and a live price.
@@ -31,7 +85,6 @@ function useTakenNights(roomId: string | undefined, month: Date) {
  */
 export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDone?: (b: BookingDetail) => void }) {
   const { data: rooms } = useSuspenseQuery(roomsQuery())
-  const { data: guests } = useSuspenseQuery(guestsQuery())
   const create = useCreateDeskBooking()
   const bookable = rooms.filter((r) => r.isActive !== false)
   const [roomId, setRoomId] = useState(fixedRoom?.id ?? '')
@@ -39,7 +92,7 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
   const [month, setMonth] = useState(() => new Date())
   const [start, setStart] = useState<string>()
   const [end, setEnd] = useState<string>()
-  const [guestId, setGuestId] = useState('new')
+  const [guest, setGuest] = useState<Guest | null>(null)
   const [name, setName] = useState('')
   const [email, setEmail] = useState('')
   const [phone, setPhone] = useState('')
@@ -69,20 +122,18 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
     retry: false,
   })
 
-  function pickGuest(id: string) {
-    setGuestId(id)
-    const g = guests.find((x) => x.id === id)
+  function pickGuest(g: Guest | null) {
+    setGuest(g)
     setName(g?.fullName ?? ''); setEmail(g?.email ?? ''); setPhone(g?.phone ?? '')
   }
 
   async function submit(e: FormEvent) {
     e.preventDefault()
     if (!room || !start || !end) return
-    const g = guests.find((x) => x.id === guestId)
     try {
       const b = await create.mutateAsync({
         roomId: room.id, checkIn: start, checkOut: end, adults, childAges: ages, guestName: name, guestEmail: email,
-        guestPhone: phone || null, userId: g?.registered ? g.id : null, specialRequests: requests || null,
+        guestPhone: phone || null, userId: guest?.registered ? guest.id : null, specialRequests: requests || null,
       })
       toast.success(`Booked ${b.reference}`, { description: `${b.guest.fullName} · ${room.name} · ${fmtRange(start, end)}` })
       setDone(`Booked ${b.reference} for ${b.guest.fullName}, ${fmtRange(start, end)}. Confirmation email sent.`)
@@ -118,12 +169,7 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
             </p>
           )}
 
-          <Field label="Guest">
-            <Select value={guestId} onChange={(e) => pickGuest(e.target.value)}>
-              <option value="new">Someone new…</option>
-              {guests.map((g) => <option key={g.id} value={g.id}>{g.fullName} — {g.email}{g.registered ? ' (account)' : ''}</option>)}
-            </Select>
-          </Field>
+          <GuestPicker picked={guest} onPick={pickGuest} />
           <div className="grid gap-3 sm:grid-cols-2">
             <Field label="Full name"><Input value={name} onChange={(e) => setName(e.target.value)} required maxLength={120} /></Field>
             <Field label="Email" hint="The confirmation goes here."><Input type="email" value={email} onChange={(e) => setEmail(e.target.value)} required /></Field>

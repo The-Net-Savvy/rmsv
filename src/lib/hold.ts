@@ -732,9 +732,10 @@ const supabaseHolds: HoldApi = {
     return res.status === 'paid' ? { ...res, booking: confirmationFromServer(res.booking) } : res
   },
   async findBooking(reference, email) {
-    const p = new URLSearchParams({ reference: reference.trim() })
-    if (email?.trim()) p.set('email', email.trim())
-    return confirmationFromServer(await fetchAPI<BookingConfirmation>(`/bookings/lookup?${p}`, { token: await customerAuth.token() }))
+    // The email goes in the body, never in a URL.
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/lookup', {
+      method: 'POST', readOnly: true, body: { reference: reference.trim(), ...(email?.trim() ? { email: email.trim() } : {}) }, token: await customerAuth.token(),
+    }))
   },
   async cancelBooking(reference, email) {
     // The email goes in the body, never in a URL.
@@ -744,7 +745,7 @@ const supabaseHolds: HoldApi = {
   },
   // The token goes in the body, never in a URL (it came to the page in the fragment).
   async openBookingLink(token) {
-    return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/manage', { method: 'POST', body: { token } }))
+    return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/manage', { method: 'POST', readOnly: true, body: { token } }))
   },
   async cancelBookingByLink(token) {
     return confirmationFromServer(await fetchAPI<BookingConfirmation>('/bookings/manage/cancel', { method: 'POST', body: { token } }))

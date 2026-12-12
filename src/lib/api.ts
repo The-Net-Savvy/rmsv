@@ -4,19 +4,22 @@ import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
 import { makeSeedBookings, seedGuests, seedRooms } from './seed'
 import type {
-  AdminBooking, AdminGuest, AdminRoom, Booking, BookingStatus, BookingWithRelations, Guest, NewBooking, NewGuest, NewRoom,
-  Room, RoomCategory,
+  AdminBooking, AdminGuest, AdminRoom, Booking, BookingPage, BookingSearch, BookingStatus, BookingWithRelations, CurrencyAmount, DeskOverview,
+  Guest, GuestPage, GuestSearch, NewBooking, NewGuest, NewRoom, Room, RoomCategory,
 } from './types'
-import { nightsBetween, overlaps, todayISO, uid } from './utils'
+import { addDays, nightsBetween, overlaps, sumByCurrency, toISO, todayISO, uid } from './utils'
 
 export interface Api {
   listRooms(): Promise<Room[]>
   getRoom(id: string): Promise<Room>
   createRoom(input: NewRoom): Promise<Room>
   updateRoom(id: string, patch: Partial<NewRoom>): Promise<Room>
-  listGuests(): Promise<Guest[]>
+  /** One page of guests, with their stays and spend. */
+  searchGuests(q: GuestSearch): Promise<GuestPage>
   createGuest(input: NewGuest): Promise<Guest>
-  listBookings(): Promise<BookingWithRelations[]>
+  /** One page of bookings, with the count on every tab. */
+  searchBookings(q: BookingSearch): Promise<BookingPage>
+  deskOverview(): Promise<DeskOverview>
   createBooking(input: NewBooking): Promise<Booking>
   updateBookingStatus(id: string, status: BookingStatus): Promise<Booking>
   resetDemoData?(): Promise<void>
@@ -38,8 +41,6 @@ const assertNoConflict = (existing: Booking[], input: NewBooking) => {
   )
   if (clash) throw new BookingConflictError()
 }
-
-const byCheckInDesc = (a: Booking, b: Booking) => b.checkIn.localeCompare(a.checkIn)
 
 /* ---------------------------------------------------------------- local (browser) */
 
@@ -75,6 +76,21 @@ function save(db: LocalDb) {
 export const localDb = { load, save }
 export const latency = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 220))
 
+/** Every demo booking with its room and guest, and what the desk lists need from them (mirrors app.desk_bookings). */
+function demoDesk() {
+  const db = load()
+  return db.bookings
+    .map((b) => ({ ...b, room: db.rooms.find((r) => r.id === b.roomId)!, guest: db.guests.find((g) => g.id === b.guestId)! }))
+    .filter((b) => b.room && b.guest)
+}
+const demoHotel = (b: BookingWithRelations) => b.room.hotelName ?? b.room.location
+const amounts = (rows: BookingWithRelations[]) => sumByCurrency(rows.map((b) => ({ amount: Number(b.total), currency: b.currency })))
+/** The asked page of a list; past the end it is the last page, as in Postgres. */
+function pageOf<T>(rows: T[], page = 1, pageSize = 20) {
+  const current = Math.min(Math.max(page, 1), Math.max(1, Math.ceil(rows.length / pageSize)))
+  return { items: rows.slice((current - 1) * pageSize, current * pageSize), total: rows.length, page: current, pageSize }
+}
+
 const localApi: Api = {
   async listRooms() { return latency(load().rooms) },
   async getRoom(id) {
@@ -98,8 +114,24 @@ const localApi: Api = {
     save(db)
     return latency(room)
   },
-  async listGuests() {
-    return latency([...load().guests].sort((a, b) => a.fullName.localeCompare(b.fullName)))
+  async searchGuests({ q = '', page, pageSize }) {
+    const desk = demoDesk()
+    const kept = desk.filter((b) => b.status !== 'cancelled')
+    const guests = load().guests
+    const needle = q.trim().toLowerCase()
+    const found = pageOf(guests.filter((g) => `${g.fullName} ${g.email}`.toLowerCase().includes(needle))
+      .sort((a, b) => a.fullName.localeCompare(b.fullName)), page, pageSize)
+    return latency({
+      ...found,
+      items: found.items.map((g) => {
+        const mine = kept.filter((b) => b.guestId === g.id)
+        return { ...g, stays: mine.length, lastStay: mine.map((b) => b.checkIn).sort().at(-1) ?? null, spent: amounts(mine) }
+      }),
+      summary: {
+        guests: guests.length, superstars: guests.filter((g) => g.tier === 'superstar').length,
+        inHouse: desk.filter((b) => b.status === 'checked_in').length, lifetime: amounts(kept),
+      },
+    })
   },
   async createGuest(input) {
     const db = load()
@@ -109,17 +141,47 @@ const localApi: Api = {
     db.guests.push(guest); save(db)
     return latency(guest)
   },
-  async listBookings() {
-    const db = load()
-    const rows = db.bookings
-      .map((b) => ({
-        ...b,
-        room: db.rooms.find((r) => r.id === b.roomId)!,
-        guest: db.guests.find((g) => g.id === b.guestId)!,
-      }))
-      .filter((b) => b.room && b.guest)
-      .sort(byCheckInDesc)
-    return latency(rows)
+  async searchBookings({ filter = 'all', q = '', hotelId, roomId, from, to, page, pageSize }) {
+    const today = todayISO()
+    const desk = demoDesk()
+    const needle = q.trim().toLowerCase()
+    const is = {
+      all: () => true,
+      upcoming: (b: Booking) => (b.status === 'pending' || b.status === 'confirmed') && b.checkOut >= today,
+      scheduled: (b: Booking) => b.status !== 'cancelled' && b.checkOut >= today,
+      in_house: (b: Booking) => b.status === 'checked_in',
+      past: (b: Booking) => b.status === 'checked_out',
+      cancelled: (b: Booking) => b.status === 'cancelled',
+    }
+    const hits = desk.filter((b) => (!hotelId || demoHotel(b) === hotelId) && (!roomId || b.roomId === roomId)
+      && (!needle || [b.reference, b.guest.fullName, b.guest.email, b.room.name].some((v) => v?.toLowerCase().includes(needle)))
+      && (!from || b.checkOut > from) && (!to || b.checkIn <= to))
+    const count = (f: keyof typeof is) => hits.filter(is[f]).length
+    const soonestFirst = filter === 'upcoming' || filter === 'scheduled'
+    return latency({
+      ...pageOf(hits.filter(is[filter]).sort((a, b) => (soonestFirst ? a.checkIn.localeCompare(b.checkIn) : b.checkIn.localeCompare(a.checkIn))
+        || b.createdAt.localeCompare(a.createdAt)), page, pageSize),
+      counts: { all: hits.length, upcoming: count('upcoming'), inHouse: count('in_house'), past: count('past'), cancelled: count('cancelled') },
+      booked: amounts(hits.filter((b) => is.upcoming(b) || is.in_house(b))),
+      hotels: [...new Set(desk.map(demoHotel))].sort().map((name) => ({ id: name, name })),
+    })
+  },
+  async deskOverview() {
+    const today = todayISO()
+    const desk = demoDesk()
+    const arriving = desk.filter((b) => b.checkIn === today && (b.status === 'pending' || b.status === 'confirmed'))
+    const departing = desk.filter((b) => b.checkOut === today && b.status === 'checked_in')
+    const open = desk.filter((b) => b.status !== 'cancelled' && b.status !== 'checked_out')
+    return latency({
+      inHouse: desk.filter((b) => b.status === 'checked_in').length, arrivals: arriving.length, departures: departing.length,
+      arriving: arriving.slice(0, 40), departing: departing.slice(0, 40),
+      recent: [...desk].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5),
+      month: amounts(desk.filter((b) => b.status !== 'cancelled' && b.checkIn.startsWith(today.slice(0, 7)))),
+      occupancy: Array.from({ length: 14 }, (_, i) => {
+        const date = toISO(addDays(new Date(), i))
+        return { date, rooms: new Set(open.filter((b) => b.checkIn <= date && date < b.checkOut).map((b) => b.roomId)).size }
+      }),
+    })
   },
   async createBooking(input) {
     const db = load()
@@ -166,6 +228,7 @@ async function staffToken() {
 }
 export { staffToken }
 const staffGet = async <T,>(path: string) => fetchAPI<T>(path, { token: await staffToken() })
+const staffSearch = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'POST', readOnly: true, body, token: await staffToken() })
 const staffPatch = async <T,>(path: string, body: unknown) => fetchAPI<T>(path, { method: 'PATCH', body, token: await staffToken() })
 
 const demoOnly = (what: string) =>
@@ -234,9 +297,21 @@ const supabaseApi: Api = {
     if (!fields.includes('status') || fields.some((f) => f !== 'status' && f !== 'reopensOn')) throw demoOnly('Editing room details')
     return toRoom(await staffPatch<AdminRoom>(`/admin/rooms/${id}`, { status: patch.status, reopensOn: patch.reopensOn ?? null }))
   },
-  async listGuests() { return (await staffGet<{ items: AdminGuest[] }>('/admin/guests')).items.map(toGuest) },
+  async searchGuests(q) {
+    const r = await staffSearch<Omit<GuestPage, 'items'> & { items: (AdminGuest & { stays: number; lastStay: string | null; spent: CurrencyAmount[] })[] }>('/admin/guests/search', q)
+    return { ...r, items: r.items.map((g) => ({ ...toGuest(g), stays: g.stays, lastStay: g.lastStay, spent: g.spent })) }
+  },
   async createGuest() { throw demoOnly('Adding guests') },
-  async listBookings() { return (await staffGet<{ items: AdminBooking[] }>('/admin/bookings')).items.map(toBooking) },
+  // "today" is the desk's own date, not the server's.
+  async searchBookings(q) {
+    const r = await staffSearch<Omit<BookingPage, 'items'> & { items: AdminBooking[] }>('/admin/bookings/search', { ...q, today: todayISO() })
+    return { ...r, items: r.items.map(toBooking) }
+  },
+  async deskOverview() {
+    type Raw = Omit<DeskOverview, 'arriving' | 'departing' | 'recent'> & Record<'arriving' | 'departing' | 'recent', AdminBooking[]>
+    const r = await staffGet<Raw>(`/admin/overview?today=${todayISO()}`)
+    return { ...r, arriving: r.arriving.map(toBooking), departing: r.departing.map(toBooking), recent: r.recent.map(toBooking) }
+  },
   async createBooking() { throw demoOnly('Creating bookings from the dashboard') },
   async updateBookingStatus(id, status) { return toBooking(await staffPatch<AdminBooking>(`/admin/bookings/${id}`, { status })) },
   supports: { editRooms: false, addGuests: false, createBookings: false },

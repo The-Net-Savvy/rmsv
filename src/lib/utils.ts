@@ -1,4 +1,13 @@
-export const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
+import { extendTailwindMerge } from 'tailwind-merge'
+
+// The theme's own shadow names (styles/theme.css); without them they would be read as shadow colours.
+const merge = extendTailwindMerge({ extend: { theme: { shadow: ['soft', 'card'] } } })
+
+/**
+ * Joins class names; where two set the same thing, the last one wins (so a `className` prop really overrides
+ * the component's own classes, whatever order Tailwind wrote them in).
+ */
+export const cn = (...c: (string | false | null | undefined)[]) => merge(c.filter(Boolean).join(' '))
 
 /** "$1,421", or "$780.84" when there are cents (never silently rounds a price). */
 export const money = (n: number, currency: string) => formatMoney(n, currency, Number.isInteger(n) ? 0 : 2)
@@ -28,6 +37,12 @@ export function moneyTotals(items: { amount: number; currency?: string | null }[
   if (!sums.size) return money(0, 'USD')
   return [...sums].sort(([a], [b]) => (a === 'USD' ? -1 : b === 'USD' ? 1 : a.localeCompare(b)))
     .map(([c, n]) => money(Math.round(n * 100) / 100, c)).join(' + ')
+}
+/** One total per currency, for lists the demo backend works out itself (Postgres does it otherwise). */
+export function sumByCurrency(items: { amount: number; currency?: string | null }[]) {
+  const sums = new Map<string, number>()
+  for (const { amount, currency } of items) sums.set(currency || 'USD', (sums.get(currency || 'USD') ?? 0) + amount)
+  return [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 }))
 }
 /** Currencies Paystack charges by card; hotels in any other currency take payment at the hotel. */
 export const PAYSTACK_CURRENCIES = ['NGN', 'GHS', 'ZAR', 'KES', 'USD'] as const

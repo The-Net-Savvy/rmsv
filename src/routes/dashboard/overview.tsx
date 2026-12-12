@@ -10,42 +10,24 @@ import { BannerButtonInner, PageBanner, bannerButtonClass } from '../../componen
 import { IMG } from '../../lib/seed'
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
-import { bookingsQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/queries'
+import { deskOverviewQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/queries'
 import type { BookingWithRelations } from '../../lib/types'
 import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 import { SetupPrompt } from '../../components/admin/SetupPrompt'
 
-const isActive = (b: BookingWithRelations) => b.status !== 'cancelled' && b.status !== 'checked_out'
-
 export function OverviewPage() {
   const { user } = useStaffAuth()
   const can = useStaffPermissions()
   const { data: rooms } = useSuspenseQuery(roomsQuery())
-  const { data: bookings } = useSuspenseQuery(bookingsQuery())
-  const today = todayISO()
+  const { data: desk } = useSuspenseQuery(deskOverviewQuery())
 
   const bookable = rooms.filter((r) => r.status === 'available')
-  const occupiedOn = (iso: string) =>
-    new Set(bookings.filter((b) => isActive(b) && b.checkIn <= iso && iso < b.checkOut).map((b) => b.roomId)).size
-  const occupiedToday = occupiedOn(today)
+  const occupiedToday = desk.occupancy[0]?.rooms ?? 0
   const occupancy = bookable.length ? Math.round((occupiedToday / bookable.length) * 100) : 0
 
-  const arrivals = bookings.filter((b) => b.checkIn === today && (b.status === 'pending' || b.status === 'confirmed'))
-  const departures = bookings.filter((b) => b.checkOut === today && b.status === 'checked_in')
-  const inHouse = bookings.filter((b) => b.status === 'checked_in')
-
-  const monthKey = today.slice(0, 7)
-  const revenue = moneyTotals(bookings
-    .filter((b) => b.status !== 'cancelled' && b.checkIn.startsWith(monthKey))
-    .map((b) => ({ amount: Number(b.total), currency: b.currency })))
-
-  const forecast = Array.from({ length: 14 }, (_, i) => {
-    const iso = toISO(addDays(new Date(), i))
-    return { iso, pct: bookable.length ? occupiedOn(iso) / bookable.length : 0 }
-  })
-
-  const recent = [...bookings].sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, 5)
+  const atDesk = desk.arrivals + desk.departures
+  const forecast = desk.occupancy.map((d) => ({ ...d, pct: bookable.length ? d.rooms / bookable.length : 0 }))
   const topRooms = [...rooms].sort((a, b) => b.rating - a.rating || b.price - a.price).slice(0, 2)
 
   return (
@@ -56,7 +38,7 @@ export function OverviewPage() {
         eyebrow={`Good ${greeting()}`}
         title="Welcome back,"
         accent={`${user?.name?.split(' ')[0] ?? 'there'}.`}
-        subtitle={`${inHouse.length} guests in house, ${arrivals.length} arriving and ${departures.length} departing today.${arrivals.length + departures.length > 0 ? ' The desk is waiting for you below.' : ' A quiet day at the desk.'}`}
+        subtitle={`${desk.inHouse} guests in house, ${desk.arrivals} arriving and ${desk.departures} departing today.${atDesk > 0 ? ' The desk is waiting for you below.' : ' A quiet day at the desk.'}`}
         action={
           <Link to="/dashboard/rooms" className={bannerButtonClass}>
             <BannerButtonInner><span className="hidden sm:inline">New booking</span><span className="sm:hidden">Book</span></BannerButtonInner>
@@ -68,9 +50,9 @@ export function OverviewPage() {
 
       <div className="relative z-10 -mt-20 grid grid-cols-2 gap-3 px-2 sm:gap-4 sm:px-5 lg:grid-cols-4">
         <Stat icon={BedDouble} label="Occupancy today" value={`${occupancy}%`} hint={`${occupiedToday} of ${bookable.length} rooms`} tone="brand" />
-        <Stat icon={LogIn} label="Arrivals today" value={arrivals.length} hint="awaiting check-in" tone="mint" />
-        <Stat icon={DoorOpen} label="In house" value={inHouse.length} hint={`${departures.length} departing today`} tone="accent" />
-        <Stat icon={TrendingUp} label="Revenue this month" value={revenue} hint="by check-in date" tone="violet" />
+        <Stat icon={LogIn} label="Arrivals today" value={desk.arrivals} hint="awaiting check-in" tone="mint" />
+        <Stat icon={DoorOpen} label="In house" value={desk.inHouse} hint={`${desk.departures} departing today`} tone="accent" />
+        <Stat icon={TrendingUp} label="Revenue this month" value={moneyTotals(desk.month)} hint="by check-in date" tone="violet" />
       </div>
 
       {/* Earnings are for owners and managers (Stage 18.3). */}
@@ -83,7 +65,7 @@ export function OverviewPage() {
             <span className="text-xs text-subtle">Next 14 days</span>
           </div>
           <div className="mt-6 flex h-44 items-end gap-1.5 sm:gap-2.5">
-            {forecast.map(({ iso, pct }, i) => (
+            {forecast.map(({ date: iso, pct }, i) => (
               <div key={iso} className="group flex h-full min-w-0 flex-1 flex-col items-center justify-end gap-2">
                 <span className="text-[10px] font-semibold text-muted opacity-0 transition group-hover:opacity-100">{Math.round(pct * 100)}%</span>
                 <div
@@ -101,11 +83,16 @@ export function OverviewPage() {
         <Card className="p-6">
           <h2 className="text-lg font-semibold text-strong">Today at the desk</h2>
           <div className="mt-4 space-y-3">
-            {arrivals.length === 0 && departures.length === 0 && (
+            {atDesk === 0 && (
               <p className="rounded-2xl bg-surface-2 p-4 text-sm text-muted">No arrivals or departures today. Enjoy the quiet.</p>
             )}
-            {arrivals.map((b) => <DeskRow key={b.id} booking={b} kind="arrival" />)}
-            {departures.map((b) => <DeskRow key={b.id} booking={b} kind="departure" />)}
+            {desk.arriving.map((b) => <DeskRow key={b.id} booking={b} kind="arrival" />)}
+            {desk.departing.map((b) => <DeskRow key={b.id} booking={b} kind="departure" />)}
+            {atDesk > desk.arriving.length + desk.departing.length && (
+              <Link to="/dashboard/bookings" className="flex items-center gap-1.5 text-sm font-medium text-accent">
+                {atDesk - desk.arriving.length - desk.departing.length} more in Bookings <ArrowRight className="size-4" />
+              </Link>
+            )}
           </div>
         </Card>
       </div>
@@ -117,7 +104,7 @@ export function OverviewPage() {
             <Link to="/dashboard/bookings" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
           </div>
           <ul className="mt-4 divide-y divide-border">
-            {recent.map((b) => (
+            {desk.recent.map((b) => (
               <li key={b.id} className="flex items-center gap-3 py-3">
                 <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
                 <div className="min-w-0 flex-1">

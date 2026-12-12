@@ -40,7 +40,7 @@ import { RoomsPage } from './routes/dashboard/rooms'
 import { RoomDetailPage } from './routes/dashboard/room-detail'
 import { BookingsPage } from './routes/dashboard/bookings'
 import { GuestsPage } from './routes/dashboard/guests'
-import { bookingsQuery, guestsQuery, roomQuery, roomsQuery } from './lib/queries'
+import { BOOKINGS_START, GUESTS_START, bookingSearchQuery, deskOverviewQuery, guestSearchQuery, roomQuery, roomStaysQuery, roomsQuery } from './lib/queries'
 import { Logo } from './components/ui'
 import { DesignSystemPage } from './routes/dashboard/design'
 import { HotelsPage } from './routes/dashboard/hotels'
@@ -62,7 +62,11 @@ import { teamQuery } from './lib/team-queries'
 import { amenitiesQuery, hotelQuery, hotelsQuery, lookupsQuery } from './lib/content-queries'
 
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { staleTime: 30_000, refetchOnWindowFocus: false } },
+  defaultOptions: { queries: {
+    staleTime: 30_000, refetchOnWindowFocus: false,
+    // A read that timed out has already kept someone waiting 20 s: show the error rather than start over three times.
+    retry: (failures, err) => failures < 3 && !(err instanceof ApiRequestError && err.timedOut),
+  } },
 })
 
 const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
@@ -298,7 +302,7 @@ const overviewRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/',
   loader: ({ context: { queryClient: qc } }) =>
-    Promise.all([qc.ensureQueryData(roomsQuery()), qc.ensureQueryData(bookingsQuery())]),
+    Promise.all([qc.ensureQueryData(roomsQuery()), qc.ensureQueryData(deskOverviewQuery())]),
   component: OverviewPage,
 })
 
@@ -315,8 +319,7 @@ const roomDetailRoute = createRoute({
   loader: ({ context: { queryClient: qc }, params }) =>
     Promise.all([
       qc.ensureQueryData(roomQuery(params.roomId)),
-      qc.ensureQueryData(bookingsQuery()),
-      qc.ensureQueryData(guestsQuery()),
+      qc.ensureQueryData(roomStaysQuery(params.roomId)),
     ]),
   component: RoomDetailPage,
 })
@@ -324,15 +327,14 @@ const roomDetailRoute = createRoute({
 const bookingsRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/bookings',
-  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(bookingsQuery()),
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(bookingSearchQuery(BOOKINGS_START)),
   component: BookingsPage,
 })
 
 const guestsRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/guests',
-  loader: ({ context: { queryClient: qc } }) =>
-    Promise.all([qc.ensureQueryData(guestsQuery()), qc.ensureQueryData(bookingsQuery())]),
+  loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(guestSearchQuery(GUESTS_START)),
   component: GuestsPage,
 })
 

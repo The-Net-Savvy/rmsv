@@ -292,12 +292,13 @@ RLS decides what each caller sees.
 | GET | `/lookups` | none | Lookup lists with items (`?list=code` for one); guests see active items only |
 | POST / PATCH / DELETE | `/admin/lookups/:code/items`, `/admin/lookup-items/:id` | main admin | Lookup items; labels are unique per list, case-insensitive (409) |
 | POST / PATCH / DELETE | `/admin/amenities`, `/admin/amenities/:id` | main admin | Amenities (code derived from the name) |
-| GET | `/admin/bookings` | staff | Bookings (live online holds included, as "Online hold" when no details yet; released holds left out) with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
+| POST | `/admin/bookings/search` | staff | `{ filter?, q?, hotelId?, roomId?, from?, to?, today?, page?, pageSize? }` (a POST so a searched email stays out of the URL) → one page of `items` with `total`, `counts` per tab, `booked` value per currency and `hotels`. Bookings (live online holds included, as "Online hold" when no details yet; released holds left out) with desk status (`pending`, `confirmed`, `checked_in`, `checked_out`, `cancelled`), room and guest |
 | PATCH | `/admin/bookings/:id` | staff | `{ status }`; impossible moves (e.g. pending → checked out) are a 409 that says why |
 | GET | `/admin/bookings/:id` | staff | One booking with price parts (nightly rate, room, child fees, extras, tax), extras, payments and refunds (with who recorded them), status history, `paid` and `owed` |
 | POST | `/admin/bookings` | staff | Desk booking `{ roomId, checkIn, checkOut, adults, childAges, guestName, guestEmail, guestPhone?, userId?, specialRequests? }` → 201 booking detail; 409 when the room is taken, blocked, switched off or under maintenance |
 | POST | `/admin/bookings/:id/payments` | staff | `{ amount, method: cash\|card\|transfer }` → booking detail; more than is owed is a 400, a cancelled or unconfirmed booking a 409 |
-| GET | `/admin/guests` | staff | Registered guests plus contact details from bookings made without an account |
+| GET | `/admin/overview` | staff | `?today=YYYY-MM-DD`: in house, arrivals and departures, the month's booked value, rooms taken on the next 14 nights, the 5 newest bookings |
+| POST | `/admin/guests/search` | staff | `{ q?, page?, pageSize? }` → one page of registered guests plus contact details from bookings made without an account, each with `stays`, `lastStay` and `spent`, and a `summary` of the whole directory |
 | PATCH | `/admin/guests/:id` | staff | `{ fullName, phone, addressLine, city, state, postalCode, country }` for a registered guest (main admin, or staff of a hotel the guest booked); `contact:` guests are a 400 |
 | POST | `/seed` | none, but `SEED_ENABLED=true` required | Creates the default admin + guest accounts (idempotent) |
 | GET | `/hotels` | optional | Active hotels. `q`, `city`, `country`, `minPrice`, `maxPrice` (in `currency`, default USD: a price filter only lists hotels in that currency), `minStars`, `minRating`, `amenities` (codes, all required), `featured` (`true`/`false`), `sort` (`name`, `price_asc`, `price_desc`, `rating`), `page`, `pageSize` (≤ 50). With a stay (below) only hotels with enough free rooms for the party, each with `availableRooms` |
@@ -316,7 +317,7 @@ RLS decides what each caller sees.
 | POST | `/bookings/:reference/cancel` | optional | `{ email }` (optional for the guest who booked) → 200 the confirmation, cancelled, with `refunds`; a repeat → `alreadyCancelled`; 404 wrong email; 409 checked in or past check-in time |
 | POST | `/admin/refunds/:reference/retry` | staff | Put a failed or stuck refund back in the queue and send it now; 409 if already processed |
 | POST | `/admin/outbox/run` | main admin | Send queued refunds and emails now → counts and `emailMode` |
-| GET | `/bookings/lookup` | optional | `?reference=RV-…&email=…` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
+| POST | `/bookings/lookup` | optional | `{ reference, email? }` (email optional for the guest who booked) → the confirmation; 404 "No booking matches that reference and email" |
 | GET | `/config` | none | `{ holdMinutes, onlinePayment, email, contact }` (`onlinePayment`: `paystack`, `simulated` or `null`, also `null` when the main admin switched it off; `email`: `resend` or `log`; `contact`: `{ email, phone, address }`) |
 | GET | `/admin/settings` | staff | `{ holdMinutes, onlinePayments, contact, paymentProvider, emailMode, canEdit }` |
 | PATCH | `/admin/config` | main admin | Any of `holdMinutes` (1–60), `onlinePayments` (`on`/`off`), `contactEmail`, `contactPhone`, `contactAddress` → the settings |

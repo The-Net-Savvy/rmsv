@@ -441,6 +441,51 @@ for (const ex of examples) {
     && money(got.tax_total) === e.taxTotal && money(got.total) === e.total
   check(`pricing example ${ex.name}`, !!same, q.ok ? JSON.stringify({ room: got.room_total, child: got.child_fees, services: got.services_total, tax: got.tax_total, total: got.total }) : q.message)
 }
+// Stage 17: 200 made-up stays, priced by Postgres and by the client's copy of the rules, to the cent.
+// The numbers come from a fixed seed, so a failure can be repeated; PRICING_SEED=<n> tries another set.
+const { priceStay } = await import('../../src/lib/pricing.ts')
+let seed17 = Number(process.env.PRICING_SEED ?? 17)
+const first17 = seed17
+/** mulberry32: a whole number from lo to hi. */
+const rnd = (lo, hi) => {
+  seed17 = (seed17 + 0x6d2b79f5) | 0
+  let t = Math.imul(seed17 ^ (seed17 >>> 15), 1 | seed17)
+  t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t
+  return lo + Math.floor((((t ^ (t >>> 14)) >>> 0) / 4294967296) * (hi - lo + 1))
+}
+const MODES17 = ['per_booking', 'per_night', 'per_guest', 'per_guest_night']
+await db.query(`delete from services where hotel_id = $1 and name like 'Example %'`, [valletta.id])
+const extras17 = []
+for (const pricing of MODES17) {
+  extras17.push({ id: (await one(`insert into services (hotel_id, name, price, pricing) values ($1, $2, 1, $3) returning id`, [valletta.id, `Random ${pricing}`, pricing])).id, pricing })
+}
+const wrong17 = []
+let sums17 = 0
+for (let i = 0; i < 200; i++) {
+  // Prices of every size (naira rates run to hundreds of thousands), with cents, and taxes with two decimals.
+  const infantMaxAge = rnd(0, 4)
+  const rules = { infantMaxAge, childMaxAge: rnd(infantMaxAge + 1, 16), infantFee: rnd(0, 1) * rnd(0, 2000) / 100, childFee: rnd(0, 900000) / 100,
+    teenFee: rnd(0, 900000) / 100, taxRate: rnd(0, 3000) / 100 }
+  const rooms = rnd(1, 9)
+  const stay = { nightlyRate: rnd(1, i % 2 ? 50000 : 99999999) / 100, nights: rnd(1, 30), rooms, adults: rnd(rooms, 36),
+    childAges: Array.from({ length: rnd(0, 8) }, () => rnd(0, 17)), rules }
+  const services = extras17.filter(() => rnd(0, 1)).map((s) => ({ ...s, name: s.pricing, price: rnd(0, 3000000) / 100, quantity: rnd(1, 20) }))
+  await db.query(`update hotel_settings set infant_max_age = $2, child_max_age = $3, infant_fee = $4, child_fee = $5, teen_fee = $6, tax_rate = $7
+    where hotel_id = $1`, [valletta.id, rules.infantMaxAge, rules.childMaxAge, rules.infantFee, rules.childFee, rules.teenFee, rules.taxRate])
+  await db.query(`update room_types set base_price = $2 where id = $1`, [avType.id, stay.nightlyRate])
+  for (const s of services) await db.query(`update services set price = $2 where id = $1`, [s.id, s.price])
+  const q = await attempt('anon', null, `select quote_stay($1, current_date + 100, current_date + 100 + $2::int, $3, $4, $5::int[], $6::jsonb) as q`,
+    [avType.id, stay.nights, stay.rooms, stay.adults, `{${stay.childAges.join(',')}}`, JSON.stringify(services.map((s) => ({ service_id: s.id, quantity: s.quantity })))])
+  const mine = priceStay({ ...stay, services })
+  const server = q.ok ? q.rows[0].q : {}
+  const pairs = [['room_total', mine.roomTotal], ['child_fees', mine.childFees], ['services_total', mine.servicesTotal], ['subtotal', mine.subtotal],
+    ['tax_total', mine.taxTotal], ['total', mine.total]]
+  const off = pairs.filter(([k, v]) => money(server[k]) !== v)
+  const bands = (server.child_bands ?? []).every((b, j) => b.count === mine.childBands[j].count && money(b.total) === mine.childBands[j].total)
+  if (!q.ok || off.length || !bands) wrong17.push(`#${i} ${q.message ?? off.map(([k, v]) => `${k}: ${server[k]} ≠ ${v}`).join(', ')} ${JSON.stringify({ ...stay, services })}`)
+  else sums17 += mine.total > 0 ? 1 : 0
+}
+check(`200 random stays cost the same in Postgres and in pricing.ts (seed ${first17})`, wrong17.length === 0 && sums17 === 200, `${wrong17.length} differ: ${wrong17.slice(0, 2).join(' | ')}`)
 await db.exec('rollback to savepoint pricing7')
 
 let bad7 = await attempt('anon', null, `select quote_stay($1, current_date + 5, current_date + 7, 1, 2, '{19}')`, [avType.id])
@@ -763,6 +808,20 @@ check('the hold\'s browser can read its payment', r10.ok && r10.v.status === 'in
 r10 = await rpc8(`select get_payment($1, $2)`, [ref10, 'pay-browser-2'])
 check('another browser cannot (P0002)', !r10.ok && r10.code === 'P0002', r10.code)
 
+// Stage 17: the right number in the wrong currency is not the right money (5,000 naira is not 5,000 dollars).
+for (const currency of ['NGN', 'usd', null]) {
+  await db.exec('savepoint currency17')
+  const c17 = await confirm10(ref10, sub10, currency)
+  const rows17 = (await db.query(`select status_id, payment_status, confirmed_at from bookings where hold_group = $1`, [h10.hold_group])).rows
+  check(`a payment in ${currency ?? 'no currency'} instead of USD books nothing`, c17.ok && c17.v.outcome === 'needs_refund' && c17.v.booking === null && /expected .* USD/.test(c17.v.reason)
+    && rows17.length === 2 && rows17.every((b) => b.status_id !== 2 && b.payment_status !== 'paid' && b.confirmed_at === null), c17.message ?? JSON.stringify([c17.v, rows17]))
+  const owed17 = (await db.query(`select f.amount, f.status, f.requested_by from refunds f join payment_attempts a on a.id = f.attempt_id where a.reference = $1`, [ref10])).rows
+  check('… and is refunded in full', owed17.length === 1 && Number(owed17[0].amount) === Number(p10.v.amount) && owed17[0].requested_by === 'system', JSON.stringify(owed17))
+  const again17 = await confirm10(ref10, sub10, 'USD')
+  check('… and can\'t be confirmed by sending the right currency afterwards', again17.ok && again17.v.outcome === 'needs_refund', JSON.stringify(again17.v))
+  await db.exec('rollback to savepoint currency17')
+}
+
 let c10 = await confirm10(ref10, sub10)
 check('a verified payment confirms every room: paid, online', c10.ok && c10.v.outcome === 'confirmed' && c10.v.booking.payment_method === 'online'
   && c10.v.booking.payment_status === 'paid' && c10.v.booking.rooms === 2 && c10.v.booking.status === 'confirmed', c10.message ?? JSON.stringify(c10.v).slice(0, 200))
@@ -952,11 +1011,13 @@ x10 = await attempt('authenticated', U.alice, `select * from claim_emails(5)`)
 check('guests cannot send queued emails (42501)', !x10.ok && x10.code === '42501', x10.code)
 const em10 = (await rpc8(`select coalesce(jsonb_agg(e), '[]') from claim_emails(50) e`)).v
 check('the server claims queued emails (pending → sending)', em10.length > 0 && em10.every((e) => e.status === 'sending' && e.attempts === 1))
-x10 = await rpc8(`select finish_email($1, 'logged')`, [em10[0].id])
-check('an email is finished as sent, logged or failed', x10.ok && (await one(`select status, sent_at from email_outbox where id = $1`, [em10[0].id])).status === 'logged')
-x10 = await rpc8(`select booking_for_email($1)`, [em10[0].booking_reference])
+// A real database may have other mail waiting (demo calls have no booking): use one of this test's own.
+const mail10 = em10.find((e) => e.booking_reference)
+x10 = await rpc8(`select finish_email($1, 'logged')`, [mail10.id])
+check('an email is finished as sent, logged or failed', x10.ok && (await one(`select status, sent_at from email_outbox where id = $1`, [mail10.id])).status === 'logged')
+x10 = await rpc8(`select booking_for_email($1)`, [mail10.booking_reference])
 check('the server reads the booking for the template', x10.ok && x10.v.reference !== undefined)
-x10 = await attempt('anon', null, `select booking_for_email('${em10[0].booking_reference}')`)
+x10 = await attempt('anon', null, `select booking_for_email('${mail10.booking_reference}')`)
 check('anon cannot read bookings through the email function (42501)', !x10.ok && x10.code === '42501', x10.code)
 x10 = await attempt('authenticated', U.main, `update hotel_settings set late_cancellation_refund_percent = 101 where hotel_id = '${valletta.id}'`)
 check('the late refund is a percentage (23514)', !x10.ok && x10.code === '23514', x10.code)
@@ -1917,6 +1978,44 @@ check('earnings: B’s owner gets only hotel B, A’s admin never gets hotel B',
   hotelsIn(earnB).every((id) => id === hotelB) && hotelsIn(earnB).includes(hotelB) && !hotelsIn(earnA).includes(hotelB),
   JSON.stringify({ b: hotelsIn(earnB), a: hotelsIn(earnA) }))
 
+// Stage 17: the desk's paged lists run as the caller, so the same walls hold.
+const page17 = async (uid, args = '') => (await as('authenticated', uid, (tx) => tx.query(`select admin_bookings_page(${args}) as p`))).rows[0].p
+let p17 = await page17(ownerB)
+check('paged bookings: B’s owner gets only their own booking and hotel', p17.total === 1 && p17.ids[0] === keptId && p17.hotels.length === 1 && p17.hotels[0].id === hotelB, JSON.stringify(p17))
+check('… and the booked value in that hotel’s currency only', p17.booked.length === 1 && p17.booked[0].currency === 'NGN', JSON.stringify(p17.booked))
+p17 = await page17(U.ekoAdmin, `p_hotel => '${hotelB}'`)
+check('asking for another organization’s hotel finds nothing', p17.total === 0 && p17.ids.length === 0, JSON.stringify(p17))
+p17 = await page17(U.main, 'p_page_size => 100')
+const all17 = (await one(`select count(*)::int n from bookings b where b.status_id in (1, 2, 3, 4) and (b.hold_group is null or b.status_id = 1 or b.confirmed_at is not null)
+  and not (b.status_id = 1 and b.hold_expires_at is not null and b.hold_expires_at <= now())`)).n
+check('the super admin’s page counts every desk booking', p17.total === all17 && p17.counts.all === all17 && p17.ids.length === Math.min(100, all17), JSON.stringify([p17.total, all17]))
+const g17 = await as('authenticated', ownerB, (tx) => tx.query(`select admin_guests_page() as p`))
+check('paged guests: B’s owner sees Bob with one stay', g17.rows[0].p.total === 1 && g17.rows[0].p.items[0].id === U.bob && g17.rows[0].p.items[0].stays === 1, JSON.stringify(g17.rows[0].p))
+const o17 = await as('authenticated', ownerB, (tx) => tx.query(`select admin_desk_overview(current_date + 30) as p`))
+check('overview on the check-in day: one arrival, one room taken for two nights', o17.rows[0].p.arrivals === 1 && o17.rows[0].p.arrival_ids[0] === keptId
+  && o17.rows[0].p.occupancy.map((n) => n.rooms).join('') === '11' + '0'.repeat(12), JSON.stringify(o17.rows[0].p))
+// The app functions behind them skip RLS for speed, so they must pick exactly the rows RLS would.
+const rls17 = `select (select coalesce(array_agg(b.id order by b.id), '{}') from bookings b where b.status_id in (1, 2, 3, 4)
+    and (b.hold_group is null or b.status_id = 1 or b.confirmed_at is not null)
+    and not (b.status_id = 1 and b.hold_expires_at is not null and b.hold_expires_at <= now())) as by_rls,
+  (select coalesce(array_agg(d.id order by d.id), '{}') from app.desk_bookings() d) as by_desk,
+  (select coalesce(array_agg(u.id::text order by u.id::text), '{}') from users u) as guests_rls,
+  (select coalesce(array_agg(g.id order by g.id), '{}') from app.desk_guests() g where g.registered) as guests_desk`
+for (const [who, uid] of [['the super admin', U.main], ['B’s owner', ownerB], ['A’s hotel admin', U.ekoAdmin]]) {
+  const r17 = (await as('authenticated', uid, (tx) => tx.query(rls17))).rows[0]
+  check(`the desk lists hold exactly what RLS shows ${who}`, String(r17.by_rls) === String(r17.by_desk) && String(r17.guests_rls) === String(r17.guests_desk), JSON.stringify(r17).slice(0, 300))
+}
+for (const [role, uid] of [['authenticated', U.alice], ['authenticated', U.bob]]) {
+  const r17 = (await as(role, uid, (tx) => tx.query(`select (select count(*)::int from app.desk_bookings()) b, (select count(*)::int from app.desk_guests()) g`))).rows[0]
+  check('a guest gets nothing from the desk functions, not even their own booking', r17.b === 0 && r17.g === 0, JSON.stringify(r17))
+}
+for (const call17 of ['admin_bookings_page()', 'admin_guests_page()', 'admin_desk_overview()']) {
+  g18 = await attempt('authenticated', U.alice, `select ${call17}`)
+  check(`a guest can't call ${call17} (42501)`, !g18.ok && g18.code === '42501', g18.code)
+  g18 = await attempt('anon', null, `select ${call17}`)
+  check(`a visitor can't call ${call17} (42501)`, !g18.ok && g18.code === '42501', g18.code)
+}
+
 // Writes across organizations are refused or change nothing.
 g18 = await attempt('authenticated', ownerB, `update room_types set base_price = 1 where hotel_id = '${eko.id}'`)
 check('B’s owner cannot change A’s prices', g18.ok && g18.affected === 0, g18.message)
@@ -2604,6 +2703,13 @@ for (const role of ['anon', 'authenticated']) {
   check(`Stage 16 … ${role} can't call it`, !w16.ok && w16.code === '42501', w16.code)
 }
 
+// --- Stage 17: foreign keys that are looked up have an index ---------------------------------------
+for (const [table, column] of [['notifications', 'hotel_id'], ['payment_attempts', 'user_id'], ['contact_enquiries', 'user_id'], ['booking_status_logs', 'actor_id']]) {
+  const ix = await one(`select count(*)::int n from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]
+    where i.indrelid = $1::regclass and a.attname = $2`, [`public.${table}`, column])
+  check(`${table}.${column} is indexed`, ix.n >= 1)
+}
+
 // --- every public table has RLS and at least one policy ---------------------------------
 const tables = (await db.query(`
   select c.relname, c.relrowsecurity, (select count(*)::int from pg_policies p where p.schemaname = 'public' and p.tablename = c.relname) as policies
@@ -2639,6 +2745,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'booking_by_link', 'cancel_booking_by_link',
   // Stage 18.8: the super-admin panel (each checks app.is_super_admin itself)
   'admin_platform_overview', 'admin_set_property_status',
+  // Stage 17: the desk's lists (staff only, and they run as the caller: RLS picks the rows)
+  'admin_bookings_page', 'admin_guests_page', 'admin_desk_overview',
   // Stage 15: the Contact form (rate-limited, the only way an enquiry gets in)
   'submit_enquiry']
 const callable = (await db.query(`select distinct p.proname from pg_proc p join pg_namespace n on n.oid = p.pronamespace
