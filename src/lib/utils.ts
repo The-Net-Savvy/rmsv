@@ -1,4 +1,13 @@
-export const cn = (...c: (string | false | null | undefined)[]) => c.filter(Boolean).join(' ')
+import { extendTailwindMerge } from 'tailwind-merge'
+
+// The theme's own shadow names (styles/theme.css); without them they would be read as shadow colours.
+const merge = extendTailwindMerge({ extend: { theme: { shadow: ['soft', 'card'] } } })
+
+/**
+ * Joins class names; where two set the same thing, the last one wins (so a `className` prop really overrides
+ * the component's own classes, whatever order Tailwind wrote them in).
+ */
+export const cn = (...c: (string | false | null | undefined)[]) => merge(c.filter(Boolean).join(' '))
 
 /** "$1,421", or "$780.84" when there are cents (never silently rounds a price). */
 export const money = (n: number, currency: string) => formatMoney(n, currency, Number.isInteger(n) ? 0 : 2)
