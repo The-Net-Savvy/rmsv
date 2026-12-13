@@ -2484,6 +2484,8 @@ async function trial1810(fn) {
   try { return await fn() } finally { await db.exec('rollback to savepoint t1810') }
 }
 const endTrial1810 = (org, sqlInterval) => db.query(`update organizations set subscription = 'trial', trial_ends_at = now() + interval '${sqlInterval}' where id = $1`, [org])
+/** Stage 18.14: the owners were warned two days ago, as a sweep that runs on time would have done. */
+const warned1810 = (org) => db.query(`update organizations set removal_warned_at = now() - interval '2 days' where id = $1`, [org])
 const sweep1810 = async () => {
   await db.exec('set local role service_role')
   try { return (await db.query('select sweep_trials(50) s')).rows[0].s } finally { await db.exec('reset role') }
@@ -2562,6 +2564,7 @@ check('18.10 … when it has ended, and two days before removal',
 
 w1810 = await trial1810(async () => {
   await endTrial1810(org1810, '-8 days')
+  await warned1810(org1810)
   const r = await sweep1810()
   const hotel = (await db.query(`select count(*)::int n from hotels where id = $1`, [hotel184])).rows[0].n
   const org = (await db.query(`select count(*)::int n from organizations where id = $1`, [org1810])).rows[0].n
@@ -2576,6 +2579,7 @@ check('18.10 … the owners are told, and their now-empty accounts are handed to
 w1810 = await trial1810(async () => {
   await db.query(`update organizations set is_default = false where id = $1`, [booked1810.o])
   await endTrial1810(booked1810.o, '-8 days')
+  await warned1810(booked1810.o)
   const r = await sweep1810()
   const again = await sweep1810()
   const hotel = (await db.query(`select count(*)::int n from hotels where id = $1`, [booked1810.hotel_id])).rows[0].n
@@ -2585,6 +2589,38 @@ w1810 = await trial1810(async () => {
 })
 check('18.10 a property guests booked or paid at is never removed: kept, and the super admin is told once',
   w1810.r.held === 1 && w1810.again.held === 0 && w1810.hotel === 1 && w1810.held?.removal_held_at && w1810.note === 1, JSON.stringify(w1810))
+
+// Stage 18.14: a sweep that was off for weeks (or runs for the first time) warns before it removes anything.
+const left1810 = async () => (await db.query(`select count(*)::int n from hotels where id = $1`, [hotel184])).rows[0].n
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '-30 days')
+  const first = await sweep1810()
+  const mail = (await db.query(`select payload from email_outbox where organization_id = $1 and kind = 'trial_removal_soon'`, [org1810])).rows
+  const again = await sweep1810()
+  const kept = await left1810()
+  await warned1810(org1810)
+  const later = await sweep1810()
+  return { first, mail, again, kept, later, after: await left1810() }
+})
+check('18.14 a long-expired trial nobody warned is warned first, not removed',
+  w1810.first.removed === 0 && w1810.first.warned === 1 && w1810.again.removed === 0 && w1810.again.warned === 0 && w1810.kept === 1, JSON.stringify(w1810))
+check('18.14 … the email names a removal date two days away, not one in the past',
+  Math.abs(Date.parse(w1810.mail[0]?.payload.removal_at) - Date.now() - 2 * 864e5) < 3600e3, JSON.stringify(w1810.mail))
+check('18.14 … and it is removed two days after the warning', w1810.later.removed === 1 && w1810.after === 0, JSON.stringify(w1810))
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '-8 days')
+  await db.query(`update organizations set removal_warned_at = trial_ends_at - interval '1 day' where id = $1`, [org1810])
+  return { r: await sweep1810(), left: await left1810() }
+})
+check('18.14 … a warning from before the trial was extended does not count', w1810.r.removed === 0 && w1810.left === 1, JSON.stringify(w1810))
+w1810 = await trial1810(async () => {
+  await endTrial1810(org1810, '1 day')
+  await db.query(`insert into organizations (name, subscription, trial_ends_at, removal_held_at, removal_warned_at, trial_swept_at)
+    select 'Kept ' || n, 'trial', now() - interval '40 days', now() - interval '30 days', now() - interval '35 days', now() - interval '1 minute'
+    from generate_series(1, 60) n`)
+  return sweep1810()
+})
+check('18.14 many old trials can\'t crowd out a reminder: the longest-unchecked go first', w1810.reminded === 1, JSON.stringify(w1810))
 
 w1810 = await trial1810(async () => {
   await endTrial1810(org1810, '-1 day')
