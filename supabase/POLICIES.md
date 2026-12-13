@@ -169,6 +169,14 @@ Grants: **authenticated**: SELECT
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
+## job_runs
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin reads job runs | SELECT | authenticated |
+
+Grants: none for anon/authenticated
+
 ## lookup_items
 
 | Policy | Command | Roles |

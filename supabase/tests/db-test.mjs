@@ -2739,6 +2739,60 @@ for (const role of ['anon', 'authenticated']) {
   check(`Stage 16 … ${role} can't call it`, !w16.ok && w16.code === '42501', w16.code)
 }
 
+// --- Stage 18.14: scheduled jobs ----------------------------------------------------------------------
+{
+  const JOBS = 'http://kong:8000/functions/v1/server'
+  await db.exec('savepoint jobs')
+  // The in-memory database has no pg_net: stand in for it, to see what would be sent.
+  if (!(await one(`select to_regnamespace('net') is not null y`)).y) {
+    await db.exec(`create schema net; create table net.sent (url text, body jsonb);
+      create function net.http_post(url text, body jsonb, timeout_milliseconds int) returns bigint language sql as
+        $$ insert into net.sent values (url, body); select 1::bigint $$`)
+    const id = (await one(`select app.request_job_run($1) id`, [JOBS])).id
+    const sent = (await db.query('select * from net.sent')).rows
+    const row = await one('select * from job_runs where id = $1', [id])
+    check('18.14 a scheduled run calls the function with a one-time token', sent.length === 1 && sent[0].url === `${JOBS}/jobs/run` && /^[0-9a-f]{64}$/.test(sent[0].body.token), JSON.stringify(sent))
+    check('18.14 … and only its hash is stored', row.status === 'requested' && row.token_hash !== sent[0].body.token, JSON.stringify(row))
+    await db.exec('set local role service_role')
+    const started = (await one('select start_job_run($1) id', [sent[0].body.token])).id
+    await db.exec('reset role')
+    check('18.14 … which the server trades in for the run', started === id, String(started))
+  }
+  const t = (c) => c.repeat(64)
+  await db.query(`insert into job_runs (token_hash, requested_at) values (app.link_hash($1), now()), (app.link_hash($2), now() - interval '11 minutes')`, [t('a'), t('b')])
+  await db.exec('set local role service_role')
+  const start = async (token) => (await one('select start_job_run($1) id', [token])).id
+  const run = await start(t('a'))
+  const again = await start(t('a'))
+  const old = await start(t('b'))
+  const unknown = await start(t('c'))
+  await db.query(`select finish_job_run($1, '{"emails":null}', 'emails: no answer')`, [run])
+  const ended = await one('select status, error, finished_at from job_runs where id = $1', [run])
+  await db.query(`select finish_job_run($1, '{}')`, [run])
+  const still = await one('select status from job_runs where id = $1', [run])
+  await db.exec('reset role')
+  check('18.14 a job token works once, and not after 10 minutes or when unknown', !!run && again === null && old === null && unknown === null, JSON.stringify({ run, again, old, unknown }))
+  check('18.14 a run that had a problem is recorded as failed, once', ended.status === 'failed' && ended.error === 'emails: no answer' && !!ended.finished_at && still.status === 'failed', JSON.stringify(ended))
+  for (const bad of ['http://example.com/functions/v1/server', 'https://example.com/elsewhere', "https://x.co/functions/v1/server'); drop table hotels; --"]) {
+    await db.exec('savepoint bad')
+    const code = await db.query('select app.configure_jobs($1)', [bad]).then(() => 'accepted', (e) => e.code)
+    await db.exec('rollback to savepoint bad')
+    check(`18.14 the schedule only accepts a function's address (${bad.slice(0, 32)}… → 22023)`, code === '22023', code)
+  }
+  await db.query('select app.configure_jobs(null)')
+  check('18.14 with no schedule, job_health says off', (await one('select job_health() h')).h.state === 'off')
+  await db.exec('rollback to savepoint jobs')
+  for (const [role, uid] of [['anon', null], ['authenticated', U.main]]) {
+    for (const fn of [`start_job_run('${t('a')}')`, `finish_job_run(gen_random_uuid(), '{}')`, 'job_health()', `app.request_job_run('${JOBS}')`, 'app.configure_jobs(null)']) {
+      const r = await attempt(role, uid, `select ${fn}`)
+      check(`18.14 ${role} can't call ${fn.split('(')[0]} (42501)`, !r.ok && r.code === '42501', r.code)
+    }
+  }
+  const mine = await attempt('authenticated', U.main, 'select id, status, result, error from job_runs')
+  const hash = await attempt('authenticated', U.main, 'select token_hash from job_runs')
+  check('18.14 the super admin may read past runs, never a token hash', mine.ok && !hash.ok && hash.code === '42501', JSON.stringify([mine.code, hash.code]))
+}
+
 // --- Stage 17: foreign keys that are looked up have an index ---------------------------------------
 for (const [table, column] of [['notifications', 'hotel_id'], ['payment_attempts', 'user_id'], ['contact_enquiries', 'user_id'], ['booking_status_logs', 'actor_id']]) {
   const ix = await one(`select count(*)::int n from pg_index i join pg_attribute a on a.attrelid = i.indrelid and a.attnum = i.indkey[0]

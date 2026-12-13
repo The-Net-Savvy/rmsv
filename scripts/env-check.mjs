@@ -10,6 +10,7 @@
  * For each environment it calls GET <project>/functions/v1/server/health and compares:
  *   • the Edge Function version   with VERSION in supabase/functions/server/index.ts
  *   • the newest applied migration with the newest file in supabase/migrations/
+ * It also warns when the scheduled jobs (Stage 18.14) stopped, or are off in production,
  * and says which side is behind: the project (deploy to it) or your checkout (pull).
  *
  * Environment files (gitignored; each holds that project's VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY):
@@ -120,6 +121,9 @@ for (const [name, env] of envs) {
   } else if (typeof b.migrations === 'number' && b.migrations !== expected.migrations) {
     notes.push(`same newest migration but ${b.migrations} applied vs ${expected.migrations} files: run supabase migration list`)
   }
+  // Stage 18.14: the timer behind trial emails, removals and retries.
+  if (b.jobs === 'late') notes.push('scheduled jobs have not finished for 45 minutes: see job_runs (docs/DEPLOYMENT.md 3.10)')
+  if (b.jobs === 'off' && name === 'production') notes.push('scheduled jobs are off: switch them on (docs/DEPLOYMENT.md 3.10)')
   if (notes.length) problems++
   rows.push({ name, host: new URL(env.url).host, fn: b.version ?? '?', migration: b.migration ?? '?', notes })
 }

@@ -342,6 +342,11 @@ Deno.test('cancel, refund retry and the queue runner validate before any databas
   assertEquals(res.status, 401, 'staff only')
   res = await post('/admin/outbox/run', {})
   assertEquals(res.status, 401, 'main admin only')
+  for (const body of [{}, { token: 'short' }, { token: 'a'.repeat(64), force: true }]) {
+    res = await post('/jobs/run', body)
+    assertEquals(res.status, 400, 'a scheduled run needs its one-time token, and nothing else')
+    await res.body?.cancel()
+  }
 })
 
 Deno.test('the webhook acknowledges refund events it cannot match', async () => {
