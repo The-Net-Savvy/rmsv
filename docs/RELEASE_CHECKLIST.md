@@ -31,7 +31,8 @@ Release: `v_____` · Date: ________ · Owner's approval: ________
   - [ ] a guest searches, holds, books (pay at hotel and a Paystack **test** payment) and gets the email or the log;
   - [ ] the manage link from that email opens and cancels the booking;
   - [ ] staff sign in, see the booking, check it in and out;
-  - [ ] an owner signs up, finishes the setup wizard, submits; the super admin approves it on Platform;
+  - [ ] an owner signs up with an address outside the Supabase team and the confirmation email arrives (DEPLOYMENT.md §3.7);
+  - [ ] that owner finishes the setup wizard, submits; the super admin approves it on Platform;
   - [ ] whatever this release changed.
 - [ ] Anything that failed is fixed on `main` and the test project redone.
 
@@ -45,6 +46,8 @@ Release: `v_____` · Date: ________ · Owner's approval: ________
 - [ ] Secrets: new ones set; `SEED_ENABLED` is not set; `PAYSTACK_ALLOW_UNVERIFIED_DEV` is not `true`;
       Paystack keys are the ones approved for production (test keys until live payments are approved).
 - [ ] Vercel production build deployed from `main`, with the production `VITE_` values (no `VITE_DEMO_*`).
+- [ ] Supabase Auth sends through Resend (custom SMTP on, sender on the verified domain, hourly limit raised), and a real
+      sign-up and a password reset arrive.
 - [ ] Auth URL configuration covers the production addresses (and `https://*.roomsville.com/**` in SaaS mode).
 
 ## 4. After
