@@ -162,6 +162,10 @@ plain text input). Never block a page because a key is missing.
   dates, guests, free room types from the public hotel read; Book opens `/rooms/{id}?stay` on the property site (new tab by default). The widget never
   holds rooms or takes payment, and sends only its height (`roomsville:resize`, checked by origin and frame id). Every other path refuses foreign frames
   (`vercel.json`: `frame-ancestors 'self'`); keep `/widget` and `/widget.js` out of that rule. The dashboard's `WidgetCard` gives the code and a preview.
+  Scheduled jobs (18.14): `app.configure_jobs(url)` (SQL editor, once per project; null = off) makes pg_cron + pg_net call `POST /jobs/run` every
+  10 minutes with a one-time token (`job_runs` keeps only its hash; `start_job_run` / `finish_job_run`, service role). No shared secret, and no
+  migration ever schedules anything. New time-based work is a step in `runScheduledJobs`, safe to run twice. `/health` reports `jobs`: off | ok | late.
+  `sweep_trials` removes nothing until two days after its warning was queued (`removal_warned_at`) and takes the longest-unchecked first.
 - Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
   `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
   `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,
@@ -271,5 +275,5 @@ Stages, in order (one per branch):
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
-    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls · 18.12 sample data · 18.13 booking widget. The pre-SaaS product is frozen as tag
+    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls · 18.12 sample data · 18.13 booking widget · 18.14 scheduled jobs. The pre-SaaS product is frozen as tag
     `v1.0-standalone` / branch `standalone` for hotels hosted on their own.

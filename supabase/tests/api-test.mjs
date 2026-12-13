@@ -1648,7 +1648,7 @@ if (SERVICE_KEY) {
       && typeof r.json.emails?.failed === 'number' && typeof r.json.refunds?.processed === 'number' && !JSON.stringify(r.json).includes('@'), show(r))
     r = await call('/jobs/run', { method: 'POST', json: { token: jobToken } })
     check('18.14 … and the same token a second time → 401', isErr(r, 401), show(r))
-    const jobRows = await rest(`job_runs?token_hash=eq.${jobHash}&select=status,result,finished_at`).then((x) => (Array.isArray(x) ? x : x.json ?? x))
+    const jobRows = await rest(`job_runs?token_hash=eq.${jobHash}&select=status,result,finished_at`).then((x) => x.json())
     check('18.14 … the run is recorded as done', jobRows?.[0]?.status === 'done' && !!jobRows[0].finished_at, JSON.stringify(jobRows))
     await rest(`job_runs?token_hash=eq.${jobHash}`, { method: 'DELETE' })
     // --- Demo calls: the owner asks, the super admin schedules ---
