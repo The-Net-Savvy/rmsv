@@ -172,6 +172,7 @@ project's own team. Hotel owners would never get their confirmation link, so the
 6. Sign up as an owner with an address outside the team and open the link. Resend → Emails shows what was sent.
 
 No domain yet? Resend's test sender `onboarding@resend.dev` works, but only to the Resend account's own address.
+If sign-ups fail with a mail error, the network may block port 465 (some home and office networks do): use `2587`.
 Don't run `supabase config push` to a hosted project: it would put the local auth settings over these.
 
 ### 3.8 Web app (Vercel)
