@@ -1132,6 +1132,49 @@ check('… and keeps the bookings for the hotel, unlinked from the account', (aw
   && (await one(`select count(user_id)::int linked from bookings where hold_group = $1`, [a11.group])).linked === 0)
 await db.exec('rollback to savepoint user11')
 
+// Deleting an account must not depend on the order its foreign keys fire in (the order they were created, which a
+// pg_dump restore changes), so both orders are forced here by re-creating them.
+{
+  const keys = {
+    profile: ['users', 'users_id_fkey', 'foreign key (id) references auth.users (id) on delete cascade'],
+    created: ['bookings', 'bookings_created_by_fkey', 'foreign key (created_by) references auth.users (id) on delete set null'],
+    updated: ['bookings', 'bookings_updated_by_fkey', 'foreign key (updated_by) references auth.users (id) on delete set null'],
+  }
+  /** The order auth.users fires them in: by trigger name, which ends in the trigger's oid. */
+  const firing = async () => (await db.query(`select c.conname from pg_trigger t join pg_constraint c on c.oid = t.tgconstraint
+    where t.tgrelid = 'auth.users'::regclass and t.tgtype & 8 = 8 and c.conname = any ($1) order by t.tgname collate "C"`,
+    [Object.values(keys).map((k) => k[1])])).rows.map((r) => r.conname).join()
+  const guest = '00000000-0000-4000-8000-00000000d011'
+  for (const [label, order] of [['as migrated', ['profile', 'created', 'updated']], ['as restored', ['created', 'updated', 'profile']]]) {
+    await db.exec('savepoint order11')
+    const wanted = order.map((k) => keys[k][1]).join()
+    // Names compare as text, so the order can come out wrong once when oids gain a digit: try again.
+    for (let i = 0; i < 2 && (i === 0 || await firing() !== wanted); i++) {
+      for (const k of order) {
+        const [table, name, def] = keys[k]
+        await db.exec(`alter table public.${table} drop constraint ${name}; alter table public.${table} add constraint ${name} ${def}`)
+      }
+    }
+    check(`foreign keys fire in the order under test (${label})`, await firing() === wanted, await firing())
+    await db.query(`insert into auth.users (id, email) values ($1, 'leaver@example.com')`, [guest])
+    // As if the guest booked while signed in: user_id, created_by and updated_by are all theirs.
+    const stay = await rpc8(`insert into bookings (hotel_id, room_id, user_id, guest_name, guest_email, check_in, check_out, status_id)
+      values ($1, $2, $3, 'Leaver', 'leaver@example.com', current_date - 900, current_date - 898, 3) returning id, created_by, updated_by`,
+      [ekoRoom.hotel_id, ekoRoom.id, guest], guest)
+    check(`a guest's own booking is stamped with their id (${label})`, stay.ok && stay.rows[0].created_by === guest && stay.rows[0].updated_by === guest, stay.message)
+    await db.exec('savepoint profile11')
+    await db.query(`delete from public.users where id = $1`, [guest])
+    const staffed = await one(`select user_id, created_by from bookings where id = $1`, [stay.rows?.[0]?.id])
+    check(`losing only the profile unlinks the booking but keeps who made it (${label})`, !staffed.user_id && staffed.created_by === guest, JSON.stringify(staffed))
+    await db.exec('rollback to savepoint profile11')
+    const gone = await rpc8(`delete from auth.users where id = $1`, [guest])
+    check(`an account with a past stay can be deleted (${label})`, gone.ok, gone.message)
+    const kept = await one(`select user_id, created_by, updated_by, guest_name from bookings where id = $1`, [stay.rows?.[0]?.id])
+    check(`… and its booking stays, unlinked (${label})`, kept?.guest_name === 'Leaver' && !kept.user_id && !kept.created_by && !kept.updated_by, JSON.stringify(kept))
+    await db.exec('rollback to savepoint order11')
+  }
+}
+
 // --- Stage 12: reviews and moderation -------------------------------------------------------
 await db.exec('savepoint reviews12')
 /** Like attempt, but keeps what succeeded (still as that role and user, so RLS and triggers apply). */
