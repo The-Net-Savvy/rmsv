@@ -65,7 +65,8 @@ plain text input). Never block a page because a key is missing.
 - The guest area (Stage 11) shows only bookings linked to the account (`user_id`), never ones matched by
   email. Saved cards come only from verified payments (`save_payment_method`, service role); the
   browser never reads `authorization_code`/`signature` (column grants) and never types card numbers.
-  An upcoming stay blocks deleting an account (`RVU01`); bookings outlive the account, unlinked.
+  An upcoming stay blocks deleting an account (`RVU01`); bookings outlive the account, unlinked by
+  `app.unlink_bookings` (foreign keys fire in creation order, which a `pg_dump` restore changes: never rely on it).
 - Reviews (Stage 12): only the guest of a checked-out stay, once per stay (`hold_group`). New and edited
   reviews are `pending`; staff of the hotel (`app.manages_hotel`) approve or hide them, never edit the words;
   guests never set a status (trigger). Public reads and ratings (`hotels_full`) use approved reviews only.
