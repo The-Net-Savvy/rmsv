@@ -272,7 +272,8 @@ RLS decides what each caller sees.
 
 | Method | Path | Auth | What |
 | --- | --- | --- | --- |
-| GET | `/health` | none | `{ status, version, database }` |
+| GET | `/health` | none | `{ status, version, database, migration, migrations, jobs }` (`jobs`: `off`, `ok` or `late`) |
+| POST | `/jobs/run` | one-time token | `{ token }` from the database's timer (`app.configure_jobs`) → runs refunds, lapsed holds, trials and emails; counts only |
 | GET | `/me` | user | Signed-in user, role (`main_admin` / `hotel_admin` / `user`), profile |
 | PATCH | `/me` | guest | Update own profile: `fullName`, `phone` (≥ 7 digits), `addressLine`, `city`, `state`, `postalCode`, `country` |
 | GET | `/admin/rooms`, `/admin/rooms/:id` | staff | Physical rooms with room type and hotel (RLS: a hotel admin sees only their hotels) |

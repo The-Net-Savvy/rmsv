@@ -53,7 +53,8 @@ Release: `v_____` · Date: ________ · Owner's approval: ________
 ## 4. After
 
 - [ ] `npm run env:check -- --only production` says up to date.
-- [ ] `/health` on production answers `ok` with the new version and migration.
+- [ ] `/health` on production answers `ok` with the new version and migration, and `"jobs":"ok"`. First release only: switch
+      the scheduled jobs on, after real emails arrive (DEPLOYMENT.md §3.10).
 - [ ] Smoke test on production without real money: the home page, a hotel page, staff sign-in, the Platform page,
       and a booking you then cancel.
 - [ ] No new errors in the Supabase function logs or the browser console for 15 minutes.

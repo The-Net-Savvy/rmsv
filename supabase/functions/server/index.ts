@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.7'
+export const VERSION = '0.18.8'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -300,12 +300,14 @@ app.notFound((c) => c.json({ error: `No such endpoint: ${c.req.method} ${new URL
 
 /**
  * Is the API up, which function version runs, and which migration the database has reached (Stage 16).
- * The admin client because deployment_info is server-only: it returns only a migration version and a count.
+ * The admin client because deployment_info and job_health are server-only: they return only a migration version, a
+ * count, and whether the scheduled jobs (Stage 18.14) are off, ok or late.
  */
 app.get('/health', async (c) => {
-  const [db, info] = await Promise.all([
+  const [db, info, jobs] = await Promise.all([
     admin.from('reservation_statuses').select('id', { count: 'exact', head: true }),
     admin.rpc('deployment_info'),
+    admin.rpc('job_health'),
   ])
   const migration = info.error ? null : (info.data as { latest_migration: string | null; migrations: number | null } | null)
   return c.json({
@@ -315,6 +317,7 @@ app.get('/health', async (c) => {
     // null when the database predates Stage 16 (deployment_info missing): push the migrations.
     migration: migration?.latest_migration ?? null,
     migrations: migration?.migrations ?? null,
+    jobs: jobs.error ? null : (jobs.data as { state: string } | null)?.state ?? null,
   }, db.error ? 503 : 200)
 })
 
@@ -1669,6 +1672,40 @@ app.post('/admin/outbox/run', async (c) => {
   const trials = await sweepTrials(true)
   const emails = await sendQueuedEmails(50)
   return c.json({ refunds, emails, expiredHolds, trials, emailMode: emailMode() })
+})
+
+/** One run of everything that waits for time to pass. A step that fails is named and doesn't stop the others. */
+async function runScheduledJobs() {
+  const errors: string[] = []
+  const step = async <T>(name: string, work: () => Promise<T>): Promise<T | null> => {
+    try {
+      return await work()
+    } catch (e) {
+      console.error(`Scheduled job failed: ${name}`, e)
+      errors.push(`${name}: ${e instanceof Error ? e.message : String(e)}`)
+      return null
+    }
+  }
+  const refunds = await step('refunds', () => processRefunds(50))
+  const expiredHolds = await step('expired holds', () => sweepExpiredHolds(true))
+  const trials = await step('trials', () => sweepTrials(true))
+  const emails = await step('emails', () => sendQueuedEmails(50))
+  return { result: { refunds, expiredHolds, trials, emails }, error: errors.length ? errors.join('; ') : null }
+}
+
+/**
+ * Stage 18.14: what the database's timer calls every 10 minutes: POST { token }. No session: the token was made for
+ * this run, works once and for 10 minutes, and only its hash is stored. Service role: runs are server-only.
+ */
+app.post('/jobs/run', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['token'])
+  if (typeof body.token !== 'string' || !MANAGE_TOKEN.test(body.token)) throw new ApiError(400, '"token" must be the token made for this run')
+  const run = must(await admin.rpc('start_job_run', { p_token: body.token }), 'job run') as unknown as string | null
+  if (!run) throw new ApiError(401, 'This job token is unknown, already used or too old')
+  const { result, error } = await runScheduledJobs()
+  must(await admin.rpc('finish_job_run', { p_id: run, p_result: result, p_error: error }), 'job run')
+  return c.json({ ok: !error, ...result }, error ? 500 : 200)
 })
 
 /**

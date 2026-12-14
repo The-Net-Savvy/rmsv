@@ -97,6 +97,7 @@ check('GET /health → 200 ok with version', r.status === 200 && r.json.status =
   check('Stage 16 GET /health names the newest applied migration (this checkout\'s newest file)', r.json.migration === files.at(-1).slice(0, 14)
     && r.json.migrations === files.length, show(r))
 }
+check('18.14 GET /health says whether the scheduled jobs run', ['off', 'ok', 'late'].includes(r.json.jobs), show(r))
 r = await call('/nope')
 check('unknown endpoint → 404 { error }', isErr(r, 404, /No such endpoint: GET \/server\/nope/), show(r))
 r = await call('/hotels', { method: 'DELETE' })
@@ -1634,6 +1635,22 @@ if (SERVICE_KEY) {
     check('18.10 … and the owner is back in', r.status === 200, show(r))
     r = await call('/admin/outbox/run', { method: 'POST', token: adminToken })
     check('18.10 the queue runner also runs the trial sweep', r.status === 200 && typeof r.json.trials?.removed === 'number', show(r))
+    // --- Stage 18.14: the database's timer calls /jobs/run with a one-time token ---
+    const jobToken = createHash('sha256').update(`apitest-${Date.now()}`).digest('hex')
+    const jobHash = createHash('sha256').update(jobToken).digest('hex')
+    r = await call('/jobs/run', { method: 'POST', json: { token: jobToken } })
+    check('18.14 POST /jobs/run with an unknown token → 401', isErr(r, 401), show(r))
+    r = await call('/jobs/run', { method: 'POST', token: adminToken, json: {} })
+    check('18.14 … without one → 400, even for the main admin', isErr(r, 400), show(r))
+    await rest('job_runs', { method: 'POST', body: JSON.stringify({ token_hash: jobHash }) })
+    r = await call('/jobs/run', { method: 'POST', json: { token: jobToken } })
+    check('18.14 … with its token runs every job, answering counts only', r.status === 200 && r.json.ok === true && typeof r.json.trials?.reminded === 'number'
+      && typeof r.json.emails?.failed === 'number' && typeof r.json.refunds?.processed === 'number' && !JSON.stringify(r.json).includes('@'), show(r))
+    r = await call('/jobs/run', { method: 'POST', json: { token: jobToken } })
+    check('18.14 … and the same token a second time → 401', isErr(r, 401), show(r))
+    const jobRows = await rest(`job_runs?token_hash=eq.${jobHash}&select=status,result,finished_at`).then((x) => x.json())
+    check('18.14 … the run is recorded as done', jobRows?.[0]?.status === 'done' && !!jobRows[0].finished_at, JSON.stringify(jobRows))
+    await rest(`job_runs?token_hash=eq.${jobHash}`, { method: 'DELETE' })
     // --- Demo calls: the owner asks, the super admin schedules ---
     const demoBody = { organizationId: org1810, name: 'Ada Owner', phone: '+234 803 000 0000', preferredTimes: 'Weekdays after 2pm, Lagos time', notes: 'Payments' }
     r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })

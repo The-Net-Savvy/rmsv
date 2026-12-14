@@ -192,6 +192,37 @@ curl https://<ref>.supabase.co/functions/v1/server/health -H "apikey: <anon key>
 npm run env:check
 ```
 
+### 3.10 Scheduled jobs (trial emails, removals, retries)
+
+Every 10 minutes the database asks the Edge Function to send trial reminders, remove trials that ended unsubscribed,
+free lapsed holds, and retry refunds and emails. It is off until you switch it on, once per project.
+
+**First finish 3.7 and check that a booking email really arrives.** Without `RESEND_API_KEY` the trial warnings are only
+logged, and properties would be removed although their owners never got the email.
+
+In the dashboard's SQL editor:
+
+```sql
+-- who is on a trial, and since when it has ended
+select name, trial_ends_at, removal_warned_at from organizations where subscription = 'trial' order by trial_ends_at;
+
+select app.configure_jobs('https://<ref>.supabase.co/functions/v1/server');   -- on
+select app.configure_jobs(null);                                              -- off
+```
+
+There is no secret to set: each call carries a token that works once. An expired trial is never removed less than two
+days after its warning email was queued, even if the timer was off for weeks.
+
+Ten minutes later, `/health` should say `"jobs":"ok"`. `late` means no run has finished well for 45 minutes:
+
+```sql
+select status, requested_at, finished_at, result, error from job_runs order by requested_at desc limit 10;
+select status_code, error_msg, created from net._http_response order by created desc limit 10;   -- what the call got back
+```
+
+`npm run env:check` warns about `late` everywhere, and about `off` in production. To try it locally, use
+`http://kong:8000/functions/v1/server`, and switch it off before `npm run api:test`.
+
 ## 4. Preview branches
 
 Two kinds of preview work together:
