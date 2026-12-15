@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
-import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { Baby, Ban, Check, Cigarette, Clock, Dog, MapPin, Receipt, Search, Star } from 'lucide-react'
 import { Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
@@ -10,6 +10,8 @@ import { RatingSummary } from '../../components/public/RatingSummary'
 import { RoomDetailModal, RoomTypeCard } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
 import { publicHotelQuery } from '../../lib/public-queries'
+import { usePropertySite } from '../../lib/property-site'
+import { IMG } from '../../lib/seed'
 import { DEFAULT_PARTY, guestsLabel, nightsLabel, stayFromSearch, staySearch, stayProblem, type StaySearch } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type PublicRoomType } from '../../lib/types'
 import { fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
@@ -26,12 +28,27 @@ export function HotelPage({ slug: home }: { slug?: string } = {}) {
   const { data: hotel } = useSuspenseQuery(publicHotelQuery(slug, stay))
   const [quick, setQuick] = useState<PublicRoomType | null>(null)
   const s = staySearch(stay)
-  const gallery = [hotel.coverImage, ...hotel.roomTypes.flatMap((t) => t.images.slice(0, 2))].filter((x): x is string => !!x)
+  const own = [hotel.coverImage, ...hotel.roomTypes.flatMap((t) => t.images.slice(0, 2))].filter((x): x is string => !!x)
+  // A hotel that hasn't added photos yet still gets a welcoming banner.
+  const gallery = own.length ? own : [IMG.exterior, IMG.room1, IMG.pool]
+  const property = usePropertySite()
+  // On a group's own site, its other hotels (their pages stay on this site).
+  const sisters = property?.several ? property.properties.filter((p) => p.slug !== hotel.slug) : []
   const settings = hotel.settings
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 pt-6 sm:px-8">
       {!home && <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />}
+      {home && sisters.length > 0 && (
+        <nav aria-label="Our hotels" className="flex flex-wrap items-center gap-2 text-sm">
+          <span className="text-muted">Also from us:</span>
+          {sisters.map((p) => (
+            <Link key={p.slug} to="/hotels/$slug" params={{ slug: p.slug }} search={s}
+              className="rounded-full border border-border bg-surface px-3 py-1 font-medium text-text hover:border-border-strong hover:text-strong">{p.name}</Link>
+          ))}
+          <Link to="/hotels" className="font-semibold text-primary hover:underline">See all</Link>
+        </nav>
+      )}
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-strong sm:text-4xl">{hotel.name}</h1>

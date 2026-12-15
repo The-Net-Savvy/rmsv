@@ -1,4 +1,5 @@
 import type { ReactNode } from 'react'
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ChevronLeft, Database } from 'lucide-react'
 import { RoomInfoCard } from '../../components/RoomCard'
@@ -6,10 +7,16 @@ import { Img, Logo, ThemeToggle } from '../../components/ui'
 import { authMode } from '../../lib/auth'
 import { IMG, seedRooms } from '../../lib/seed'
 import { hrefOn, site } from '../../lib/tenant'
+import { usePropertySite } from '../../lib/property-site'
+import { publicHotelQuery } from '../../lib/public-queries'
+import { sharpPhoto } from '../../lib/utils'
+
+/** The photo side of a sign-in page: a large photo (sharp on big screens), a line over it, and an optional card. */
+export interface AuthArt { image: string; alt: string; caption: ReactNode; card?: ReactNode }
 
 /** Two-column frame shared by every sign-in page: the form on the left, a photo on the right. */
 export function AuthShell({
-  title, subtitle, children, footer, variant = 'guest', wide,
+  title, subtitle, children, footer, variant = 'guest', wide, art,
 }: {
   title: string
   subtitle: string
@@ -17,7 +24,18 @@ export function AuthShell({
   footer?: ReactNode
   variant?: 'guest' | 'staff'
   wide?: boolean
+  /** Replaces the default photo side (owner sign-up uses its own hotel photos). */
+  art?: AuthArt
 }) {
+  const property = usePropertySite()
+  // On a property's own site the guest pages show that hotel, never rooms from other hotels.
+  const { data: hotel } = useQuery({ ...publicHotelQuery(property?.slug ?? ''), enabled: !!property && !art, staleTime: 5 * 60_000 })
+  const side: AuthArt = art
+    ?? (property ? { image: hotel?.coverImage ?? IMG.exterior, alt: property.name, caption: `Welcome to ${property.name}.` }
+      : variant === 'staff'
+        ? { image: IMG.santoriniDome, alt: 'Blue-domed hotel overlooking the sea', caption: '“The front desk finally feels as calm as the view.”', card: <RoomInfoCard room={seedRooms[1]!} className="max-w-md" /> }
+        : { image: seedRooms[0]!.image, alt: 'Bright hotel suite', caption: 'Your next stay, a few taps away.', card: <RoomInfoCard room={seedRooms[0]!} className="max-w-md" /> })
+  const photo = sharpPhoto(side.image)
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
       <div className="flex flex-col px-4 py-6 sm:px-10">
@@ -51,19 +69,14 @@ export function AuthShell({
         </div>
       </div>
 
-      <div className="relative hidden p-4 lg:block">
+      {/* One screen tall and kept in view, so a long form (owner sign-up) doesn't stretch the photo into a sliver of sky. */}
+      <div className="hidden p-4 lg:sticky lg:top-0 lg:block lg:h-screen">
         <div className="relative h-full overflow-hidden rounded-[36px]">
-          <Img
-            src={variant === 'staff' ? IMG.santoriniDome : seedRooms[0]!.image}
-            alt={variant === 'staff' ? 'Blue-domed hotel overlooking the sea' : 'Bright hotel suite'}
-            className="absolute inset-0 size-full"
-          />
-          <div className="absolute inset-0 bg-gradient-to-t from-black/50 via-transparent" />
+          <Img key={side.image} src={photo.src} srcSet={photo.srcSet} sizes="50vw" eager alt={side.alt} className="absolute inset-0 size-full" />
+          <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-black/5 to-transparent" />
           <div className="absolute inset-x-8 bottom-8">
-            <p className="mb-5 max-w-md text-3xl font-semibold leading-tight text-white">
-              {variant === 'staff' ? '“The front desk finally feels as calm as the view.”' : 'Your next stay, a few taps away.'}
-            </p>
-            <RoomInfoCard room={seedRooms[variant === 'staff' ? 1 : 0]!} className="max-w-md" />
+            <p className={`max-w-md text-3xl font-semibold leading-tight text-white ${side.card ? 'mb-5' : ''}`}>{side.caption}</p>
+            {side.card}
           </div>
         </div>
       </div>

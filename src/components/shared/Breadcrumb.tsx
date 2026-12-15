@@ -3,6 +3,7 @@ import { Link } from '@tanstack/react-router'
 import { ChevronRight } from 'lucide-react'
 import { cn } from '../../lib/utils'
 import { site } from '../../lib/tenant'
+import { usePropertySite } from '../../lib/property-site'
 
 export interface Crumb {
   label: string
@@ -12,9 +13,10 @@ export interface Crumb {
 }
 
 export function Breadcrumb({ items: all, className }: { items: Crumb[]; className?: string }) {
-  // Where the all-hotels catalogue is off (Stage 18.6), there is no "Hotels" list to go back to. A hotel's own
-  // page (/hotels/<slug>) stays: on its property site that is the home page.
-  const items = site.catalogue ? all : all.filter((c) => c.to !== '/hotels')
+  // Where there is no "Hotels" list to go back to (the marketing site, a one-hotel property site), it is left out.
+  // A hotel's own page (/hotels/<slug>) stays: on its property site that is the home page.
+  const property = usePropertySite()
+  const items = site.catalogue || property?.several ? all : all.filter((c) => c.to !== '/hotels')
   if (items.length < all.length && items.length < 2) return null
   return (
     <nav aria-label="Breadcrumb" className={cn('min-w-0', className)}>

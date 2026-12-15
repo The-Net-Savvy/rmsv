@@ -19,10 +19,16 @@ check('… host case and a root written as a URL are fine', kind('Sunrise-Lekki.
 check('reserved words and nested names are no property (404)', ['api', 'hotels', 'for-hotels', 'a.b', 'ab', 'bad_name'].every((l) => kind(`${l}.roomsville.com`, 'roomsville.com') === 'unknown'))
 check('hosts outside the root (a preview URL) stay one site', kind('rmsv-git-x.vercel.app', 'roomsville.com') === 'single')
 check('locally: localhost:5173 as the root', kind('localhost:5173', 'localhost:5173') === 'marketing' && kind('my-hotel.localhost:5173', 'localhost:5173') === 'property:my-hotel')
+check('locally with no root domain, {slug}.localhost is still that property (localhost stays one site)',
+  kind('luxuryhq.localhost:5173', '') === 'property:luxuryhq' && kind('luxuryhq.localhost', undefined) === 'property:luxuryhq'
+  && kind('localhost:5173', '') === 'single' && kind('app.localhost:5173', '') === 'single' && kind('a.b.localhost:5173', '') === 'single')
+check('… and its links to the app and the home go to the plain local site', hrefOn('app', '/dashboard', resolveSite('luxuryhq.localhost:5173', '')) === 'http://app.localhost:5173/dashboard'
+  && hrefOn('marketing', '/', resolveSite('luxuryhq.localhost:5173', '')) === 'http://localhost:5173/')
 const prop = resolveSite('sunrise-lekki.roomsville.com', 'roomsville.com')
 const market = resolveSite('roomsville.com', 'roomsville.com')
 const app = resolveSite('app.roomsville.com', 'roomsville.com')
 check('the catalogue is single-tenant only', !prop.catalogue && !market.catalogue && !app.catalogue)
+check('… while a property site has its own hotel pages (its organization\'s hotels, compare, wishlist)', prop.hotelPages && single.hotelPages && !market.hotelPages && !app.hotelPages)
 check('guests use the marketing and property sites; staff use app/admin', prop.guestArea && market.guestArea && !app.guestArea && app.staffArea && !prop.staffArea && !market.staffArea)
 check('links to another address are absolute, https on a real domain', hrefOn('app', '/signup', prop) === 'https://app.roomsville.com/signup'
   && hrefOn({ slug: 'eko-bay' }, '/', market) === 'https://eko-bay.roomsville.com/' && hrefOn('marketing', '/', app) === 'https://roomsville.com/')

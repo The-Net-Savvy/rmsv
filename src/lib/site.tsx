@@ -8,6 +8,7 @@ import { useQuery } from '@tanstack/react-query'
 import { siteQuery } from './cms-queries'
 import { DEFAULT_PAGES, SITE_DEFAULTS } from './site-defaults'
 import { brandTokens } from './theme-tokens'
+import { usePropertySite } from './property-site'
 import type { PageSummary, SiteContent } from './types'
 
 export interface SiteState {
@@ -43,21 +44,36 @@ const SiteContext = createContext<SiteState>(stateFor(FALLBACK, true, null))
 
 export function BrandWebsiteProvider({ children }: { children: ReactNode }) {
   const { data, error } = useQuery(siteQuery())
+  const property = usePropertySite()
   useEffect(() => { if (data?.brand) brandTokens.setSite(data.brand) }, [data?.brand])
+  // The tab shows the hotel's name on its own site (pages with a title of their own add it in front).
+  useEffect(() => { if (property?.name) document.title = property.name }, [property?.name])
   const value = useMemo(() => {
-    if (!data) return stateFor(FALLBACK, true, error)
-    // Fill anything a partial response lacks from the defaults, so a missing field never blanks a section.
-    const site: SiteContent = {
-      ...FALLBACK, ...data,
-      promo: { ...FALLBACK.promo, ...data.promo },
-      footer: { ...FALLBACK.footer, ...data.footer },
-      logos: { ...FALLBACK.logos, ...data.logos },
-      contact: { ...FALLBACK.contact, ...data.contact },
-      pages: data.pages ?? FALLBACK.pages,
-    }
-    return stateFor(site, false, null)
-  }, [data, error])
+    const state = siteState(data, error)
+    if (!property?.name) return state
+    // A property's address is that hotel's own site: its name and logo everywhere (header, footer, sign-in pages,
+    // tab titles), and no Roomsville promo.
+    const logo = property.logoUrl
+    return stateFor({
+      ...state.site, siteName: property.name, logos: { light: logo, dark: logo },
+      promo: { ...state.site.promo, enabled: false },
+    }, state.isFallback, state.error)
+  }, [data, error, property?.name, property?.logoUrl])
   return <SiteContext.Provider value={value}>{children}</SiteContext.Provider>
+}
+
+function siteState(data: SiteContent | undefined, error: Error | null): SiteState {
+  if (!data) return stateFor(FALLBACK, true, error)
+  // Fill anything a partial response lacks from the defaults, so a missing field never blanks a section.
+  const site: SiteContent = {
+    ...FALLBACK, ...data,
+    promo: { ...FALLBACK.promo, ...data.promo },
+    footer: { ...FALLBACK.footer, ...data.footer },
+    logos: { ...FALLBACK.logos, ...data.logos },
+    contact: { ...FALLBACK.contact, ...data.contact },
+    pages: data.pages ?? FALLBACK.pages,
+  }
+  return stateFor(site, false, null)
 }
 
 export const useSite = () => useContext(SiteContext)
@@ -68,7 +84,7 @@ export function useDocumentTitle(title: string | undefined) {
   useEffect(() => {
     if (!title) return
     const before = document.title
-    document.title = `${title} · ${site.siteName}`
+    document.title = title === site.siteName ? title : `${title} · ${site.siteName}`
     return () => { document.title = before }
   }, [title, site.siteName])
 }

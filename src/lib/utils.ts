@@ -96,6 +96,13 @@ export const avatarTone = (seed: string) => {
 export const unsplash = (id: string, w = 1200) =>
   `https://images.unsplash.com/${id}?auto=format&fit=crop&w=${w}&q=80`
 
+/** A sharp version of an Unsplash photo for large screens: `src` plus a `srcSet` up to 2400 px wide. Other links pass through. */
+export function sharpPhoto(url: string): { src: string; srcSet?: string } {
+  if (!/^https:\/\/images\.unsplash\.com\//.test(url)) return { src: url }
+  const at = (w: number) => url.replace(/([?&])w=\d+/, `$1w=${w}`).replace(/([?&])q=\d+/, '$1q=85')
+  return { src: at(1600), srcSet: [960, 1600, 2400].map((w) => `${at(w)} ${w}w`).join(', ') }
+}
+
 export const uid = () =>
   globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2) + Date.now().toString(36)
 

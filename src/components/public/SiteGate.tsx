@@ -2,7 +2,7 @@ import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Clock, MapPinOff, PauseCircle, WifiOff } from 'lucide-react'
 import { Logo } from '../ui'
-import { publicApi } from '../../lib/public-api'
+import { siteStatusQuery } from '../../lib/property-site'
 import { ApiRequestError } from '../../lib/http'
 import { hrefOn, site, type Site } from '../../lib/tenant'
 import type { SiteStatus } from '../../lib/types'
@@ -14,13 +14,7 @@ import type { SiteStatus } from '../../lib/types'
  */
 export function SiteGate({ children, current = site }: { children: ReactNode; current?: Site }) {
   const slug = current.kind === 'property' ? current.slug : null
-  const status = useQuery({
-    queryKey: ['site-status', slug],
-    queryFn: () => publicApi.siteStatus(slug!),
-    enabled: !!slug,
-    staleTime: 5 * 60_000,
-    retry: (n, e) => !(e instanceof ApiRequestError && e.status === 404) && n < 2,
-  })
+  const status = useQuery({ ...siteStatusQuery(slug ?? ''), enabled: !!slug })
 
   if (current.kind === 'unknown') return <NoProperty />
   if (!slug) return children
@@ -47,10 +41,10 @@ function PropertyState({ status, children }: { status: SiteStatus; children: Rea
   // Stage 18.10: a live property whose free trial has ended is paused like a suspended one.
   if (status.status === 'active' && !status.locked) return children
   if (status.status === 'pending') {
-    return <SiteMessage icon={<Clock className="size-7" />} title={`${status.name} is coming soon`}
+    return <SiteMessage hotel icon={<Clock className="size-7" />} title={`${status.name} is coming soon`}
       text="This hotel is getting its booking site ready. Check back soon to see its rooms and book a stay." />
   }
-  return <SiteMessage icon={<PauseCircle className="size-7" />} title={`${status.name} isn't taking bookings right now`}
+  return <SiteMessage hotel icon={<PauseCircle className="size-7" />} title={`${status.name} isn't taking bookings right now`}
     text="Online booking for this hotel is paused. If you already have a booking, it still stands: contact the hotel for anything about your stay." />
 }
 
@@ -61,7 +55,8 @@ export function NoProperty() {
   )
 }
 
-function SiteMessage({ icon, title, text, action, code }: { icon: ReactNode; title: string; text: string; action?: ReactNode; code?: boolean }) {
+/** `hotel`: a real property's own address, so it shows the hotel's brand and no link away to Roomsville. */
+function SiteMessage({ icon, title, text, action, code, hotel }: { icon: ReactNode; title: string; text: string; action?: ReactNode; code?: boolean; hotel?: boolean }) {
   return (
     <main className="grid min-h-screen place-items-center bg-bg p-6 text-center">
       <div className="max-w-md">
@@ -71,7 +66,7 @@ function SiteMessage({ icon, title, text, action, code }: { icon: ReactNode; tit
         <p className="mt-3 text-muted">{text}</p>
         <div className="mt-8 flex flex-col items-center gap-3">
           {action}
-          <a href={hrefOn('marketing')} className="text-sm font-semibold text-primary hover:underline">Go to Roomsville →</a>
+          {!hotel && <a href={hrefOn('marketing')} className="text-sm font-semibold text-primary hover:underline">Go to Roomsville →</a>}
         </div>
       </div>
     </main>

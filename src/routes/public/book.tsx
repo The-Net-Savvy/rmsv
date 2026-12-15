@@ -57,7 +57,7 @@ type Failure = { kind: 'ended' | 'missing' | 'conflict' | 'input' | 'session' | 
 function describe(err: unknown): Failure {
   if (!(err instanceof ApiRequestError)) return { kind: 'other', message: err instanceof Error ? err.message : 'Something went wrong' }
   switch (err.status) {
-    case 0: return { kind: 'network', message: "We couldn't reach Roomsville, so nothing was booked. Your rooms are still held: check your connection and try again." }
+    case 0: return { kind: 'network', message: "We couldn't reach the booking service, so nothing was booked. Your rooms are still held: check your connection and try again." }
     case 400: return { kind: 'input', message: err.message }
     case 402: return { kind: 'declined', message: err.message } // the card was declined: nothing charged, rooms still held
     case 401: return { kind: 'session', message: 'Your sign-in session has expired. Sign in again to book with your account, or sign out to book as a guest.' }

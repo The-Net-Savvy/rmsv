@@ -88,7 +88,7 @@ export function PaymentMethodsPage() {
         )}
       <p className="mt-6 flex items-start gap-2 text-xs text-subtle">
         <ShieldCheck className="mt-0.5 size-4 shrink-0" />
-        Roomsville never sees or stores your card number. We keep only the card type, last four digits and expiry date; Paystack holds the card itself.
+        We never see or store your card number. We keep only the card type, last four digits and expiry date; Paystack holds the card itself.
       </p>
       <ConfirmModal open={!!removing} title={`Remove ${removing ? cardLabel(removing) : 'card'}?`} confirmLabel="Remove card" loading={remove.isPending}
         message={<>The card is removed from your account. Past payments made with it are not affected.{removing?.id === data?.defaultId && data && data.items.length > 1 ? ' Your most recently used other card becomes the default.' : ''}</>}

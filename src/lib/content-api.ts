@@ -393,6 +393,7 @@ const localContent: ContentApi = {
         throw new Error(`Another hotel is already called "${patch.name.trim()}". Hotel names must be unique.`)
       }
     }
+    if (patch.logoUrl && !/^https:\/\/\S+$/.test(patch.logoUrl)) throw new Error('The logo must be an https:// link.')
     const next = { ...h, ...patch }
     if (patch.currency !== undefined && patch.currency !== h.currency) {
       if (!/^[A-Z]{3}$/.test(patch.currency)) throw new Error('Choose a 3-letter currency code like USD or NGN.')

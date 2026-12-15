@@ -10,7 +10,8 @@ import { ownerSignupOpen } from './lib/signup-api'
 import { LoadingSpinner } from './components/shared'
 import { hrefOn, site } from './lib/tenant'
 import { PublicLayout } from './components/public/PublicLayout'
-import { HotelsPage as PublicHotelsPage } from './routes/public/hotels'
+import { HotelsPage as PublicHotelsPage, PropertyHotelsPage } from './routes/public/hotels'
+import { propertySiteFrom, siteStatusQuery } from './lib/property-site'
 import { HotelPage } from './routes/public/hotel'
 import { RoomPage } from './routes/public/room'
 import { ComparePage } from './routes/public/compare'
@@ -126,25 +127,38 @@ function SingleSiteHome() {
   if (open.isPending) return <div className="grid min-h-[60vh] place-items-center"><LoadingSpinner /></div>
   return open.data === true ? <MarketingPage /> : <LandingPage />
 }
-/** The all-hotels catalogue is single-tenant only (until the Phase 2 marketplace): elsewhere these go home. */
-const catalogueOnly = () => { if (!site.catalogue) throw redirect({ to: '/' }) }
+/**
+ * The guest's hotel pages (hotels list, compare, wishlist): every hotel on a single site, the organization's own on a
+ * property site (the all-hotels catalogue waits for the Phase 2 marketplace). Elsewhere these go home.
+ */
+const hotelPagesOnly = () => { if (!site.hotelPages) throw redirect({ to: '/' }) }
+/** This property site's organization (null anywhere else): already loaded by SiteGate. */
+const propertySite = async (qc: QueryClient) =>
+  site.kind === 'property' && site.slug ? propertySiteFrom(site.slug, await qc.ensureQueryData(siteStatusQuery(site.slug))) : null
 
 const publicHotelsRoute = createRoute({
   getParentRoute: () => publicRoute,
   path: '/hotels',
   validateSearch: parseHotelsSearch,
-  beforeLoad: catalogueOnly,
-  component: PublicHotelsPage,
+  beforeLoad: async ({ context: { queryClient: qc } }) => {
+    hotelPagesOnly()
+    // A one-hotel group's site has no hotels list: its Rooms are on the home page.
+    const p = await propertySite(qc)
+    if (p && !p.several) throw redirect({ to: '/', hash: 'rooms' })
+  },
+  component: site.kind === 'property' ? PropertyHotelsPage : PublicHotelsPage,
 })
 
 const publicHotelRoute = createRoute({
   getParentRoute: () => publicRoute,
   path: '/hotels/$slug',
   validateSearch: parseStaySearch,
-  // A hotel's page is its own site in SaaS mode: this one's home, or the other property's address.
-  beforeLoad: ({ params, search, location }) => {
+  // In SaaS mode a hotel's page is this property's home, a sister property's page on this same site, or the other
+  // property's own address.
+  beforeLoad: async ({ params, search, location, context: { queryClient: qc } }) => {
     if (site.catalogue) return
     if (site.kind === 'property' && params.slug === site.slug) throw redirect({ to: '/', search })
+    if ((await propertySite(qc))?.owns(params.slug)) return
     return leaveFor({ slug: params.slug }, `/${location.searchStr}`)
   },
   loaderDeps: ({ search }) => search,
@@ -161,16 +175,16 @@ const publicRoomRoute = createRoute({
   loaderDeps: ({ search }) => search,
   loader: async ({ context: { queryClient: qc }, params, deps, location }) => {
     const room = await qc.ensureQueryData(roomTypeQuery(params.roomTypeId, stayFromSearch(deps)))
-    // In SaaS mode a room is shown only on its own property's site.
-    if (!site.catalogue && room.hotel.slug !== site.slug) return leaveFor({ slug: room.hotel.slug }, location.href)
+    // In SaaS mode a room is shown only on its own organization's property site.
+    if (!site.catalogue && !(await propertySite(qc))?.owns(room.hotel.slug)) return leaveFor({ slug: room.hotel.slug }, location.href)
     return room
   },
   component: RoomPage,
   errorComponent: ({ error }) => <ListingMissing error={error} noun="room" />,
 })
 
-const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', beforeLoad: catalogueOnly, component: ComparePage })
-const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', beforeLoad: catalogueOnly, component: WishlistPage })
+const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', beforeLoad: hotelPagesOnly, component: ComparePage })
+const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', beforeLoad: hotelPagesOnly, component: WishlistPage })
 
 /** The booking page for a hold: `/book?hold=<hold group>`. */
 const bookRoute = createRoute({

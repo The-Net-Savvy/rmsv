@@ -3120,7 +3120,7 @@ app.get('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
   await requireManagedHotel(db, user.id, role, id)
-  const [hotel, settings, roomTypes, services, amenities, setup] = await Promise.all([
+  const [hotel, settings, roomTypes, services, amenities, setup, logo] = await Promise.all([
     db.from('hotels_full').select('*').eq('id', id).maybeSingle(),
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', id).maybeSingle(),
     // Staff see inactive room types and services too.
@@ -3128,11 +3128,13 @@ app.get('/admin/hotels/:id', async (c) => {
     db.from('services').select('id, name, description, price, pricing, is_active, is_sample').eq('hotel_id', id).order('name'),
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', id),
     db.rpc('hotel_setup_status', { p_hotel: id }),
+    hotelLogo(db, id),
   ])
   const row = must(hotel, 'hotel') as Row | null
   if (!row) throw new ApiError(404, 'Hotel not found')
   return c.json(keysToCamel({
     ...row,
+    logo_url: logo,
     settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
     room_types: (must(roomTypes, 'room types') as Row[]).map(shapeRoomType),
     services: must(services, 'services'),
@@ -3190,6 +3192,7 @@ const HOTEL_FIELDS: Record<string, FieldSpec> = {
   country: { kind: 'text', max: 80, min: 1 },
   starRating: { kind: 'int', min: 1, max: 5, nullable: true },
   coverImage: { kind: 'url', nullable: true },
+  logoUrl: { kind: 'url', nullable: true },
   latitude: { kind: 'number', min: -90, max: 90, nullable: true },
   longitude: { kind: 'number', min: -180, max: 180, nullable: true },
   placeId: { kind: 'text', max: 300, nullable: true },
@@ -3223,9 +3226,15 @@ app.patch('/admin/hotels/:id', async (c) => {
   // The payment-options trigger explains itself (e.g. online-only in a currency Paystack can't charge).
   if (res.error?.code === '23514' && /Paystack/.test(res.error.message ?? '')) throw new ApiError(409, res.error.message!)
   if (!must(res, 'hotel')) throw new ApiError(404, 'Hotel not found')
-  const full = must(await db.from('hotels_full').select('*').eq('id', id).single(), 'hotel')
-  return c.json(keysToCamel(full))
+  const full = must(await db.from('hotels_full').select('*').eq('id', id).single(), 'hotel') as Row
+  return c.json(keysToCamel({ ...full, logo_url: await hotelLogo(db, id) }))
 })
+
+/** The hotel's own logo (hotels_full froze its columns before logo_url was added, so it is read from hotels). */
+async function hotelLogo(db: SupabaseClient, id: string): Promise<string | null> {
+  const r = must(await db.from('hotels').select('logo_url').eq('id', id).maybeSingle(), 'hotel') as { logo_url: string | null } | null
+  return r?.logo_url ?? null
+}
 
 app.patch('/admin/hotels/:id/settings', async (c) => {
   const id = c.req.param('id')

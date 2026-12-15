@@ -37,7 +37,7 @@ export function LoginPage() {
       title="Welcome back"
       subtitle="Sign in to see your bookings, saved hotels and details."
       footer={<>
-        <p>New to Roomsville? <Link to="/register" search={{ redirect }} className="font-semibold text-primary hover:underline">Create an account</Link></p>
+        <p>New here? <Link to="/register" search={{ redirect }} className="font-semibold text-primary hover:underline">Create an account</Link></p>
         <p>Hotel staff? <Link to="/admin/login" className="font-semibold text-primary hover:underline">Staff sign-in</Link></p>
       </>}
     >

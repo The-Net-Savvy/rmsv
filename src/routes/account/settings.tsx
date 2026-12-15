@@ -60,7 +60,7 @@ export function SettingsPage() {
           </div>
           <Switch label="Trip reminders" hint="A reminder a few days before check-in."
             checked={settings.tripReminders} disabled={saving === 'tripReminders'} onChange={(v) => save({ tripReminders: v })} />
-          <Switch label="Offers and news" hint="Occasional deals from Roomsville hotels. Off unless you turn it on."
+          <Switch label="Offers and news" hint="Occasional deals from our hotels. Off unless you turn it on."
             checked={settings.marketingEmails} disabled={saving === 'marketingEmails'} onChange={(v) => save({ marketingEmails: v })} />
         </Card>
 

@@ -22,7 +22,7 @@ import { addDays, overlaps, parseISO, toISO } from './utils'
 export interface PublicApi {
   searchHotels(q: HotelQuery): Promise<Paged<PublicHotel>>
   getHotel(idOrSlug: string, stay?: Stay | null): Promise<HotelPage>
-  /** Hotels by id, in that order; ones that are gone or inactive are left out. */
+  /** Hotels by id (or address), in that order; ones that are gone or inactive are left out. */
   hotelsByIds(ids: string[]): Promise<PublicHotel[]>
   getRoomType(id: string, stay?: Stay | null): Promise<RoomTypePage>
   roomTypeCalendar(id: string, from: string, to: string): Promise<NightAvailability[]>
@@ -120,7 +120,12 @@ const localPublic: PublicApi = {
     await latency(null)
     const h = demoCatalog().hotels.find((x) => x.slug === slug.toLowerCase())
     if (!h) throw new ApiRequestError(404, 'No property uses this address')
-    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h) }
+    // As site_status: the hotel's logo and its organization's live properties, by name.
+    const properties = demoCatalog().hotels
+      .filter((x) => (x.organizationId ?? null) === (h.organizationId ?? null) && x.isActive && demoStatus(x) === 'active' && !demoHotelLocked(x))
+      .sort((a, b) => a.name.localeCompare(b.name))
+      .map((x) => ({ slug: x.slug, name: x.name, logoUrl: x.logoUrl ?? null }))
+    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h), logoUrl: h.logoUrl ?? null, properties }
   },
   async searchHotels(q) {
     checkStay(q.stay)
@@ -175,7 +180,7 @@ const localPublic: PublicApi = {
   async hotelsByIds(ids) {
     const { cat, amenities, hotelOf } = demoWorld()
     return latency(ids.flatMap((id) => {
-      const h = cat.hotels.find((x) => x.id === id && x.isActive)
+      const h = cat.hotels.find((x) => (x.id === id || x.slug === id) && x.isActive) // by id or address, as GET /hotels/:id
       return h ? [demoHotel(h, hotelOf(h), null, amenities)] : []
     }))
   },

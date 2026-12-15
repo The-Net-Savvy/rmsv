@@ -66,7 +66,7 @@ function LookupForm({ initialReference, notice, onFound }: { initialReference: s
       await navigate({ to: '/booking/$reference', params: { reference: ref } })
     } catch (err) {
       setProblem(err instanceof ApiRequestError && err.status === 0
-        ? "We couldn't reach Roomsville. Check your connection and try again."
+        ? "We couldn't reach the booking service. Check your connection and try again."
         : err instanceof Error ? err.message : 'Something went wrong')
       setBusy(false)
     }
@@ -93,7 +93,7 @@ export function BookingConfirmationPage() {
 
   if (!ready || (canAsk && isPending)) return <div className="grid min-h-[50vh] place-items-center"><LoadingSpinner label="Loading your booking" /></div>
   if (!canAsk || error) {
-    const notice = error ? (error instanceof ApiRequestError && error.status === 0 ? "We couldn't reach Roomsville. Check your connection and try again." : error.message) : undefined
+    const notice = error ? (error instanceof ApiRequestError && error.status === 0 ? "We couldn't reach the booking service. Check your connection and try again." : error.message) : undefined
     return (
       <Page crumb={reference}>
         <Card className="mx-auto max-w-lg space-y-4 p-8">
@@ -159,7 +159,7 @@ export function ManageBookingPage() {
     const title = token === '' ? "This link isn't complete" : status === 410 ? 'This link has expired' : status === 0 ? "We couldn't open your booking" : "This link doesn't open a booking"
     const text = token === '' ? 'Part of the link is missing. Copy the whole link from your booking email, or find your booking with its reference and email.'
       : !token ? 'Open the link from your booking email again, or find your booking with its reference and email.'
-      : status === 0 ? "We couldn't reach Roomsville. Check your connection and try again." : (error as Error).message
+      : status === 0 ? "We couldn't reach the booking service. Check your connection and try again." : (error as Error).message
     return (
       <Page crumb="Manage booking">
         <Card className="mx-auto max-w-lg space-y-4 p-8">
@@ -309,7 +309,7 @@ export function CancelCard({ booking: b, email, manageToken, inline, onCancelled
       else toast.success(back > 0 ? `Cancelled ${b.reference}: ${moneyExact(back, b.currency)} is being refunded` : `Cancelled ${b.reference}`)
     } catch (err) {
       setProblem(err instanceof ApiRequestError && err.status === 0
-        ? "We couldn't reach Roomsville, so nothing was cancelled. Check your connection and try again."
+        ? "We couldn't reach the booking service, so nothing was cancelled. Check your connection and try again."
         : err instanceof Error ? err.message : 'Something went wrong')
     } finally {
       setBusy(false)

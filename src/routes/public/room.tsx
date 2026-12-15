@@ -12,6 +12,7 @@ import { announceReleased, holdApi, rememberHold } from '../../lib/hold'
 import { ApiRequestError } from '../../lib/http'
 import { DEFAULT_PARTY, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
 import { addDays, fmtTime, money, toISO } from '../../lib/utils'
+import { usePropertySite } from '../../lib/property-site'
 
 const routeApi = getRouteApi('/_public/rooms/$roomTypeId')
 const WINDOW = 120
@@ -77,14 +78,18 @@ export function RoomPage() {
   const rate = Number(room.basePrice)
   const bookable = !!stay && room.fitsParty !== false && (room.availableRooms ?? 0) >= stay.rooms
   const hotelSearch = staySearch(stay)
+  const property = usePropertySite()
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 pt-6 sm:px-8">
-      <Breadcrumb items={[
-        { label: 'Hotels', to: '/hotels' },
-        { label: room.hotel.name, to: `/hotels/${room.hotel.slug}` },
-        { label: room.name },
-      ]} />
+      <Breadcrumb items={
+        // A one-hotel site has no Hotels page: its home is the hotel.
+        property && !property.several ? [{ label: room.hotel.name, to: '/' }, { label: room.name }]
+          : [
+            { label: 'Hotels', to: '/hotels' },
+            { label: room.hotel.name, to: property?.slug === room.hotel.slug ? '/' : `/hotels/${room.hotel.slug}` },
+            { label: room.name },
+          ]} />
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-strong">{room.name}</h1>

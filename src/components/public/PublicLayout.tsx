@@ -1,6 +1,7 @@
 import { createContext, useContext, useLayoutEffect, useState } from 'react'
 import { Link, Outlet } from '@tanstack/react-router'
-import { Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
+import { BedDouble, Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
+import { useQuery } from '@tanstack/react-query'
 import { Logo, ThemeToggle } from '../ui'
 import { useAuth } from '../../lib/auth'
 import { NotificationProvider } from '../../lib/notifications'
@@ -10,6 +11,8 @@ import { useWishlist } from '../../lib/wishlist'
 import { cn } from '../../lib/utils'
 import { useSite } from '../../lib/site'
 import { SmartLink } from './SmartLink'
+import { usePropertySite } from '../../lib/property-site'
+import { publicHotelQuery } from '../../lib/public-queries'
 import { hrefOn, isCataloguePath, site as tenant } from '../../lib/tenant'
 
 const PROMO_KEY = 'roomsville:promo:dismissed'
@@ -20,7 +23,8 @@ function PromoBanner() {
   const promo = site.promo
   const [dismissed, setDismissed] = useState(() => { try { return Number(localStorage.getItem(PROMO_KEY)) || 0 } catch { return 0 } })
   if (!promo.enabled || !promo.message.trim() || dismissed >= promo.version) return null
-  // A promo for the all-hotels catalogue has nothing to point at where it is off (Stage 18.6).
+  // A promo for the all-hotels catalogue has nothing to point at where it is off (Stage 18.6). A property's own
+  // site never shows Roomsville's promo (useSite switches it off there).
   if (!tenant.catalogue && promo.linkHref && isCataloguePath(promo.linkHref)) return null
   return (
     <div className="bg-primary text-white">
@@ -66,6 +70,7 @@ export function PublicLayout() {
   const { ids: saved } = useWishlist()
   const { ids: comparing } = useCompare()
   const [ownHeader, setOwnHeader] = useState(false)
+  const property = usePropertySite()
 
   return (
     <NotificationProvider audience="customer">
@@ -74,8 +79,11 @@ export function PublicLayout() {
       {!ownHeader && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto min-w-0"><Logo /></Link>
-          {tenant.catalogue && <nav aria-label="Main" className="flex items-center sm:gap-1">
-            <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>
+          {tenant.hotelPages && <nav aria-label="Main" className="flex items-center sm:gap-1">
+            {/* A one-hotel property site has no hotels list: the link goes to that hotel's rooms on its home page. */}
+            {property && !property.several
+              ? <Link to="/" hash="rooms" activeOptions={{ includeHash: true }} className={navLink} aria-label="Rooms"><BedDouble className="size-4" /><span className="hidden sm:inline">Rooms</span></Link>
+              : <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>}
             <Link to="/compare" className={navLink} aria-label={`Compare rooms${comparing.length ? ` (${comparing.length})` : ''}`}>
               <Rows3 className="size-4" /><span className="hidden sm:inline">Compare</span><Count n={comparing.length} />
             </Link>
@@ -109,7 +117,7 @@ export function PublicLayout() {
       <main className="flex-1">
         <OwnHeaderContext.Provider value={setOwnHeader}><Outlet /></OwnHeaderContext.Provider>
       </main>
-      <Footer />
+      {property ? <PropertyFooter /> : <Footer />}
     </div>
     </NotificationProvider>
   )
@@ -160,6 +168,56 @@ function Footer() {
             </nav>
           )}
         </div>
+      </div>
+    </footer>
+  )
+}
+
+/**
+ * The footer of a property's own site: the hotel's logo and name, where it is, and links that stay on this site
+ * (Rooms or the group's Hotels, compare, wishlist, the guest's booking). Roomsville's own footer content (about,
+ * columns, contact, legal links) belongs to the Roomsville site and is never shown here.
+ */
+function PropertyFooter() {
+  const property = usePropertySite()!
+  const { user } = useAuth()
+  const { data: hotel } = useQuery({ ...publicHotelQuery(property.slug), staleTime: 5 * 60_000 })
+  const col = 'space-y-2 text-sm'
+  const a = 'text-muted hover:text-strong'
+  const where = hotel && (hotel.formattedAddress || [hotel.address, hotel.city, hotel.country].filter(Boolean).join(', '))
+  return (
+    <footer className="mt-16 border-t border-border bg-surface">
+      <div className={cn('mx-auto grid max-w-7xl gap-8 px-4 py-10 sm:grid-cols-2 sm:px-8', property.several ? 'lg:grid-cols-4' : 'lg:grid-cols-3')}>
+        <div className="space-y-3">
+          <Link to="/" aria-label={`${property.name} home`} className="inline-flex max-w-full"><Logo wrap /></Link>
+          {where && <p className="inline-flex max-w-xs items-start gap-2 text-sm text-muted"><MapPin className="mt-0.5 size-4 shrink-0" />{where}</p>}
+        </div>
+        <div className={col}>
+          <p className="font-semibold text-strong">Stay with us</p>
+          <p>{property.several
+            ? <Link to="/hotels" className={a}>Our hotels</Link>
+            : <Link to="/" hash="rooms" className={a}>Rooms</Link>}</p>
+          <p><Link to="/compare" className={a}>Compare rooms</Link></p>
+          <p><Link to="/wishlist" className={a}>Wishlist</Link></p>
+        </div>
+        {property.several && (
+          <div className={col}>
+            <p className="font-semibold text-strong">Hotels</p>
+            {property.properties.map((p) => (
+              <p key={p.slug}>{p.slug === property.slug
+                ? <Link to="/" className={a}>{p.name}</Link>
+                : <Link to="/hotels/$slug" params={{ slug: p.slug }} className={a}>{p.name}</Link>}</p>
+            ))}
+          </div>
+        )}
+        <div className={col}>
+          <p className="font-semibold text-strong">Your booking</p>
+          <p><Link to="/booking" className={a}>Find my booking</Link></p>
+          <p>{user ? <Link to="/account" className={a}>Your account</Link> : <Link to="/login" className={a}>Sign in</Link>}</p>
+        </div>
+      </div>
+      <div className="border-t border-border">
+        <p className="mx-auto max-w-7xl px-4 py-4 text-center text-xs text-subtle sm:px-8 sm:text-left">© {new Date().getFullYear()} {property.name}</p>
       </div>
     </footer>
   )
