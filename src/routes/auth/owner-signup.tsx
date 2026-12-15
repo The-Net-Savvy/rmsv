@@ -1,14 +1,34 @@
 import { useState, type FormEvent } from 'react'
 import { Link } from '@tanstack/react-router'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowRight, Check, Loader2, Lock, MailCheck, X } from 'lucide-react'
+import { ArrowRight, Check, Globe, Loader2, Lock, MailCheck, X } from 'lucide-react'
 import { Button, ErrorNote, Field, Input, Select } from '../../components/ui'
 import { ownerSignupOpen, signUpOwner, toSlug, validateOwnerSignup, type OwnerSignupInput } from '../../lib/signup-api'
 import { useSlugCheck } from '../../lib/use-slug-check'
 import { isSupabaseConfigured } from '../../lib/supabase'
 import { CURRENCIES } from '../../lib/utils'
 import { site } from '../../lib/tenant'
-import { AuthShell, InfoNote } from './AuthShell'
+import { AuthShell, InfoNote, type AuthArt } from './AuthShell'
+import { IMG } from '../../lib/seed'
+
+/** The address a guest would book at, for the photo card ("your-hotel.roomsville.com"). */
+const bookingHost = (slug: string) => `${slug || 'your-hotel'}.${site.root ?? 'roomsville.com'}`
+
+/** Owner sign-up's own photos: real hotels rather than a guest room, sharp on large screens. */
+function ownerArt(screen: 'form' | 'inbox' | 'closed', slug = ''): AuthArt {
+  if (screen === 'inbox') return { image: IMG.hotel3, alt: 'Hotel with a pool and palm trees at dusk', caption: 'Almost there: confirm your email and start setting up.' }
+  if (screen === 'closed') return { image: IMG.hotel2, alt: 'Hotel pool surrounded by sun loungers', caption: 'Hotels here are run by their own team.' }
+  return {
+    image: IMG.exterior, alt: 'Hotel entrance lit up in the evening', caption: 'Your hotel, booked directly by your guests.',
+    card: (
+      <div className="max-w-md rounded-3xl border border-white/20 bg-black/35 p-4 text-white backdrop-blur-md">
+        <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-white/75"><Globe className="size-4" /> Your booking site</p>
+        <p className="mt-1 truncate text-lg font-semibold">{bookingHost(slug)}</p>
+        <p className="mt-1 text-sm text-white/80">Rooms, prices, photos and bookings for every branch, in one dashboard.</p>
+      </div>
+    ),
+  }
+}
 
 const EMPTY: OwnerSignupInput = {
   fullName: '', email: '', password: '', organizationName: '', propertyName: '', slug: '', city: '', country: '', phone: '', currency: 'USD',
@@ -51,7 +71,7 @@ export function OwnerSignupPage() {
 
   if (sent) {
     return (
-      <AuthShell variant="staff" title="Check your inbox" subtitle={`We sent a confirmation link to ${sent}.`}>
+      <AuthShell variant="staff" art={ownerArt('inbox')} title="Check your inbox" subtitle={`We sent a confirmation link to ${sent}.`}>
         <div className="flex flex-col items-center gap-4 text-center">
           <span className="grid size-14 place-items-center rounded-2xl bg-success-soft text-success"><MailCheck className="size-7" /></span>
           <p className="text-sm text-muted">
@@ -68,7 +88,7 @@ export function OwnerSignupPage() {
 
   if (open.data === false) {
     return (
-      <AuthShell variant="staff" title="Sign-ups are closed" subtitle="This site doesn't take new hotels.">
+      <AuthShell variant="staff" art={ownerArt('closed')} title="Sign-ups are closed" subtitle="This site doesn't take new hotels.">
         <div className="flex flex-col items-center gap-4 text-center">
           <span className="grid size-14 place-items-center rounded-2xl bg-surface-2 text-muted"><Lock className="size-7" /></span>
           <p className="text-sm text-muted">If you work at a hotel here, ask its owner to add you to the team.</p>
@@ -82,6 +102,7 @@ export function OwnerSignupPage() {
     <AuthShell
       variant="staff"
       wide
+      art={ownerArt('form', form.slug)}
       title="List your property"
       subtitle="Create your owner account and your first property. Roomsville reviews new properties before guests can book them."
       footer={<p>Already on Roomsville? <Link to="/admin/login" search={{}} className="font-semibold text-primary hover:underline">Staff sign-in</Link></p>}

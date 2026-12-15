@@ -400,6 +400,8 @@ export interface ContentHotel {
   country: string
   starRating: number | null
   coverImage: string | null
+  /** The hotel's own logo on its booking site (https link); null = its name. */
+  logoUrl?: string | null
   isActive: boolean
   isFeatured: boolean
   /** ISO 4217: every price at this hotel is in it. Only the main admin changes it. */
@@ -417,7 +419,7 @@ export interface ContentHotel {
   unitCount: number
 }
 export type HotelPatch = Partial<Pick<ContentHotel,
-  'name' | 'description' | 'address' | 'city' | 'country' | 'starRating' | 'coverImage' |
+  'name' | 'description' | 'address' | 'city' | 'country' | 'starRating' | 'coverImage' | 'logoUrl' |
   'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured' | 'currency'>>
 
 export interface RoomPhoto {
@@ -550,7 +552,18 @@ export interface PlatformOverview {
 export interface PropertyStatusResult { hotelId: string; status: PropertyStatus; isActive: boolean; reason: string | null }
 
 /** Stage 18.6: what a property address shows (GET /site/:slug). */
-export interface SiteStatus { slug: string; name: string; status: 'pending' | 'active' | 'suspended'; /** Stage 18.10: free trial over */ locked?: boolean }
+export interface SiteStatus {
+  slug: string
+  name: string
+  status: 'pending' | 'active' | 'suspended'
+  /** Stage 18.10: free trial over */
+  locked?: boolean
+  /** The hotel's own logo (https link) for its booking site; null = show its name. */
+  logoUrl?: string | null
+  /** The organization's live properties, by name (this one included once it is live): Hotels (several) or Rooms (one). */
+  properties?: PropertyLink[]
+}
+export interface PropertyLink { slug: string; name: string; logoUrl: string | null }
 
 export interface HotelSetup {
   step: SetupStep

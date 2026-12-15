@@ -2311,7 +2311,32 @@ check('… an address no property uses is null (a 404)', w186.ok && w186.rows[0]
 w186 = await site186('anon', '  Harbour-House-Valletta ')
 check('… case and spaces are ignored', w186.ok && w186.rows[0].s?.slug === 'harbour-house-valletta', JSON.stringify(w186))
 w186 = await site186('anon', 'sunrise-lekki')
-check('… and it reveals nothing else (slug, name, status, and since 18.10 whether its trial locked it)', w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,name,slug,status', JSON.stringify(w186))
+check('… and it reveals nothing else (slug, name, status, since 18.10 whether its trial locked it, and its logo and live sister properties)',
+  w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,logo_url,name,properties,slug,status', JSON.stringify(w186))
+check('… a property still being set up lists no sister properties (only live ones are listed)', w186.ok && w186.rows[0].s.properties.length === 0, JSON.stringify(w186))
+
+// The property site: the hotel's own logo, and the organization's live properties for its Hotels/Rooms link.
+const live186 = (await one(`select count(*)::int n from hotels h where organization_id = (select organization_id from hotels where id = $1)
+  and app.hotel_is_public(h.id)`, [valletta.id])).n
+w186 = await site186('anon', 'harbour-house-valletta')
+const props186 = w186.rows[0].s.properties
+check('site_status lists the live properties of the same organization, by name, with slug, name and logo', props186.length === live186 && live186 > 1
+  && props186.some((p) => p.slug === 'harbour-house-valletta') && props186.every((p) => Object.keys(p).sort().join() === 'logo_url,name,slug')
+  && props186.map((p) => p.name).join('|') === [...props186.map((p) => p.name)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('|'), JSON.stringify(props186))
+check('… never an inactive one or another organization\'s', !props186.some((p) => p.slug === 'sunrise-lekki')
+  && (await one(`select count(*)::int n from hotels where slug = any($1) and not is_active`, [props186.map((p) => p.slug)])).n === 0)
+check('a hotel has no logo until it sets one (its site shows its name)', w186.rows[0].s.logo_url === null)
+let logo186 = await attempt('authenticated', owner184, `update hotels set logo_url = 'https://img.example.com/sunrise.png' where id = $1 returning logo_url`, [hotel184])
+check('the owner sets their hotel\'s logo (an https link)', logo186.ok && logo186.rows[0]?.logo_url === 'https://img.example.com/sunrise.png', JSON.stringify(logo186))
+logo186 = await attempt('authenticated', owner184, `update hotels set logo_url = 'http://img.example.com/x.png' where id = $1`, [hotel184])
+check('… only https links (no http, javascript: or data:)', !logo186.ok && logo186.code === '23514', JSON.stringify(logo186))
+logo186 = await attempt('authenticated', owner184, `update hotels set logo_url = 'https://evil.example.com/x.png' where id = $1 returning id`, [valletta.id])
+check('… and never another organization\'s hotel', !logo186.ok || logo186.rows.length === 0, JSON.stringify(logo186))
+await db.query(`update hotels set logo_url = 'https://img.example.com/valletta.png' where id = $1`, [valletta.id])
+w186 = await site186('anon', 'harbour-house-valletta')
+check('… and its site shows it', w186.rows[0].s.logo_url === 'https://img.example.com/valletta.png'
+  && w186.rows[0].s.properties.find((p) => p.slug === 'harbour-house-valletta')?.logo_url === 'https://img.example.com/valletta.png', JSON.stringify(w186))
+await db.query(`update hotels set logo_url = null where id = $1`, [valletta.id])
 
 check('owner sign-up is open by default (owner_signup = "on")', (await one(`select value #>> '{}' v from app_config where key = 'owner_signup'`))?.v === 'on')
 w186 = await attempt('postgres', null, `update app_config set value = '"maybe"' where key = 'owner_signup'`)

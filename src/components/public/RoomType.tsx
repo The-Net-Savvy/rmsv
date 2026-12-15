@@ -27,7 +27,7 @@ export function AvailabilityBadge({ type, stay, className }: { type: PublicRoomT
 export function CompareToggle({ type, className }: { type: Pick<PublicRoomType, 'id' | 'name'>; className?: string }) {
   const { has, toggle } = useCompare()
   const on = has(type.id)
-  if (!site.catalogue) return null // comparing belongs to the all-hotels catalogue (Stage 18.6)
+  if (!site.hotelPages) return null // comparing belongs to the guest's hotel pages (single and property sites)
   return (
     <button type="button" aria-pressed={on} onClick={() => toggle(type.id, type.name)}
       className={cn('inline-flex h-9 items-center gap-1.5 rounded-xl border px-3 text-sm font-medium transition',

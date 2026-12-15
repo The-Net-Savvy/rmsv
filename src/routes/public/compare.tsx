@@ -1,6 +1,8 @@
 import { useEffect, type ReactNode } from 'react'
 import { useQueries } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { usePropertySite } from '../../lib/property-site'
+import { BrowseLink } from './wishlist'
 import { Check, Minus, Scale, X } from 'lucide-react'
 import { Img, Skeleton } from '../../components/ui'
 import { ApiRequestError } from '../../lib/http'
@@ -24,7 +26,9 @@ export function ComparePage() {
   const goneKey = gone.join(',')
   useEffect(() => { if (goneKey) goneKey.split(',').forEach((id) => remove(id)) }, [goneKey, remove])
 
-  const rooms = results.map((r) => r.data).filter((r): r is RoomTypePage => !!r)
+  const property = usePropertySite()
+  // On a property site, only its own organization's rooms (each address keeps its own list anyway).
+  const rooms = results.map((r) => r.data).filter((r): r is RoomTypePage => !!r && (!property || property.owns(r.hotel.slug)))
   const loading = results.some((r) => r.isPending)
   const failed = results.filter((r) => r.error && !isGone(r.error))
 
@@ -34,7 +38,7 @@ export function ComparePage() {
         <Scale className="mx-auto size-10 text-primary" />
         <h1 className="mt-4 text-2xl font-bold text-strong">Nothing to compare yet</h1>
         <p className="mt-2 text-muted">Press “Compare” on up to {COMPARE_MAX} rooms and they will line up here.</p>
-        <Link to="/hotels" className="mt-6 inline-block rounded-xl bg-primary px-5 py-2.5 font-semibold text-white hover:bg-primary-hover">Browse hotels</Link>
+        <BrowseLink className="mt-6 inline-block rounded-xl bg-primary px-5 py-2.5 font-semibold text-white hover:bg-primary-hover" />
       </div>
     )
   }

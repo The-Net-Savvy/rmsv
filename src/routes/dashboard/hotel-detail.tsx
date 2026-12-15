@@ -78,7 +78,7 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
   const update = useUpdateHotel()
   const [form, setForm] = useState({
     name: hotel.name, description: hotel.description, address: hotel.address, city: hotel.city, country: hotel.country,
-    starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '',
+    starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '', logoUrl: hotel.logoUrl ?? '',
     latitude: hotel.latitude != null ? String(hotel.latitude) : '', longitude: hotel.longitude != null ? String(hotel.longitude) : '',
     placeId: hotel.placeId, formattedAddress: hotel.formattedAddress,
   })
@@ -94,10 +94,11 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
     if (lat !== null && (!Number.isFinite(lat) || lat < -90 || lat > 90)) return setProblem('Latitude must be a number from -90 to 90.')
     if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) return setProblem('Longitude must be a number from -180 to 180.')
     if (form.coverImage.trim() && !/^https:\/\/\S+$/.test(form.coverImage.trim())) return setProblem('The cover image must be an https:// link.')
+    if (form.logoUrl.trim() && !/^https:\/\/\S+$/.test(form.logoUrl.trim())) return setProblem('The logo must be an https:// link.')
     const patch: HotelPatch = {
       name: form.name, description: form.description, address: form.address, city: form.city, country: form.country,
       starRating: form.starRating ? Number(form.starRating) : null, coverImage: form.coverImage.trim() || null,
-      latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
+      logoUrl: form.logoUrl.trim() || null, latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
     }
     update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Hotel details saved') })
   }
@@ -141,6 +142,14 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
             </Select>
           </Field>
           <Field label="Cover image URL"><Input type="url" placeholder="https://…" value={form.coverImage} onChange={(e) => set('coverImage')(e.target.value)} /></Field>
+          <Field label="Logo URL" hint="Shown on this property's booking site. Leave empty to show its name instead.">
+            <div className="flex items-center gap-3">
+              <Input type="url" placeholder="https://…/logo.png" value={form.logoUrl} onChange={(e) => set('logoUrl')(e.target.value)} />
+              {/^https:\/\/\S+$/.test(form.logoUrl.trim()) && (
+                <img src={form.logoUrl.trim()} alt="Logo preview" className="h-10 w-auto max-w-28 shrink-0 rounded-lg border border-border bg-surface-2 object-contain p-1" />
+              )}
+            </div>
+          </Field>
         </div>
         {form.formattedAddress && (
           <p className="text-xs text-subtle">

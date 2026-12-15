@@ -128,6 +128,12 @@ plain text input). Never block a page because a key is missing.
   staff and guest pages to their own address (`hrefOn`); never hard-code another address. The server mirrors it with
   `ROOT_DOMAIN` (subdomain CORS, booking emails → `{slug}.`, staff emails → `app.`). Owner sign-up is the `owner_signup`
   setting (main admin); off, Postgres refuses owner accounts (`RVO05`). `npm run tenant:test` checks the resolver.
+  Property site: `{slug}.` is that hotel's own booking site (home = its hotel page, never the marketing page). `site_status`
+  also gives `hotels.logo_url` (https, set on the hotel's Details card) and the organization's live `properties`;
+  `usePropertySite()` (`lib/property-site.ts`) feeds `useSite()` (hotel name and logo, no promo), the nav (several →
+  Hotels, one → Rooms at `/#rooms`) and its own footer. `site.hotelPages`: the hotels list, compare and wishlist serve
+  the organization's hotels there, and sister hotels' pages stay on the site. No Roomsville branding or links off the
+  site there. Locally `{slug}.localhost` opens the property even with no root domain.
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

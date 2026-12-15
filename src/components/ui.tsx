@@ -6,6 +6,7 @@ import {
 import { avatarTone, cn, initials } from '../lib/utils'
 import { theme, useTheme } from '../lib/theme'
 import { useSite } from '../lib/site'
+import { usePropertySite } from '../lib/property-site'
 import { StarRating } from './shared/StarRating'
 import { ToneBadge, type StatusTone } from './shared/StatusBadge'
 import { STATUS_LABEL, type BookingStatus, type GuestTier } from '../lib/types'
@@ -14,8 +15,10 @@ import { STATUS_LABEL, type BookingStatus, type GuestTier } from '../lib/types'
  * The site's logo: the uploaded one for the current mode (Brand & content), else the built-in mark with
  * the site name. `light` = drawn on a dark photo, so the dark-mode logo (light artwork) is used.
  */
-export function Logo({ className, light }: { className?: string; light?: boolean }) {
+/** `wrap`: a long name wraps instead of being cut short (the footer, where there is room below). */
+export function Logo({ className, light, wrap }: { className?: string; light?: boolean; wrap?: boolean }) {
   const { site } = useSite()
+  const property = usePropertySite()
   const mode = useTheme()
   const src = light ? site.logos.dark ?? null : site.logos[mode] ?? null
   const [failed, setFailed] = useState<string | null>(null)
@@ -27,12 +30,14 @@ export function Logo({ className, light }: { className?: string; light?: boolean
       </span>
     )
   }
+  // A property's own site with no logo shows its name with its initial, never Roomsville's mark.
+  const hotel = property?.name ? property.name.trim().charAt(0).toUpperCase() : null
   return (
     <span className={cn('inline-flex min-w-0 max-w-full items-center gap-1.5 font-bold tracking-tight sm:gap-2.5', className)}>
       <span className="grid size-8 shrink-0 place-items-center rounded-xl bg-primary text-white sm:size-9 shadow-[0_8px_20px_-8px_var(--color-primary)]">
-        <Compass className="size-5" strokeWidth={2.4} />
+        {hotel ? <span className="text-base sm:text-lg" aria-hidden>{hotel}</span> : <Compass className="size-5" strokeWidth={2.4} />}
       </span>
-      <span className={cn('truncate text-base sm:text-lg', light ? 'text-white' : 'text-strong')}>{site.siteName}</span>
+      <span className={cn(wrap ? 'min-w-0 break-words leading-tight' : 'truncate', 'text-base sm:text-lg', light ? 'text-white' : 'text-strong')}>{site.siteName}</span>
     </span>
   )
 }
@@ -179,11 +184,11 @@ export function FacilityIcon({ id, showLabel = true }: { id: string; showLabel?:
 }
 
 /** <img> that degrades to a soft gradient if the remote image fails. */
-export function Img({ src, alt, className }: { src: string; alt: string; className?: string }) {
+export function Img({ src, alt, className, srcSet, sizes, eager }: { src: string; alt: string; className?: string; srcSet?: string; sizes?: string; eager?: boolean }) {
   const [failed, setFailed] = useState(false)
   useEffect(() => setFailed(false), [src])
   if (failed) return <div role="img" aria-label={alt} className={cn('bg-gradient-to-br from-primary-tint via-chart-5/20 to-surface', className)} />
-  return <img src={src} alt={alt} loading="lazy" onError={() => setFailed(true)} className={cn('bg-surface-3 object-cover', className)} />
+  return <img src={src} srcSet={srcSet} sizes={sizes} alt={alt} loading={eager ? 'eager' : 'lazy'} onError={() => setFailed(true)} className={cn('bg-surface-3 object-cover', className)} />
 }
 
 export { LoadingSpinner as Spinner } from './shared/LoadingSpinner'

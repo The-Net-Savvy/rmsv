@@ -11,7 +11,7 @@ import { IMG } from '../../lib/seed'
 export function WishlistButton({ hotelId, hotelName, className }: { hotelId: string; hotelName: string; className?: string }) {
   const { has, toggle } = useWishlist()
   const saved = has(hotelId)
-  if (!site.catalogue) return null // the wishlist belongs to the all-hotels catalogue (Stage 18.6)
+  if (!site.hotelPages) return null // the wishlist belongs to the guest's hotel pages (single and property sites)
   return (
     <button type="button" aria-pressed={saved} aria-label={saved ? `Remove ${hotelName} from wishlist` : `Save ${hotelName} to wishlist`}
       title={saved ? 'Saved' : 'Save to wishlist'}

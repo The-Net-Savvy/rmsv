@@ -25,6 +25,11 @@ export interface Site {
   slug: string | null
   /** The all-hotels catalogue (/hotels, compare, wishlist): single-tenant only until the Phase 2 marketplace. */
   catalogue: boolean
+  /**
+   * The guest's hotel pages (/hotels, compare, wishlist) are served here: every hotel on a single site; on a property
+   * site only its own organization's live properties (from site_status), so guests stay on the group's own site.
+   */
+  hotelPages: boolean
   /** Staff pages (sign-up, staff sign-in, dashboard) are served here. */
   staffArea: boolean
   /** Guest pages (bookings, guest sign-in, account) are served here. */
@@ -39,11 +44,16 @@ export function normalRoot(value: string | undefined | null): string | null {
 }
 
 export function resolveSite(host: string, rootSetting: string | undefined | null): Site {
-  const root = normalRoot(rootSetting)
   const h = host.toLowerCase()
+  // Locally with no root domain, {slug}.localhost:5173 still opens that property's site (localhost:5173 stays one
+  // site): browsers send *.localhost to this machine, so the address can only mean that property.
+  const local = /^([a-z0-9-]+)\.(localhost(?::\d+)?)$/.exec(h)
+  const root = normalRoot(rootSetting)
+    ?? (local && SLUG.test(local[1]!) && local[1]!.length >= 3 && !RESERVED_SLUGS.includes(local[1]!) ? local[2]! : null)
   const site = (kind: SiteKind, slug: string | null = null): Site => ({
     kind, root: kind === 'single' ? null : root, slug,
     catalogue: kind === 'single',
+    hotelPages: kind === 'single' || kind === 'property',
     staffArea: kind === 'single' || kind === 'app' || kind === 'admin',
     guestArea: kind === 'single' || kind === 'marketing' || kind === 'property',
   })

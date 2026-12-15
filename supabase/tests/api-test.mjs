@@ -943,6 +943,21 @@ const eko188b = r.json?.organizations?.flatMap((o) => o.properties).find((p) => 
 check('18.8 … the panel shows why', eko188b?.status === 'suspended' && eko188b.lastChange?.reason === 'API test: paused for a check', JSON.stringify(eko188b?.lastChange))
 r = await call(`/admin/properties/${eko188?.id}/status`, { method: 'POST', token: adminToken, json: { status: 'active' } })
 check('18.8 the super admin reactivates it', r.status === 200 && r.json.status === 'active' && r.json.isActive === true, show(r))
+
+// Property site: the hotel's own logo and its organization's live properties (Hotels or Rooms link).
+r = await call('/site/eko-bay-suites')
+check('GET /site/:slug lists the organization\'s live properties (slug, name, logoUrl) and the hotel\'s logo', r.status === 200
+  && Array.isArray(r.json.properties) && r.json.properties.some((p) => p.slug === 'eko-bay-suites') && 'logoUrl' in r.json
+  && r.json.properties.every((p) => Object.keys(p).sort().join() === 'logoUrl,name,slug'), show(r))
+r = await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { logoUrl: 'http://img.example.com/eko.png' } })
+check('PATCH /admin/hotels/:id refuses a logo that is not an https link → 400', isErr(r, 400, /https/), show(r))
+r = await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { logoUrl: 'https://img.example.com/eko.png' } })
+check('PATCH /admin/hotels/:id sets the hotel\'s logo', r.status === 200 && r.json.logoUrl === 'https://img.example.com/eko.png', show(r))
+r = await call(`/admin/hotels/${eko188?.id}`, { token: adminToken })
+check('… GET /admin/hotels/:id returns it', r.status === 200 && r.json.logoUrl === 'https://img.example.com/eko.png', show(r))
+r = await call('/site/eko-bay-suites')
+check('… and the property site shows it', r.json?.logoUrl === 'https://img.example.com/eko.png', show(r))
+await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { logoUrl: null } })
 r = await call('/hotels/eko-bay-suites')
 check('18.8 … and guests can book it again', r.status === 200, show(r))
 // Suspending un-features a hotel (reactivating doesn't feature it again): put the seed back.

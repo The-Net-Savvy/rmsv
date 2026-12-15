@@ -5,7 +5,9 @@ import { ErrorNote, Select, Skeleton } from '../../components/ui'
 import { ListPagination } from '../../components/shared'
 import { HotelCard } from '../../components/public/HotelCard'
 import { SearchBar } from '../../components/public/SearchBar'
-import { hotelAmenitiesQuery, hotelSearchQuery } from '../../lib/public-queries'
+import { hotelAmenitiesQuery, hotelSearchQuery, hotelsByIdsQuery } from '../../lib/public-queries'
+import { usePropertySite } from '../../lib/property-site'
+import { useDocumentTitle } from '../../lib/site'
 import { guestsLabel, hotelQueryFrom, nightsLabel, stayFromSearch, staySearch, type HotelsSearch } from '../../lib/search'
 import type { HotelSort } from '../../lib/types'
 import { cn, fmtRange, money, nightsBetween } from '../../lib/utils'
@@ -175,5 +177,27 @@ function Filters({ search, update }: { search: HotelsSearch; update: (p: Partial
         </fieldset>
       )}
     </aside>
+  )
+}
+
+/**
+ * Hotels on a group's own property site: only its organization's live properties (from site_status), with no
+ * search or filters. Their pages stay on this site. A one-hotel site never gets here (its Rooms are on its home).
+ */
+export function PropertyHotelsPage() {
+  const property = usePropertySite()
+  const slugs = property?.properties.map((p) => p.slug) ?? []
+  const { data, isPending, error } = useQuery({ ...hotelsByIdsQuery(slugs), enabled: slugs.length > 0 })
+  useDocumentTitle('Our hotels')
+  return (
+    <div className="mx-auto max-w-7xl px-4 pt-8 sm:px-8">
+      <h1 className="text-3xl font-extrabold tracking-tight text-strong sm:text-4xl">Our hotels</h1>
+      <p className="mt-2 text-muted">Choose a hotel to see its rooms and book your stay.</p>
+      <div className="mt-8 grid gap-5 sm:grid-cols-2 lg:grid-cols-3">
+        {error ? <div className="sm:col-span-2 lg:col-span-3"><ErrorNote>{error.message}</ErrorNote></div>
+          : isPending || !data ? slugs.map((s) => <Skeleton key={s} className="aspect-[4/3] rounded-[28px]" />)
+          : data.map((h) => <HotelCard key={h.id} hotel={h} />)}
+      </div>
+    </div>
   )
 }

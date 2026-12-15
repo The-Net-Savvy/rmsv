@@ -31,7 +31,7 @@ export function DeleteProfilePage() {
       toast.success('Your account was deleted')
     } catch (err) {
       setProblem(err instanceof ApiRequestError && err.status === 0
-        ? "We couldn't reach Roomsville, so nothing was deleted. Check your connection and try again."
+        ? "We couldn't reach the booking service, so nothing was deleted. Check your connection and try again."
         : (err as Error).message)
       if (err instanceof ApiRequestError && err.status === 409) refetch()
     } finally {
@@ -41,7 +41,7 @@ export function DeleteProfilePage() {
 
   return (
     <>
-      <AccountHeading page="account-delete" title="Delete profile" subtitle="Permanently close your Roomsville account." />
+      <AccountHeading page="account-delete" title="Delete profile" subtitle="Permanently close your account." />
       <div className="grid gap-6 xl:grid-cols-2">
         <Card className="space-y-4 p-6">
           <h2 className="text-lg font-semibold text-strong">What happens</h2>
