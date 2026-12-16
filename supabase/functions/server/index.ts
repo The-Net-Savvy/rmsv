@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.8'
+export const VERSION = '0.18.9'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -415,7 +415,12 @@ app.get('/site/:slug', async (c) => {
   if (slug.length > 63 || !SLUG.test(slug)) throw new ApiError(404, 'No property uses this address')
   const row = must(await clientFor().rpc('site_status', { p_slug: slug }), 'property') as Row | null
   if (!row) throw new ApiError(404, 'No property uses this address')
-  return c.json(keysToCamel(row))
+  // An uploaded logo (a path in the room-images bucket) becomes its public address; the path itself stays private.
+  const withLogo = (r: Row) => {
+    const { logo_path, ...rest } = r
+    return { ...rest, logo_url: logoAddress(r.logo_url as string | null, logo_path as string | null) }
+  }
+  return c.json(keysToCamel({ ...withLogo(row), properties: ((row.properties ?? []) as Row[]).map(withLogo) }))
 })
 
 app.get('/signup/slug/:slug', async (c) => {
@@ -3134,7 +3139,8 @@ app.get('/admin/hotels/:id', async (c) => {
   if (!row) throw new ApiError(404, 'Hotel not found')
   return c.json(keysToCamel({
     ...row,
-    logo_url: logo,
+    logo_url: logo.logo_url,
+    logo_uploaded: logo.logo_uploaded,
     settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
     room_types: (must(roomTypes, 'room types') as Row[]).map(shapeRoomType),
     services: must(services, 'services'),
@@ -3204,7 +3210,7 @@ const HOTEL_FIELDS: Record<string, FieldSpec> = {
 
 app.patch('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
-  const { db, role, user } = await requireStaff(c)
+  const { db, role, user, token } = await requireStaff(c)
   await requireManagedHotel(db, user.id, role, id, { edit: true })
   const body = await readFields(c, HOTEL_FIELDS)
   if (('isActive' in body || 'isFeatured' in body) && role !== 'main_admin') {
@@ -3219,22 +3225,98 @@ app.patch('/admin/hotels/:id', async (c) => {
   if (body.isActive === false && body.isFeatured === true) throw new ApiError(400, 'An inactive hotel cannot be featured')
   // Deactivating takes the hotel off the featured list too.
   if (body.isActive === false) body.isFeatured = false
-  const res = await db.from('hotels').update(keysToSnake<Row>(body)).eq('id', id).select('id').maybeSingle()
+  // A logo link replaces an uploaded logo (a hotel has one at most); null only clears the link.
+  const oldLogoFile = typeof body.logoUrl === 'string' ? (await hotelLogo(db, id)).logo_path : null
+  const update = keysToSnake<Row>(body)
+  if (oldLogoFile) update.logo_path = null
+  const res = await db.from('hotels').update(update).eq('id', id).select('id').maybeSingle()
   if (res.error?.code === '23514' && /featured/.test(res.error.message ?? '')) {
     throw new ApiError(409, 'Activate the hotel before featuring it')
   }
   // The payment-options trigger explains itself (e.g. online-only in a currency Paystack can't charge).
   if (res.error?.code === '23514' && /Paystack/.test(res.error.message ?? '')) throw new ApiError(409, res.error.message!)
   if (!must(res, 'hotel')) throw new ApiError(404, 'Hotel not found')
+  await removeLogoFile(token, oldLogoFile)
   const full = must(await db.from('hotels_full').select('*').eq('id', id).single(), 'hotel') as Row
-  return c.json(keysToCamel({ ...full, logo_url: await hotelLogo(db, id) }))
+  const { logo_path: _, ...logo } = await hotelLogo(db, id)
+  return c.json(keysToCamel({ ...full, ...logo }))
 })
 
-/** The hotel's own logo (hotels_full froze its columns before logo_url was added, so it is read from hotels). */
-async function hotelLogo(db: SupabaseClient, id: string): Promise<string | null> {
-  const r = must(await db.from('hotels').select('logo_url').eq('id', id).maybeSingle(), 'hotel') as { logo_url: string | null } | null
-  return r?.logo_url ?? null
+/** A hotel's logo address: its uploaded file (public room-images bucket), else its https link, else null. */
+function logoAddress(url: string | null, path: string | null): string | null {
+  return path ? `${PUBLIC_URL}/storage/v1/object/public/${ROOM_IMAGES_BUCKET}/${path}` : url
 }
+
+/**
+ * The hotel's own logo (hotels_full froze its columns before the logo columns were added, so it is read from hotels):
+ * { logo_url: the address to show, logo_uploaded: whether it is a file (then the dashboard offers Remove, not a link) }.
+ */
+async function hotelLogo(db: SupabaseClient, id: string): Promise<{ logo_url: string | null; logo_uploaded: boolean; logo_path: string | null }> {
+  const r = must(await db.from('hotels').select('logo_url, logo_path').eq('id', id).maybeSingle(), 'hotel') as
+    { logo_url: string | null; logo_path: string | null } | null
+  return { logo_url: logoAddress(r?.logo_url ?? null, r?.logo_path ?? null), logo_uploaded: !!r?.logo_path, logo_path: r?.logo_path ?? null }
+}
+
+const LOGO_MAX_BYTES = 2 * 1024 * 1024
+
+/** Remove a hotel's old logo file, as the caller (the bucket's policies apply). A failure only leaves a stray file. */
+async function removeLogoFile(token: string, path: string | null) {
+  if (!path) return
+  const rm = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).remove([path])
+  if (rm.error) console.warn('Logo replaced but the old file stayed in storage:', path, rm.error.message)
+}
+
+/**
+ * Upload the hotel's logo (multipart: `file`; PNG, JPEG, WebP or AVIF, at most 2 MB). It replaces a logo link or an
+ * earlier file. The upload runs with the caller's token, so the bucket's policies decide whether they may write here.
+ */
+app.post('/admin/hotels/:id/logo', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Hotel id must be a UUID')
+  const { db, role, user, token } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  if (!(c.req.header('Content-Type') ?? '').includes('multipart/form-data')) {
+    throw new ApiError(400, 'Send the logo as multipart/form-data with a "file" field')
+  }
+  const file = (await c.req.parseBody()).file
+  if (!(file instanceof File)) throw new ApiError(400, 'Add the logo in a "file" field')
+  const ext = PHOTO_TYPES[file.type]
+  if (!ext) throw new ApiError(415, `Logos must be PNG, JPEG, WebP or AVIF (this file is ${file.type || 'of an unknown type'})`)
+  if (file.size > LOGO_MAX_BYTES) throw new ApiError(413, `Logos can be at most 2 MB (this one is ${(file.size / 1048576).toFixed(1)} MB)`)
+
+  const before = await hotelLogo(db, id)
+  const path = `${id}/logo/${crypto.randomUUID()}.${ext}`
+  const up = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
+  if (up.error) {
+    const status = Number((up.error as { statusCode?: string }).statusCode)
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't change this hotel's logo")
+    if (status === 413) throw new ApiError(413, 'Logos can be at most 2 MB')
+    throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
+  }
+  const res = await db.from('hotels').update({ logo_path: path, logo_url: null }).eq('id', id).select('id').maybeSingle()
+  if (res.error || !res.data) {
+    // Don't leave an orphaned file behind if the hotel could not be updated.
+    await removeLogoFile(token, path)
+    if (res.error) throw fromDb(res.error, 'logo')
+    throw new ApiError(404, 'Hotel not found')
+  }
+  await removeLogoFile(token, before.logo_path)
+  const { logo_path: _, ...logo } = await hotelLogo(db, id)
+  return c.json(keysToCamel(logo), 201)
+})
+
+/** Remove the hotel's uploaded logo (its site shows its name again). */
+app.delete('/admin/hotels/:id/logo', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Hotel id must be a UUID')
+  const { db, role, user, token } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  const before = await hotelLogo(db, id)
+  if (!before.logo_path) throw new ApiError(404, 'This hotel has no uploaded logo')
+  must(await db.from('hotels').update({ logo_path: null }).eq('id', id), 'logo')
+  await removeLogoFile(token, before.logo_path)
+  return c.body(null, 204)
+})
 
 app.patch('/admin/hotels/:id/settings', async (c) => {
   const id = c.req.param('id')

@@ -17,6 +17,7 @@ function useHotelMutation<V>(fn: (v: V) => Promise<unknown>) {
       qc.invalidateQueries({ queryKey: ['rooms'] }),
       qc.invalidateQueries({ queryKey: ['bookings'] }),
       qc.invalidateQueries({ queryKey: ['public'] }),
+      qc.invalidateQueries({ queryKey: ['site-status'] }),
     ]),
   })
 }
@@ -33,6 +34,8 @@ export const useUploadPhoto = () =>
   useHotelMutation(({ roomTypeId, file }: { roomTypeId: string; file: File }) => content.uploadPhoto(roomTypeId, file))
 export const useMovePhoto = () => useHotelMutation(({ id, sortOrder }: { id: string; sortOrder: number }) => content.movePhoto(id, sortOrder))
 export const useDeletePhoto = () => useHotelMutation((id: string) => content.deletePhoto(id))
+export const useUploadLogo = () => useHotelMutation(({ hotelId, file }: { hotelId: string; file: File }) => content.uploadLogo(hotelId, file))
+export const useRemoveLogo = () => useHotelMutation((hotelId: string) => content.removeLogo(hotelId))
 /** Stage 18.5: the setup wizard. */
 export const useSetSetupStep = () => useHotelMutation(({ hotelId, step }: { hotelId: string; step: SetupStep }) => content.setSetupStep(hotelId, step))
 export const useSubmitForReview = () => useHotelMutation((hotelId: string) => content.submitForReview(hotelId))
