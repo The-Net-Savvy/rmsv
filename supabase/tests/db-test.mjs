@@ -667,9 +667,18 @@ const anonCheckout = await attempt('anon', null, `select complete_checkout('${ho
 check('anon may call complete_checkout, but only for its own hold (P0002)', !anonCheckout.ok && anonCheckout.code === 'P0002', anonCheckout.code)
 c9 = await checkout9(hold9.hold_group, 'checkout-browser-1', guest9, extras9, 'Late arrival, around 22:00')
 const conf9 = c9.v
-check('guest checkout confirms every held room, pay at the hotel, unpaid', c9.ok && conf9.status === 'confirmed' && conf9.rooms === 2
-  && conf9.references.length === 2 && conf9.payment_method === 'pay_at_hotel' && conf9.payment_status === 'unpaid' && conf9.already_confirmed === false,
+check('guest checkout without a card books every held room by bank transfer: pending, unpaid', c9.ok && conf9.status === 'pending' && conf9.rooms === 2
+  && conf9.references.length === 2 && conf9.payment_method === 'bank_transfer' && conf9.payment_status === 'unpaid' && conf9.already_confirmed === false,
   c9.message ?? JSON.stringify(conf9).slice(0, 200))
+const pend9 = (await db.query(`select status_id, hold_expires_at, confirmed_at from bookings where hold_group = $1`, [hold9.hold_group])).rows
+check('… it keeps its rooms with no expiry, not yet confirmed', pend9.every((r) => r.status_id === 1 && r.hold_expires_at === null && !r.confirmed_at)
+  && await freeOn(500, 503) === avType.n - 2)
+await db.query(`select app.expire_holds()`).catch(() => {})
+check('… and the hold sweep leaves it alone', (await db.query(`select 1 from bookings where hold_group = $1 and status_id = 1`, [hold9.hold_group])).rows.length === 2)
+const note9 = (await db.query(`select recipient, title from notifications where kind = 'booking_pending' and booking_reference = any($1)`, [conf9.references])).rows
+check('… staff are told it is waiting for the transfer (booking_pending)', note9.some((n) => n.recipient === 'staff'), JSON.stringify(note9))
+check('… and no confirmation email goes out yet', (await db.query(`select 1 from email_outbox where kind = 'booking_confirmed' and booking_reference = any($1)`, [conf9.references])).rows.length === 0)
+await db.query(`update bookings set status_id = 2 where hold_group = $1`, [hold9.hold_group])
 check('the confirmation carries the guest (email lower-cased) and the request', conf9?.guest.email === 'grace@example.com'
   && conf9.guest.name === 'Grace Hopper' && conf9.special_requests === 'Late arrival, around 22:00')
 const q9 = (await one(`select quote_stay($1, current_date + 500, current_date + 503, 2, 2, '{4,9}', $2::jsonb) q`, [avType.id, JSON.stringify(extras9)])).q
@@ -677,9 +686,11 @@ check('extras on the booking add up to the quote (per-stay once, per-guest on ea
   Number(conf9?.services_total) === Number(q9.services_total) && Math.abs(Number(conf9.total) - Number(q9.total)) <= 0.02,
   `booking ${conf9?.services_total}/${conf9?.total} vs quote ${q9.services_total}/${q9.total}`)
 const rows9 = (await db.query(`select status_id, hold_expires_at, confirmed_at from bookings where hold_group = $1`, [hold9.hold_group])).rows
-check('confirmed bookings never expire and keep their rooms', rows9.every((r) => r.status_id === 2 && r.hold_expires_at === null && r.confirmed_at)
+check('the desk confirms it (pending → confirmed): confirmed_at is stamped, rooms kept', rows9.every((r) => r.status_id === 2 && r.hold_expires_at === null && r.confirmed_at)
   && await freeOn(500, 503) === avType.n - 2)
 c9 = await checkout9(hold9.hold_group, 'checkout-browser-1', guest9, extras9)
+check('… the confirmation email and guest notification follow', (await db.query(`select 1 from email_outbox where kind = 'booking_confirmed' and booking_reference = any($1)`, [conf9.references])).rows.length > 0
+  && (await db.query(`select 1 from notifications where kind = 'booking_confirmed' and recipient = 'staff' and booking_reference = any($1)`, [conf9.references])).rows.length > 0)
 check('a repeated submit returns the same booking, flagged, with no extra lines', c9.ok && c9.v.already_confirmed === true
   && c9.v.reference === conf9.reference && Number(c9.v.total) === Number(conf9.total), c9.message)
 
@@ -698,6 +709,15 @@ c9 = await hold8(510, 511, 1, 1, [], 'alice-browser-9', U.alice)
 const alice9 = c9.v
 c9 = await checkout9(alice9.hold_group, 'alice-browser-9', { phone: '+356 7900 0001' }, [], null, U.alice)
 check('a signed-in guest checks out with profile details and no address', c9.ok && c9.v.guest.name === 'Alice Guest' && /@/.test(c9.v.guest.email), c9.message)
+const aliceNote9 = async (kind) => (await db.query(`select metadata meta from notifications where kind = $1 and recipient = 'guest' and user_id = $2 and booking_reference = $3`, [kind, U.alice, alice9.references[0]])).rows
+check('… they get a "booking received" notification (no toast: the page already says so)', (await aliceNote9('booking_pending'))[0]?.meta?.suppress_toast === true)
+await rpc8(`update bookings set status_id = 2 where hold_group = $1`, [alice9.hold_group]) // as the desk, not as Alice
+const aliceConfirmed9 = await aliceNote9('booking_confirmed')
+check('… and once the desk confirms it, a "booking confirmed" one that does pop up', aliceConfirmed9.length === 1 && !aliceConfirmed9[0].meta?.suppress_toast, JSON.stringify(aliceConfirmed9))
+const social9 = await rpc8(`update hotels set instagram_url = 'http://instagram.com/x' where id = $1`, [valletta.id])
+check('social links must be https (no javascript: or plain http)', !social9.ok && social9.code === '23514', social9.code)
+const social9b = await rpc8(`update hotels set instagram_url = 'https://instagram.com/harbourhouse' where id = $1 returning instagram_url`, [valletta.id])
+check('… an https link is kept', social9b.ok && social9b.v === 'https://instagram.com/harbourhouse', social9b.message)
 f9 = await rpc8(`select find_booking($1)`, [alice9.references[0]], U.alice)
 check('a guest reopens their own booking without typing the email', f9.ok && f9.v.reference === alice9.references[0], f9.message)
 f9 = await rpc8(`select find_booking($1)`, [alice9.references[0]], U.bob)
@@ -984,8 +1004,11 @@ check('a desk cancellation of a paid booking refunds it in full', x10.ok && f10.
 let h10b = (await hold8(930, 931, 1, 1, [], 'cancel-browser-5')).v
 let cc10 = await rpc8(`select complete_checkout($1, $2, $3, $4, $5)`, [h10b.hold_group, 'cancel-browser-5', g10b.name, g10b.email, g10b.phone])
 x10 = await cancel10(cc10.v.reference, g10b.email)
-check('cancelling a pay-at-hotel booking refunds nothing and still emails', x10.ok && x10.rows[0].b.status === 'cancelled' && (await refunds10(h10b.hold_group)).length === 0
-  && (await mails10(cc10.v.reference)).some((m) => m.kind === 'booking_cancelled'), x10.message)
+check('the guest cancels a bank transfer still waiting for the hotel: nothing to refund, staff told', x10.ok && x10.rows[0].b.status === 'cancelled' && (await refunds10(h10b.hold_group)).length === 0
+  && (await db.query(`select 1 from notifications where kind = 'booking_cancelled' and recipient = 'staff' and booking_reference = $1`, [cc10.v.reference])).rows.length > 0
+  && !!(await one(`select cancelled_at from bookings where reference = $1`, [cc10.v.reference]))?.cancelled_at, x10.message)
+const again10 = await attempt('anon', null, `select find_booking('${cc10.v.reference}', '${g10b.email}') as v`)
+check('… and it still opens, as cancelled', again10.ok && again10.rows[0].v.status === 'cancelled', again10.message)
 
 // check-in time has passed / checked in
 await db.query(`update hotel_settings set check_in_time = '00:00' where hotel_id = $1`, [valletta.id])
@@ -2383,6 +2406,7 @@ check('… and with "on" owners sign up again', open186.ok && (await one(`select
 // --- Stage 18.7: "manage my booking" links ---------------------------------------------------------
 const hold187 = (await hold8(700, 703, 1, 2, [], 'manage-link-187')).v
 const done187 = await checkout9(hold187.hold_group, 'manage-link-187', { name: 'Lin Guest', email: 'lin187@example.com', phone: '+356 2100 1870' })
+await db.query(`update bookings set status_id = 2 where hold_group = $1`, [hold187.hold_group])
 const b187 = await one(`select reference, hotel_id, guest_email, check_out::text check_out from bookings where hold_group = $1 and confirmed_at is not null`, [hold187.hold_group])
 check('18.7 fixture: an upcoming confirmed booking (booked as a guest, no account)', done187.ok && !!b187?.reference, done187.message)
 let w187 = await attempt('anon', null, `select issue_booking_link($1) t`, [b187.reference])

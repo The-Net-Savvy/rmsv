@@ -11,6 +11,7 @@ import { cn } from '../lib/utils'
 
 export const NOTIFICATION_ICON: Record<NotificationKind, { icon: LucideIcon; tone: string }> = {
   booking_confirmed: { icon: CalendarCheck, tone: 'bg-success-soft text-success' },
+  booking_pending: { icon: Clock, tone: 'bg-warning-soft text-warning' },
   booking_cancelled: { icon: CalendarX, tone: 'bg-warning-soft text-warning' },
   payment_failed: { icon: CircleAlert, tone: 'bg-danger-soft text-danger' },
   hold_expired: { icon: Clock, tone: 'bg-warning-soft text-warning' },

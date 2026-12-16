@@ -136,6 +136,11 @@ plain text input). Never block a page because a key is missing.
   site there. Locally `{slug}.localhost` opens the property even with no root domain. A logo is a link or an uploaded
   file, never both (`hotels.logo_path` = `{hotel}/logo/<uuid>.<ext>` in `room-images`, `POST`/`DELETE /admin/hotels/:id/logo`);
   the server turns the path into an address (`logoAddress`) and never sends the path to the public site.
+  Bank transfer: online checkout without a card is `payment_method = 'bank_transfer'` (the hotel's `accept_pay_at_hotel` switch), kept as
+  pending (status 1, no `hold_expires_at`, `app.awaiting_transfer`) with a `booking_pending` notification; the desk's pending → confirmed
+  sets `confirmed_at` (`confirm_pending_booking` trigger), which sends the confirmation email and notifications. The guest page polls while
+  pending and offers "Call to confirm" (`hotels.phone`). Bank details are a sample (`components/public/BankTransfer.tsx`) for now. Desk
+  bookings stay `pay_at_hotel`. Hotels' social links are `hotels.*_url` (https only), edited on the Details card, shown in the site footer.
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

@@ -18,7 +18,7 @@ const STATUS: Record<BookingConfirmation['status'], { label: string; tone: Statu
   cancelled: { label: 'Cancelled', tone: 'danger' }, failed: { label: 'Failed', tone: 'danger' }, expired: { label: 'Expired', tone: 'neutral' },
 }
 const PAYMENT: Record<BookingConfirmation['paymentStatus'], string> = {
-  unpaid: 'Pay at the hotel', paid: 'Paid online', partially_refunded: 'Partly refunded', refunded: 'Refunded',
+  unpaid: 'Not paid yet', paid: 'Paid online', partially_refunded: 'Partly refunded', refunded: 'Refunded',
 }
 
 /** A stay that hasn't ended and is still on. Everything else (ended, cancelled) is past. */

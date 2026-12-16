@@ -3,6 +3,7 @@
  * details and page titles, loaded once from GET /site. Whatever happens to that call, the site renders:
  * until it answers, or if it fails, everything falls back to `SITE_DEFAULTS` (the same content as the seed).
  */
+import { setSiteIcon } from './favicon'
 import { createContext, useContext, useEffect, useMemo, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { siteQuery } from './cms-queries'
@@ -48,6 +49,10 @@ export function BrandWebsiteProvider({ children }: { children: ReactNode }) {
   useEffect(() => { if (data?.brand) brandTokens.setSite(data.brand) }, [data?.brand])
   // The tab shows the hotel's name on its own site (pages with a title of their own add it in front).
   useEffect(() => { if (property?.name) document.title = property.name }, [property?.name])
+  // ...and its own icon: the hotel's logo, or its initial.
+  useEffect(() => {
+    if (property?.name) void setSiteIcon({ name: property.name, logoUrl: property.logoUrl })
+  }, [property?.name, property?.logoUrl])
   const value = useMemo(() => {
     const state = siteState(data, error)
     if (!property?.name) return state

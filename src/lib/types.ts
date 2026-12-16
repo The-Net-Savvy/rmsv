@@ -390,7 +390,20 @@ export interface HotelSettings {
 }
 export type HotelSettingsPatch = Partial<Omit<HotelSettings, 'updatedAt'>>
 
-export interface ContentHotel {
+/** A hotel's phone and social pages (its own site's footer and "Call to confirm"). Social links are https. */
+export interface HotelContact {
+  phone?: string | null
+  facebookUrl?: string | null
+  instagramUrl?: string | null
+  xUrl?: string | null
+  tiktokUrl?: string | null
+  youtubeUrl?: string | null
+}
+export const SOCIAL_FIELDS = [
+  ['facebookUrl', 'Facebook'], ['instagramUrl', 'Instagram'], ['xUrl', 'X (Twitter)'], ['tiktokUrl', 'TikTok'], ['youtubeUrl', 'YouTube'],
+] as const satisfies readonly (readonly [keyof HotelContact, string])[]
+
+export interface ContentHotel extends HotelContact {
   id: string
   slug: string
   name: string
@@ -422,7 +435,7 @@ export interface ContentHotel {
 }
 export type HotelPatch = Partial<Pick<ContentHotel,
   'name' | 'description' | 'address' | 'city' | 'country' | 'starRating' | 'coverImage' | 'logoUrl' |
-  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured' | 'currency'>>
+  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured' | 'currency'> & HotelContact>
 
 export interface RoomPhoto {
   id: string
@@ -619,7 +632,7 @@ export interface Stay {
 
 export interface AmenityRef { id: string; code: string; name: string; icon: string }
 
-export interface PublicHotel {
+export interface PublicHotel extends HotelContact {
   id: string
   slug: string
   name: string
@@ -834,6 +847,8 @@ export interface BookingConfirmation {
   hotel: {
     id: string; slug: string; name: string; address: string; city: string; country: string; coverImage: string | null
     checkInTime: string | null; checkOutTime: string | null; cancellationPolicy: string
+    /** The hotel's phone, for "Call to confirm" while a bank transfer waits. */
+    phone?: string | null
   }
   roomType: { id: string; name: string }
   checkIn: string
@@ -886,7 +901,7 @@ export interface RefundLine {
 /* ---------------------------------------------------------------- payments (Stage 10) */
 
 export type PaymentStatus = 'unpaid' | 'paid' | 'partially_refunded' | 'refunded'
-export type PaymentMethod = 'pay_at_hotel' | 'online'
+export type PaymentMethod = 'pay_at_hotel' | 'online' | 'bank_transfer'
 /** How this backend takes online payment: real Paystack, a simulated popup, or not at all. */
 export type OnlinePaymentMode = 'paystack' | 'simulated' | null
 
@@ -910,7 +925,7 @@ export type PaymentResult =
 
 /* ---------------------------------------------------------------- notifications (Stage 13) */
 
-export type NotificationKind = 'booking_confirmed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
+export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
   | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
   | 'property_submitted' | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'

@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.9'
+export const VERSION = '0.18.10'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -809,13 +809,14 @@ app.get('/hotels/:idOrSlug', async (c) => {
   const stay = stayParams(c)
   const hotel = await findHotel(db, c.req.param('idOrSlug'))
 
-  const [avail, reviews, amenities, roomTypes, services, settings] = await Promise.all([
+  const [avail, reviews, amenities, roomTypes, services, settings, contact] = await Promise.all([
     stay ? availability(db, stay, hotel.id) : null,
     hotelReviews(db, hotel.id),
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', hotel.id),
     db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', hotel.id).eq('is_active', true).order('base_price'),
     db.from('services').select('id, name, description, price, pricing').eq('hotel_id', hotel.id).eq('is_active', true).order('price'),
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', hotel.id).maybeSingle(),
+    hotelContact(db, hotel.id as string),
   ])
 
   const amenityList = (must(amenities, 'amenities') as unknown as { amenity: { sort_order: number } }[])
@@ -824,6 +825,7 @@ app.get('/hotels/:idOrSlug', async (c) => {
 
   return c.json(keysToCamel({
     ...hotel,
+    ...contact,
     amenities: amenityList,
     room_types: withAvailability((must(roomTypes, 'room types') as Record<string, unknown>[]).map(shapeRoomType), avail, stay),
     services: must(services, 'services'),
@@ -989,8 +991,9 @@ const MAX_TEXT = (v: unknown, field: string, max: number): string | null => {
 /**
  * Confirm a live hold: POST { clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }],
  * specialRequests }. Signed-in guests may leave guest fields out (their profile fills them; no address
- * needed). Pay at the hotel (for Pay now see /holds/:group/payments). 201 with the confirmation; a repeated
- * submit gets 200 and the same booking with alreadyConfirmed: true.
+ * needed). Bank transfer (for Pay now see /holds/:group/payments): the booking stays pending until the hotel
+ * confirms it at the desk. 201 with the booking; a repeated submit gets 200 and the same booking with
+ * alreadyConfirmed: true.
  */
 app.post('/holds/:group/checkout', async (c) => {
   const group = c.req.param('group')
@@ -1036,7 +1039,7 @@ export function paymentMode(): 'paystack' | 'simulated' | null {
   if (env('PAYSTACK_ALLOW_UNVERIFIED_DEV') === 'true' && isLocalStack()) return 'simulated'
   return null
 }
-const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.'
+const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Bank transfer.'
 
 async function paystack<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response
@@ -1224,7 +1227,7 @@ app.post('/payments/:reference/verify', async (c) => {
     }
     if (body.outcome === 'failed') {
       must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: 'Declined (simulated)' }), 'payment')
-      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or pay at the hotel.')
+      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or pay by bank transfer.')
     }
     return c.json({ status: 'pending' }, 202)
   }
@@ -1236,7 +1239,7 @@ app.post('/payments/:reference/verify', async (c) => {
   if (trx.status === 'failed' || trx.status === 'reversed') {
     must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: trx.gateway_response ?? trx.status }), 'payment')
     throw new ApiError(402, `The payment did not go through${trx.gateway_response ? ` (${trx.gateway_response})` : ''}. ` +
-      'Nothing was charged and your rooms are still held: try again or pay at the hotel.')
+      'Nothing was charged and your rooms are still held: try again or pay by bank transfer.')
   }
   // abandoned / ongoing / pending: not paid (yet). A later success still arrives through the webhook.
   return c.json({ status: 'pending' }, 202)
@@ -1411,7 +1414,9 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
     subject = `Booking confirmed: ${b.reference} at ${b.hotel.name}`
     const paid = b.payment_status === 'paid'
       ? `Paid online: ${fmtMoney(b.total, b.currency)}.`
-      : `Total ${fmtMoney(b.total, b.currency)}, paid at the hotel.`
+      : b.payment_method === 'bank_transfer'
+        ? `Total ${fmtMoney(b.total, b.currency)}, by bank transfer.`
+        : `Total ${fmtMoney(b.total, b.currency)}, paid at the hotel.`
     const free = b.cancellation?.free_until ? `Free cancellation until ${new Date(b.cancellation.free_until).toUTCString()}.` : ''
     lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, paid, free]
   } else if (kind === 'booking_cancelled') {
@@ -2367,6 +2372,8 @@ app.patch('/admin/bookings/:id', async (c) => {
     await processRefunds().catch((e) => console.error('Refunds failed', e))
     later(sendQueuedEmails())
   }
+  // Confirming a pending bank-transfer booking queues its confirmation email (trigger): send it now.
+  if ((to === 'confirmed' || to === 'checked_in') && from === 'pending') later(sendQueuedEmails())
   return c.json(keysToCamel(shaped))
 })
 
@@ -3139,6 +3146,7 @@ app.get('/admin/hotels/:id', async (c) => {
   if (!row) throw new ApiError(404, 'Hotel not found')
   return c.json(keysToCamel({
     ...row,
+    ...(await hotelContact(db, id)),
     logo_url: logo.logo_url,
     logo_uploaded: logo.logo_uploaded,
     settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
@@ -3199,6 +3207,12 @@ const HOTEL_FIELDS: Record<string, FieldSpec> = {
   starRating: { kind: 'int', min: 1, max: 5, nullable: true },
   coverImage: { kind: 'url', nullable: true },
   logoUrl: { kind: 'url', nullable: true },
+  phone: { kind: 'text', max: 40, nullable: true },
+  facebookUrl: { kind: 'url', nullable: true },
+  instagramUrl: { kind: 'url', nullable: true },
+  xUrl: { kind: 'url', nullable: true },
+  tiktokUrl: { kind: 'url', nullable: true },
+  youtubeUrl: { kind: 'url', nullable: true },
   latitude: { kind: 'number', min: -90, max: 90, nullable: true },
   longitude: { kind: 'number', min: -180, max: 180, nullable: true },
   placeId: { kind: 'text', max: 300, nullable: true },
@@ -3239,7 +3253,7 @@ app.patch('/admin/hotels/:id', async (c) => {
   await removeLogoFile(token, oldLogoFile)
   const full = must(await db.from('hotels_full').select('*').eq('id', id).single(), 'hotel') as Row
   const { logo_path: _, ...logo } = await hotelLogo(db, id)
-  return c.json(keysToCamel({ ...full, ...logo }))
+  return c.json(keysToCamel({ ...full, ...(await hotelContact(db, id)), ...logo }))
 })
 
 /** A hotel's logo address: its uploaded file (public room-images bucket), else its https link, else null. */
@@ -3251,6 +3265,12 @@ function logoAddress(url: string | null, path: string | null): string | null {
  * The hotel's own logo (hotels_full froze its columns before the logo columns were added, so it is read from hotels):
  * { logo_url: the address to show, logo_uploaded: whether it is a file (then the dashboard offers Remove, not a link) }.
  */
+/** The hotel's phone and social links (not in hotels_full), for its own site and the Details card. */
+const CONTACT_COLUMNS = 'phone, facebook_url, instagram_url, x_url, tiktok_url, youtube_url'
+async function hotelContact(db: SupabaseClient, id: string): Promise<Row> {
+  return (must(await db.from('hotels').select(CONTACT_COLUMNS).eq('id', id).maybeSingle(), 'hotel') as Row | null) ?? {}
+}
+
 async function hotelLogo(db: SupabaseClient, id: string): Promise<{ logo_url: string | null; logo_uploaded: boolean; logo_path: string | null }> {
   const r = must(await db.from('hotels').select('logo_url, logo_path').eq('id', id).maybeSingle(), 'hotel') as
     { logo_url: string | null; logo_path: string | null } | null

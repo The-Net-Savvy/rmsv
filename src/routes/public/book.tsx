@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { CalendarDays, Clock, CreditCard, Hotel, ReceiptText, RotateCcw, ShieldCheck, Users } from 'lucide-react'
+import { CalendarDays, Clock, CreditCard, Hotel, Landmark, RotateCcw, ShieldCheck, Users } from 'lucide-react'
 import { Button, Card, ErrorNote, Field, Input, Modal, Textarea } from '../../components/ui'
 import { Breadcrumb, LoadingSpinner } from '../../components/shared'
 import { ExtrasPicker, PriceSummary, type ChosenExtras } from '../../components/public/PriceSummary'
@@ -13,6 +13,7 @@ import { openPaystack } from '../../lib/paystack'
 import { holdQuery, paymentModeQuery, roomTypeQuery } from '../../lib/public-queries'
 import { nightsLabel, staySearch, type StaySearch } from '../../lib/search'
 import { toast } from '../../lib/toast'
+import { BankDetails } from '../../components/public/BankTransfer'
 import type { BookingConfirmation, CheckoutGuest, CheckoutRequest, Hold, PaymentMethod, PaymentOutcome, PaymentStart } from '../../lib/types'
 import { cn, fmtDate, moneyExact, nightsBetween } from '../../lib/utils'
 
@@ -147,7 +148,8 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   const { data: payMode, isPending: modePending } = useQuery(paymentModeQuery())
   const onlineWorks = hold.paymentOptions.online && !!payMode
   const [method, setMethod] = useState<PaymentMethod | null>(null)
-  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : hold.paymentOptions.payAtHotel ? 'pay_at_hotel' : null)
+  // Without a card the guest pays by bank transfer (the hotel's pay-later option): the booking waits for the hotel.
+  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : hold.paymentOptions.payAtHotel ? 'bank_transfer' : null)
   const [simulated, setSimulated] = useState<PaymentStart | null>(null)
 
   // The form survives a reload (sessionStorage); a signed-in guest starts from their profile.
@@ -170,7 +172,9 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   function finish(booking: BookingConfirmation, alreadyConfirmed: boolean) {
     clearDraft(group)
     rememberBooking(group, booking.reference, booking.guest.email)
-    if (alreadyConfirmed) toast.info(`${booking.reference} was already confirmed (this was a repeat attempt), so nothing was booked twice`)
+    const pending = booking.status === 'pending'
+    if (alreadyConfirmed) toast.info(`${booking.reference} was already ${pending ? 'reserved' : 'confirmed'} (this was a repeat attempt), so nothing was booked twice`)
+    else if (pending) toast.success(`Reserved: ${booking.reference} at ${booking.hotel.name}. The hotel confirms it once your transfer arrives`)
     else toast.success(booking.paymentStatus === 'paid' ? `Paid and booked: ${booking.reference} at ${booking.hotel.name}` : `Booked: ${booking.reference} at ${booking.hotel.name}`)
     void qc.invalidateQueries({ queryKey: ['public'] })
     onBooked(booking.reference)
@@ -199,7 +203,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
       specialRequests: requests.trim() || undefined,
     }
     try {
-      if (chosen === 'pay_at_hotel') {
+      if (chosen === 'bank_transfer') {
         const booking = await holdApi.checkout(group, req)
         return finish(booking, !!booking.alreadyConfirmed)
       }
@@ -222,7 +226,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
       onPaying(false)
       setSubmitting(false)
       setFailure({ kind: 'closed', message: outcome === 'closed'
-        ? 'The payment window was closed before paying. Nothing was charged and your rooms are still held: pay now or choose pay at the hotel.'
+        ? 'The payment window was closed before paying. Nothing was charged and your rooms are still held: pay now or choose bank transfer.'
         : 'Paystack has not confirmed this payment yet. If you were charged, the booking confirms itself within a few minutes; otherwise try again.' })
     } catch (err) {
       fail(err)
@@ -298,11 +302,12 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
                   : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
             )}
             {hold.paymentOptions.payAtHotel && (
-              <PayOption icon={ReceiptText} title="Pay at the hotel" selected={chosen === 'pay_at_hotel'} disabled={submitting}
-                onSelect={() => { setMethod('pay_at_hotel'); setFailure(null) }}
-                text={`Nothing is charged now. You pay ${hold.hotel.name} in ${hold.currency} during your stay.`} />
+              <PayOption icon={Landmark} title="Bank transfer" selected={chosen === 'bank_transfer'} disabled={submitting}
+                onSelect={() => { setMethod('bank_transfer'); setFailure(null) }}
+                text={`Transfer the total in ${hold.currency} to ${hold.hotel.name}'s account. Your rooms are reserved, and the hotel confirms the booking once the transfer arrives.`} />
             )}
           </div>
+          {chosen === 'bank_transfer' && <BankDetails hotelName={hold.hotel.name} />}
           {!hold.paymentOptions.online && <p className="text-xs text-subtle">{hold.hotel.name} doesn't take online payment{(['NGN', 'GHS', 'ZAR', 'KES', 'USD'].includes(hold.currency)) ? '' : ` (Paystack can't charge ${hold.currency})`}.</p>}
           {policy && <p className="text-sm text-muted"><span className="font-medium text-text">Cancellation: </span>{policy}</p>}
         </Card>
@@ -314,7 +319,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
           </div>
         )}
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" size="lg" loading={submitting} disabled={releasing || !chosen}>{chosen === 'online' ? 'Pay now' : 'Confirm booking'}</Button>
+          <Button type="submit" size="lg" loading={submitting} disabled={releasing || !chosen}>{chosen === 'online' ? 'Pay now' : chosen === 'bank_transfer' ? `Reserve room${hold.rooms > 1 ? 's' : ''}` : 'Confirm booking'}</Button>
           <Button type="button" size="lg" variant="outline" loading={releasing} disabled={submitting} onClick={() => void chooseOtherDates()}>Choose other dates</Button>
         </div>
       </div>
