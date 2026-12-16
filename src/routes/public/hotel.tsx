@@ -113,7 +113,7 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
 export function Amenities({ hotel, className }: { hotel: HotelDetail; className?: string }) {
   return (
     <ul className={cn('grid grid-cols-2 gap-2 sm:grid-cols-3', className)}>
-      {hotel.amenities.map((a) => <li key={a.code} className="flex items-center gap-2 rounded-2xl bg-surface px-4 py-3 text-sm text-text"><Check className="size-4 text-success" /> {a.name}</li>)}
+      {hotel.amenities.map((a) => <li key={a.code} className="flex items-center gap-2 rounded-2xl bg-surface-2 px-4 py-3 text-sm text-text"><Check className="size-4 text-success" /> {a.name}</li>)}
     </ul>
   )
 }

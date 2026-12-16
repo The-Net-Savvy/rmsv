@@ -1,9 +1,10 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { CalendarDays, CheckCircle2, Clock, Link2Off, MapPin, Printer, ReceiptText, RotateCcw, Search, Users, XCircle } from 'lucide-react'
+import { CalendarDays, CheckCircle2, Clock, Hourglass, Link2Off, MapPin, Phone, Printer, ReceiptText, RotateCcw, Search, Users, XCircle } from 'lucide-react'
 import { Button, Card, ErrorNote, Field, Input, Modal } from '../../components/ui'
 import { Breadcrumb, LoadingSpinner } from '../../components/shared'
+import { BankDetails } from '../../components/public/BankTransfer'
 import { useAuth } from '../../lib/auth'
 import { bookingEmail, rememberBookingEmail } from '../../lib/checkout'
 import { holdApi } from '../../lib/hold'
@@ -89,7 +90,7 @@ export function BookingConfirmationPage() {
   const { user, ready } = useAuth()
   const [email, setEmail] = useState(() => bookingEmail(reference))
   const canAsk = !!email || (!!user && user.role === 'user')
-  const { data, error, isPending } = useQuery({ ...bookingQuery(reference, email), enabled: ready && canAsk })
+  const { data, error, isPending } = useQuery({ ...bookingQuery(reference, email), enabled: ready && canAsk, refetchInterval: whileWaiting })
 
   if (!ready || (canAsk && isPending)) return <div className="grid min-h-[50vh] place-items-center"><LoadingSpinner label="Loading your booking" /></div>
   if (!canAsk || error) {
@@ -151,7 +152,7 @@ export function ManageBookingPage() {
     window.addEventListener('hashchange', onHash)
     return () => window.removeEventListener('hashchange', onHash)
   }, [])
-  const { data, error, isPending, refetch } = useQuery({ ...manageQuery(token ?? ''), enabled: !!token })
+  const { data, error, isPending, refetch } = useQuery({ ...manageQuery(token ?? ''), enabled: !!token, refetchInterval: whileWaiting })
 
   if (token && isPending) return <div className="grid min-h-[50vh] place-items-center"><LoadingSpinner label="Opening your booking" /></div>
   if (!token || error) {
@@ -177,11 +178,46 @@ export function ManageBookingPage() {
   return <Confirmation booking={data!} email={null} manageToken={token} />
 }
 
+/** A bank-transfer booking waits (pending) for the hotel to see the money: look again every few seconds until then. */
+const awaitingTransfer = (b: BookingConfirmation | undefined) => b?.status === 'pending' && b.paymentMethod === 'bank_transfer'
+const whileWaiting = (q: { state: { data?: BookingConfirmation } }) => (awaitingTransfer(q.state.data) ? 5000 : false)
+
 function Confirmation({ booking: b, email, manageToken }: { booking: BookingConfirmation; email: string | null; manageToken?: string }) {
   const nights = nightsBetween(b.checkIn, b.checkOut)
   const cancelled = b.status === 'cancelled'
+  const waiting = awaitingTransfer(b)
+  // The hotel confirmed it while this page was open.
+  const wasWaiting = useRef(waiting)
+  useEffect(() => {
+    if (wasWaiting.current && b.status === 'confirmed') toast.success(`Your booking ${b.reference} is confirmed`)
+    wasWaiting.current = awaitingTransfer(b)
+  }, [b])
+  const phone = b.hotel.phone?.trim()
   return (
     <Page crumb={b.reference}>
+      {waiting ? (
+        <Card className="space-y-4 p-6 text-center sm:p-8">
+          <span className="mx-auto grid size-14 place-items-center rounded-full bg-warning-soft text-warning"><Hourglass className="size-7 animate-pulse" /></span>
+          <h1 className="text-3xl font-extrabold tracking-tight text-strong">Your booking is being processed</h1>
+          <p className="mx-auto max-w-xl text-muted">
+            Your room{b.rooms > 1 ? 's are' : ' is'} reserved. {b.hotel.name} confirms the booking within 5 minutes of your transfer arriving,
+            and this page updates by itself.
+          </p>
+          <p className="text-sm text-muted">
+            {b.references.length > 1 ? 'References' : 'Reference'}{' '}
+            <span className="font-mono text-base font-bold text-strong">{b.references.join(', ')}</span>
+            {!manageToken && <> · Keep it: with <span className="font-medium text-text">{b.guest.email}</span> it opens this booking again</>}
+          </p>
+          <div className="mx-auto max-w-md space-y-3 border-t border-border pt-4">
+            <p className="text-sm text-text">Can't wait? Feel free to call {b.hotel.name} to confirm your transfer.</p>
+            {phone
+              ? <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white hover:bg-primary-hover">
+                  <Phone className="size-4" /> Call to confirm · {phone}
+                </a>
+              : <p className="text-sm text-muted">The hotel's phone number is in your booking email.</p>}
+          </div>
+        </Card>
+      ) : (
       <Card className="space-y-2 p-6 text-center sm:p-8">
         <CheckCircle2 className={cancelled ? 'mx-auto size-11 text-muted' : 'mx-auto size-11 text-success'} />
         <h1 className="text-3xl font-extrabold tracking-tight text-strong">{cancelled ? 'This booking was cancelled' : b.status === 'completed' ? 'Thanks for staying' : 'Your booking is confirmed'}</h1>
@@ -193,6 +229,7 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
             : <> · Keep it: with <span className="font-medium text-text">{b.guest.email}</span> it opens this booking again</>)}
         </p>
       </Card>
+      )}
 
       <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_380px]">
         <div className="min-w-0 space-y-6">
@@ -256,11 +293,16 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
                   : b.paymentStatus === 'refunded' ? <><span className="font-semibold text-text">Refunded</span>: the payment was returned to your card.</>
                   : b.paymentStatus === 'partially_refunded' ? <><span className="font-semibold text-text">Partly refunded</span>: see the refund below.</>
                   : cancelled ? 'Nothing was charged.'
+                  : b.paymentMethod === 'bank_transfer'
+                    ? waiting
+                      ? <><span className="font-semibold text-text">Bank transfer</span>: send {moneyExact(b.total, b.currency)} to the account below, with your reference.</>
+                      : <><span className="font-semibold text-text">Bank transfer</span>: {moneyExact(b.total, b.currency)} to {b.hotel.name}.</>
                   : b.paymentMethod === 'pay_at_hotel'
                     ? <><span className="font-semibold text-text">Pay at the hotel</span>: nothing has been charged. You pay {b.hotel.name} in {b.currency} during your stay.</>
                     : 'Not paid yet.'}
               </p>
             </div>
+            {waiting && <BankDetails hotelName={b.hotel.name} amount={b.total} currency={b.currency} reference={b.reference} />}
             {(b.refunds ?? []).length > 0 && <Refunds booking={b} />}
           </Card>
         </aside>

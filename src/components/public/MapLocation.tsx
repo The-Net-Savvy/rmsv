@@ -37,3 +37,25 @@ export function MapLocation({ name, latitude, longitude, address }: { name: stri
     </div>
   )
 }
+
+/**
+ * A Google map of the hotel, shown straight away (the property site's Location page and home). Uses the
+ * keyless embed: the map position when the hotel has one, else its address.
+ */
+export function GoogleMap({ name, latitude, longitude, address, className }: {
+  name: string; latitude: number | null; longitude: number | null; address: string; className?: string
+}) {
+  const query = latitude != null && longitude != null ? `${Number(latitude)},${Number(longitude)}` : address || name
+  if (!query) return null
+  const src = `https://maps.google.com/maps?q=${encodeURIComponent(query)}&z=15&output=embed`
+  return (
+    <iframe title={`Map showing ${name}`} src={src} loading="lazy" referrerPolicy="no-referrer-when-downgrade"
+      className={className ?? 'aspect-[16/10] w-full rounded-[22px] border border-border'} />
+  )
+}
+
+/** Directions to the hotel in Google Maps (new tab). */
+export function directionsUrl(latitude: number | null, longitude: number | null, address: string): string | null {
+  if (latitude != null && longitude != null) return `https://www.google.com/maps/dir/?api=1&destination=${latitude},${longitude}`
+  return address ? `https://www.google.com/maps/dir/?api=1&destination=${encodeURIComponent(address)}` : null
+}

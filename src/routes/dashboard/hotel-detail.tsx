@@ -6,7 +6,7 @@ import { Link } from '@tanstack/react-router'
 import { oneUnitPerType } from '../../lib/admin-api'
 import { useAddUnit, useCreateRoomType, useUpdateRoomType } from '../../lib/admin-queries'
 import { roomsQuery } from '../../lib/queries'
-import { BED_PRESETS, type RoomTypeInput } from '../../lib/types'
+import { BED_PRESETS, SOCIAL_FIELDS, type RoomTypeInput } from '../../lib/types'
 import { Button, Card, ConfirmModal, ErrorNote, Field, Img, Input, Modal, Select, Switch, Textarea } from '../../components/ui'
 import { PlacesAddressInput, placesEnabled } from '../../components/PlacesAddressInput'
 import { Breadcrumb, ToneBadge } from '../../components/shared'
@@ -81,6 +81,7 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
     starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '', logoUrl: hotel.logoUploaded ? '' : hotel.logoUrl ?? '',
     latitude: hotel.latitude != null ? String(hotel.latitude) : '', longitude: hotel.longitude != null ? String(hotel.longitude) : '',
     placeId: hotel.placeId, formattedAddress: hotel.formattedAddress,
+    phone: hotel.phone ?? '', ...Object.fromEntries(SOCIAL_FIELDS.map(([k]) => [k, hotel[k] ?? ''])) as Record<(typeof SOCIAL_FIELDS)[number][0], string>,
   })
   const [problem, setProblem] = useState<string | null>(null)
   const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }))
@@ -95,11 +96,14 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
     if (lng !== null && (!Number.isFinite(lng) || lng < -180 || lng > 180)) return setProblem('Longitude must be a number from -180 to 180.')
     if (form.coverImage.trim() && !/^https:\/\/\S+$/.test(form.coverImage.trim())) return setProblem('The cover image must be an https:// link.')
     if (form.logoUrl.trim() && !/^https:\/\/\S+$/.test(form.logoUrl.trim())) return setProblem('The logo must be an https:// link.')
+    const badSocial = SOCIAL_FIELDS.find(([k]) => form[k].trim() && !/^https:\/\/\S+$/.test(form[k].trim()))
+    if (badSocial) return setProblem(`The ${badSocial[1]} link must start with https://`)
     const patch: HotelPatch = {
       name: form.name, description: form.description, address: form.address, city: form.city, country: form.country,
       starRating: form.starRating ? Number(form.starRating) : null, coverImage: form.coverImage.trim() || null,
       // An uploaded logo stays unless a link replaces it (LogoField uploads and removes files itself).
       ...(hotel.logoUploaded && !form.logoUrl.trim() ? {} : { logoUrl: form.logoUrl.trim() || null }), latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
+      phone: form.phone.trim() || null, ...Object.fromEntries(SOCIAL_FIELDS.map(([k]) => [k, form[k].trim() || null])),
     }
     update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Hotel details saved') })
   }
@@ -144,7 +148,18 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
           </Field>
           <Field label="Cover image URL"><Input type="url" placeholder="https://…" value={form.coverImage} onChange={(e) => set('coverImage')(e.target.value)} /></Field>
           <LogoField hotel={hotel} link={form.logoUrl} onLink={set('logoUrl')} />
+          <Field label="Phone" hint="Guests call it from your site, e.g. to confirm a bank transfer.">
+            <Input type="tel" maxLength={40} placeholder="+234 800 000 0000" value={form.phone} onChange={(e) => set('phone')(e.target.value)} />
+          </Field>
         </div>
+        <fieldset className="space-y-3">
+          <legend className="text-sm font-semibold text-strong">Social media <span className="font-normal text-muted">(shown in your site's footer)</span></legend>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {SOCIAL_FIELDS.map(([k, label]) => (
+              <Field key={k} label={label}><Input type="url" maxLength={300} placeholder="https://…" value={form[k]} onChange={(e) => set(k)(e.target.value)} /></Field>
+            ))}
+          </div>
+        </fieldset>
         {form.formattedAddress && (
           <p className="text-xs text-subtle">
             Google address: {form.formattedAddress}{form.placeId ? ' · linked to a Google place' : ''}
@@ -255,7 +270,7 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
         </fieldset>}
         {show('payments') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">How guests pay</legend>
-          <Switch label="Pay at the hotel" hint="The booking is confirmed now; the guest pays on arrival."
+          <Switch label="Bank transfer" hint="Guests reserve now and pay by bank transfer; the booking stays pending until you confirm it under Bookings."
             checked={s.acceptPayAtHotel} onChange={(v) => setS({ ...s, acceptPayAtHotel: v })} />
           <Switch label="Pay online now (Paystack)"
             hint={paystackCurrency ? 'Card payment when booking; the booking is confirmed once Paystack says it is paid.' : `Paystack can't charge ${currency}, so guests can't pay online here even when this is on.`}

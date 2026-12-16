@@ -3,7 +3,7 @@ import { Link } from '@tanstack/react-router'
 import {
   ArrowDown, ArrowRight, Ban, BedDouble, CalendarDays, ChevronLeft, ChevronRight, Clock, CreditCard, Dog, MapPin, Star, Users,
 } from 'lucide-react'
-import { Card, Img } from '../../components/ui'
+import { Img } from '../../components/ui'
 import { WishlistButton } from '../../components/public/HotelCard'
 import { AvailabilityBadge, sleeps } from '../../components/public/RoomType'
 import { usePropertySite } from '../../lib/property-site'
@@ -11,8 +11,8 @@ import { IMG } from '../../lib/seed'
 import { guestsLabel, nightsLabel, stayFromSearch, staySearch, type StaySearch } from '../../lib/search'
 import type { PublicRoomType, Stay } from '../../lib/types'
 import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
-import { Amenities, Extras, GoodToKnow, HotelMap, Reviews, StayPicker, type HotelDetail } from './hotel'
-import { addressOf, heading, hotelPhotos, wrap } from './property-pages'
+import { Amenities, Extras, GoodToKnow, Reviews, StayPicker, type HotelDetail } from './hotel'
+import { addressOf, heading, hotelPhotos, LocationBlock, wrap } from './property-pages'
 
 const small = (src: string) => src.replace('w=1200', 'w=800')
 const section = 'pt-14 sm:pt-16'
@@ -58,7 +58,10 @@ export function PropertyHome({ hotel, search, home }: { hotel: HotelDetail; sear
       {home ? (
         <>
           {hotel.reviews.length > 0 && <ReviewsPreview hotel={hotel} />}
-          <LocationPreview hotel={hotel} />
+          <section className={cn(wrap, section, 'space-y-6')}>
+            <SectionHead title="Where to find us" text={addressOf(hotel)} to="/location" more="Map and directions" />
+            <LocationBlock hotel={hotel} photo={photos[photos.length - 1] ?? photos[0]} />
+          </section>
         </>
       ) : (
         <>
@@ -87,7 +90,7 @@ export function PropertyHome({ hotel, search, home }: { hotel: HotelDetail; sear
               </div>
               <WishlistButton hotelId={hotel.id} hotelName={hotel.name} className="size-12 bg-surface text-text shadow-card hover:bg-surface-2" />
             </div>
-            <Card className="overflow-hidden rounded-[28px] p-3"><HotelMap hotel={hotel} /></Card>
+            <LocationBlock hotel={hotel} photo={photos[photos.length - 1] ?? photos[0]} />
           </section>
         </>
       )}
@@ -151,7 +154,8 @@ function Hero({ hotel, photos, roomPhotos, from, home, links }: { hotel: HotelDe
               {hotel.starRating && <span className="tracking-normal text-warning" aria-label={`${hotel.starRating} star hotel`}>{'★'.repeat(hotel.starRating)}</span>}
             </p>
             <h1 className="mt-4 text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl lg:text-7xl">{hotel.name}</h1>
-            <p className="mt-5 inline-flex items-center gap-2 text-base text-white/90 sm:text-lg"><MapPin className="size-5" />{[hotel.city, hotel.country].filter(Boolean).join(', ')}</p>
+            <p className="mt-5 line-clamp-2 max-w-xl text-base leading-relaxed text-white/90 sm:text-lg">{tagline(hotel)}</p>
+            <p className="mt-4 inline-flex items-center gap-2 text-base text-white/90 sm:text-lg"><MapPin className="size-5" />{[hotel.city, hotel.country].filter(Boolean).join(', ')}</p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <Go to={links.rooms} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-lg hover:bg-primary-hover">
                 Book a room <ArrowRight className="size-4" />
@@ -187,6 +191,14 @@ function Hero({ hotel, photos, roomPhotos, from, home, links }: { hotel: HotelDe
       </div>
     </section>
   )
+}
+
+/** Two lines under the hotel's name: its own description, or a welcome built from what we know. */
+function tagline(hotel: HotelDetail): string {
+  const own = hotel.description?.trim()
+  if (own) return own
+  const stars = hotel.starRating ? `${hotel.starRating}-star ` : ''
+  return `A ${stars}stay in ${hotel.city || 'the city'}, with comfortable rooms and a team that looks after you. Book direct for our best rates.`
 }
 
 /** One line of facts under the hero: rating, check-in, pets, rooms. */
@@ -302,7 +314,7 @@ function Gallery({ hotel, photos, links }: { hotel: HotelDetail; photos: string[
 
 /** Three steps; the middle one stands out with a photo in its corner. */
 function HowItWorks({ photo, links }: { photo: string; links: Links }) {
-  const side = 'flex flex-col justify-end gap-5 rounded-[28px] bg-surface p-7 lg:min-h-56'
+  const side = 'flex flex-col justify-end gap-5 rounded-[28px] bg-surface-2 p-7 lg:min-h-56'
   const icon = 'grid size-12 place-items-center rounded-full bg-bg text-primary shadow-card'
   return (
     <section className={cn(wrap, section)}>
@@ -352,7 +364,7 @@ function Story({ hotel, photos, from, links }: { hotel: HotelDetail; photos: str
           <p className={cn(big, 'text-primary')}>{place}</p>
           {hotel.description && <p className="line-clamp-3 max-w-lg text-sm leading-relaxed text-muted">{hotel.description}</p>}
           <div className="mt-2 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)]">
-            <div className="flex items-center gap-3 rounded-[22px] bg-surface px-6 py-4">
+            <div className="flex items-center gap-3 rounded-[22px] bg-surface-2 px-6 py-4">
               {from != null ? (
                 <>
                   <span className="text-2xl font-bold text-primary">{money(from, hotel.currency)}</span>
@@ -386,24 +398,6 @@ function ReviewsPreview({ hotel }: { hotel: HotelDetail }) {
           </li>
         ))}
       </ul>
-    </section>
-  )
-}
-
-/** Where the hotel is, with a link to the Location page and its map. */
-function LocationPreview({ hotel }: { hotel: HotelDetail }) {
-  return (
-    <section className={cn(wrap, section)}>
-      <Link to="/location" className="group flex flex-wrap items-center justify-between gap-4 rounded-[28px] bg-surface p-6 shadow-card hover:shadow-lg sm:p-8">
-        <span className="flex items-center gap-4">
-          <span className="grid size-14 shrink-0 place-items-center rounded-full bg-primary-soft text-primary"><MapPin className="size-6" /></span>
-          <span>
-            <span className="block text-xl font-semibold text-strong">Where to find us</span>
-            <span className="mt-1 block text-sm text-muted">{addressOf(hotel)}</span>
-          </span>
-        </span>
-        <span className="inline-flex items-center gap-2 text-sm font-semibold text-primary">Map and directions <ArrowRight className="size-4 transition group-hover:translate-x-1" /></span>
-      </Link>
     </section>
   )
 }

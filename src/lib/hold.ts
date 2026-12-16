@@ -296,18 +296,22 @@ async function demoPrepare(group: string, req: CheckoutRequest, allowEnded = fal
   return { rows, hold, room, user, name, email, phone, requests, price }
 }
 
-/** The hold becomes desk bookings and a confirmation (pay at the hotel, or paid online). */
+/**
+ * The hold becomes desk bookings: confirmed when paid online; pending (rooms kept) for a bank transfer, until staff
+ * confirm it at the desk (demoDeskConfirmed), as complete_checkout does.
+ */
 function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare>>, method: PaymentMethod): BookingConfirmation {
   const { rows, hold, room, user, name, email, phone, requests, price } = prep
   const settings = room.hotel.settings
   const paid = method === 'online'
+  const transfer = method === 'bank_transfer'
   const data: BookingConfirmation = {
-    reference: hold.references[0]!, references: hold.references, status: 'confirmed', paymentStatus: paid ? 'paid' : 'unpaid', paymentMethod: method,
-    confirmedAt: new Date().toISOString(),
+    reference: hold.references[0]!, references: hold.references, status: transfer ? 'pending' : 'confirmed', paymentStatus: paid ? 'paid' : 'unpaid', paymentMethod: method,
+    confirmedAt: transfer ? '' : new Date().toISOString(),
     hotel: {
       id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, address: '', city: room.hotel.city, country: room.hotel.country,
       coverImage: room.hotel.coverImage, checkInTime: settings?.checkInTime ?? null, checkOutTime: settings?.checkOutTime ?? null,
-      cancellationPolicy: settings?.cancellationPolicy ?? '',
+      cancellationPolicy: settings?.cancellationPolicy ?? '', phone: null,
     },
     roomType: { id: room.id, name: room.name },
     checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults, children: hold.children, childAges: hold.childAges,
@@ -326,17 +330,24 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
   }
   for (const r of rows) {
     const bookingId = uid()
-    logDemoStatus(bookingId, null, 'confirmed', 'guest', null)
+    logDemoStatus(bookingId, null, transfer ? 'pending' : 'confirmed', 'guest', null)
     db.bookings.push({
-      id: bookingId, reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: 'confirmed',
+      id: bookingId, reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: transfer ? 'pending' : 'confirmed',
       total: price.total / rows.length, currency: price.currency, paymentStatus: data.paymentStatus, paymentMethod: method,
-      notes: [paid ? 'Paid online' : 'Booked online, pay at the hotel', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
+      notes: [paid ? 'Paid online' : 'Booked online, bank transfer: confirm when it arrives', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
     })
   }
   localDb.save(db)
   writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
   writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
   const stay = stayLabel(data.checkIn, data.checkOut)
+  if (transfer) {
+    const pending = { kind: 'booking_pending' as const, hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.pending', dedupeKey: `booking_pending:${group}` }
+    demoNotifyGuest(user?.id, { ...pending, title: 'Booking received', body: `${data.hotel.name}, ${stay} (${data.reference}): the hotel is confirming your bank transfer.`, link: `/booking/${data.reference}`, suppressToast: true })
+    demoNotifyStaff({ ...pending, title: 'Bank transfer to confirm', link: '/dashboard/bookings',
+      body: `${name} booked ${rows.length} room${rows.length === 1 ? '' : 's'} at ${data.hotel.name}, ${stay} (${data.reference}). Confirm the booking once the transfer arrives.` })
+    return { ...data, refunds: [], cancellation: demoTerms(data) }
+  }
   const confirmed = { kind: 'booking_confirmed' as const, hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.confirmed', dedupeKey: `booking_confirmed:${group}` }
   // The checkout page already shows the confirmation: no toast for the guest.
   demoNotifyGuest(user?.id, { ...confirmed, title: 'Booking confirmed', body: `${data.hotel.name}, ${stay} (${data.reference}).`, link: `/booking/${data.reference}`, suppressToast: true })
@@ -347,6 +358,21 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
     paid ? `Paid online: ${data.total} ${data.currency}.` : `Total ${data.total} ${data.currency}, paid at the hotel.`,
   ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
   return { ...data, refunds: [], cancellation: demoTerms(data) }
+}
+
+/** Staff confirmed a pending bank-transfer booking at the desk (demo): the guest's page and notifications follow. */
+export function demoDeskConfirmed(reference: string) {
+  const found = readDemoConfirmations().find((c) => c.data.references.includes(reference) && c.data.status === 'pending')
+  if (!found) return
+  const data: BookingConfirmation = { ...found.data, status: 'confirmed', confirmedAt: new Date().toISOString() }
+  writeDemoConfirmations(readDemoConfirmations().map((c) => (c.group === found.group ? { ...c, data } : c)))
+  const stay = stayLabel(data.checkIn, data.checkOut)
+  demoNotifyGuest(found.userId ?? undefined, { kind: 'booking_confirmed', hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.confirmed',
+    dedupeKey: `booking_confirmed:${found.group}`, title: 'Booking confirmed', body: `${data.hotel.name}, ${stay} (${data.reference}).`, link: `/booking/${data.reference}` })
+  logDemoEmail(data.guest.email, `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
+    `Hi ${data.guest.name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
+    `Total ${data.total} ${data.currency}, by bank transfer.`,
+  ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
 }
 
 /** The guest cancels (demo): whole group, refund by the hotel's policy, as app.guest_cancel does. */
@@ -454,7 +480,7 @@ const localHolds: HoldApi = {
     if (!demoPaymentOptions(prep.hold.hotel.id).payAtHotel) {
       throw new ApiRequestError(409, `${prep.hold.hotel.name} takes online payment only: choose Pay now`)
     }
-    return demoFinalize(group, prep, 'pay_at_hotel')
+    return demoFinalize(group, prep, 'bank_transfer')
   },
 
   // The main admin can switch Pay now off for the whole platform (Settings).
@@ -463,14 +489,14 @@ const localHolds: HoldApi = {
   async startPayment(group, req) {
     const done = demoDone(group)
     if (done) return { alreadyConfirmed: true, booking: done.data }
-    if (readDemoSettings().onlinePayments === 'off') throw new ApiRequestError(409, 'Online payment is switched off for now: choose pay at the hotel')
+    if (readDemoSettings().onlinePayments === 'off') throw new ApiRequestError(409, 'Online payment is switched off for now: choose bank transfer')
     const prep = await demoPrepare(group, req)
     const { hotel } = prep.hold
     if (!demoPaymentOptions(hotel.id).online) {
       const currency = hotel.currency ?? 'USD'
       throw new ApiRequestError(409, (PAYSTACK_CURRENCIES as readonly string[]).includes(currency)
-        ? `${hotel.name} isn't taking online payment right now: choose Pay at the hotel`
-        : `${hotel.name} can't be paid online in ${currency}: choose Pay at the hotel`)
+        ? `${hotel.name} isn't taking online payment right now: choose Bank transfer`
+        : `${hotel.name} can't be paid online in ${currency}: choose Bank transfer`)
     }
     const payments = readDemoPayments()
     const open = payments.find((p) => p.group === group && p.status === 'initialized')

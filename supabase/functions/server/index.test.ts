@@ -256,7 +256,7 @@ Deno.test('pay now validates the request, and says so when Paystack is not set u
   Deno.env.delete('PAYSTACK_ALLOW_UNVERIFIED_DEV')
   const res = await post(good)
   assertEquals(res.status, 503)
-  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.' })
+  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Bank transfer.' })
 })
 
 Deno.test('payment verify validates the reference and the outcome', async () => {

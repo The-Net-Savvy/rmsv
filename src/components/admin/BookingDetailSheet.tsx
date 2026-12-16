@@ -68,7 +68,7 @@ function Detail({ b }: { b: BookingDetail }) {
         <ToneBadge tone={b.paymentStatus === 'paid' ? 'success' : b.paymentStatus === 'refunded' ? 'neutral' : 'warning'}>
           {b.paymentStatus === 'paid' ? 'Paid' : b.paymentStatus === 'refunded' ? 'Refunded' : 'To collect'}
         </ToneBadge>
-        <ToneBadge tone="neutral" dot={false}>{b.paymentMethod === 'online' ? 'Paid online' : 'Pay at the hotel'}</ToneBadge>
+        <ToneBadge tone="neutral" dot={false}>{b.paymentMethod === 'online' ? 'Paid online' : b.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Pay at the hotel'}</ToneBadge>
       </div>
 
       <div className="mt-5 flex items-center gap-3 rounded-2xl bg-surface-2 p-4">
