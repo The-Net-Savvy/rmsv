@@ -28,6 +28,9 @@ export interface ContentApi {
   uploadPhoto(roomTypeId: string, file: File, alt?: string): Promise<RoomPhoto>
   movePhoto(id: string, sortOrder: number): Promise<RoomPhoto>
   deletePhoto(id: string): Promise<void>
+  /** The hotel's own logo as a file (PNG, JPEG, WebP or AVIF, at most 2 MB); it replaces a logo link. */
+  uploadLogo(hotelId: string, file: File): Promise<HotelLogo>
+  removeLogo(hotelId: string): Promise<void>
   listLookups(): Promise<LookupList[]>
   createLookupItem(listCode: string, input: LookupItemInput & { label: string }): Promise<LookupItem>
   updateLookupItem(id: string, patch: LookupItemInput): Promise<LookupItem>
@@ -341,15 +344,25 @@ function findHotel(db: ContentDb, id: string) {
   return h
 }
 
-/** Shrink an uploaded photo so the demo's localStorage can hold a few of them. */
-async function downscale(file: File, max = 1200): Promise<string> {
+export interface HotelLogo { logoUrl: string | null; logoUploaded: boolean }
+
+const LOGO_MAX_BYTES = 2 * 1024 * 1024
+
+export function checkLogo(file: File): string | null {
+  if (!PHOTO_TYPES.includes(file.type)) return `${file.name} is not a PNG, JPEG, WebP or AVIF image.`
+  if (file.size > LOGO_MAX_BYTES) return `${file.name} is ${(file.size / 1048576).toFixed(1)} MB; a logo can be at most 2 MB.`
+  return null
+}
+
+/** Shrink an uploaded photo so the demo's localStorage can hold a few of them (PNG keeps a logo's transparency). */
+async function downscale(file: File, max = 1200, type: 'image/jpeg' | 'image/png' = 'image/jpeg'): Promise<string> {
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error(`${file.name} could not be read as an image.`) })
   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
   const canvas = document.createElement('canvas')
   canvas.width = Math.round(bitmap.width * scale)
   canvas.height = Math.round(bitmap.height * scale)
   canvas.getContext('2d')!.drawImage(bitmap, 0, 0, canvas.width, canvas.height)
-  return canvas.toDataURL('image/jpeg', 0.8)
+  return canvas.toDataURL(type, 0.8)
 }
 
 function editRoomGallery(roomId: string, fn: (gallery: string[]) => string[]) {
@@ -394,7 +407,10 @@ const localContent: ContentApi = {
       }
     }
     if (patch.logoUrl && !/^https:\/\/\S+$/.test(patch.logoUrl)) throw new Error('The logo must be an https:// link.')
+    // As the server: a link replaces an uploaded logo; null only clears a link.
     const next = { ...h, ...patch }
+    if (patch.logoUrl) next.logoUploaded = false
+    else if (patch.logoUrl === null && h.logoUploaded) next.logoUrl = h.logoUrl
     if (patch.currency !== undefined && patch.currency !== h.currency) {
       if (!/^[A-Z]{3}$/.test(patch.currency)) throw new Error('Choose a 3-letter currency code like USD or NGN.')
       // As in the database: prices already quoted stay true, so the currency is locked while stays are live.
@@ -508,6 +524,29 @@ const localContent: ContentApi = {
       if (index >= g.length) throw new Error('Photo not found')
       return g.filter((_, i) => i !== index)
     })
+    await latency(null)
+  },
+  async uploadLogo(hotelId, file) {
+    const problem = checkLogo(file)
+    if (problem) throw new Error(problem)
+    const url = await downscale(file, 400, 'image/png')
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    Object.assign(h, { logoUrl: url, logoUploaded: true })
+    try {
+      saveContent(db)
+    } catch (err) {
+      if ((err as Error).name === 'QuotaExceededError') throw new Error("This browser's demo storage is full. Delete a photo first, or reset the demo data.")
+      throw err
+    }
+    return latency({ logoUrl: url, logoUploaded: true })
+  },
+  async removeLogo(hotelId) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    if (!h.logoUploaded) throw new Error('This hotel has no uploaded logo.')
+    Object.assign(h, { logoUrl: null, logoUploaded: false })
+    saveContent(db)
     await latency(null)
   },
   async listLookups() { return latency(loadContent().lookups) },
@@ -650,6 +689,16 @@ const supabaseContent: ContentApi = {
   },
   movePhoto: (id, sortOrder) => call(`/admin/room-images/${id}`, 'PATCH', { sortOrder }),
   deletePhoto: (id) => call(`/admin/room-images/${id}`, 'DELETE'),
+  async uploadLogo(hotelId, file) {
+    const problem = checkLogo(file)
+    if (problem) throw new Error(problem)
+    const form = new FormData()
+    form.append('file', file)
+    const token = await staffAuth.token()
+    if (!token) throw new ApiRequestError(401, 'Your staff session has expired. Sign in again.')
+    return fetchAPI(`/admin/hotels/${hotelId}/logo`, { method: 'POST', form, token })
+  },
+  removeLogo: (hotelId) => call(`/admin/hotels/${hotelId}/logo`, 'DELETE'),
   async listLookups() { return (await call<{ items: LookupList[] }>('/lookups')).items },
   createLookupItem: (list, input) => call(`/admin/lookups/${list}/items`, 'POST', input),
   updateLookupItem: (id, patch) => call(`/admin/lookup-items/${id}`, 'PATCH', patch),

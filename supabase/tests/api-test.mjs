@@ -958,6 +958,41 @@ check('… GET /admin/hotels/:id returns it', r.status === 200 && r.json.logoUrl
 r = await call('/site/eko-bay-suites')
 check('… and the property site shows it', r.json?.logoUrl === 'https://img.example.com/eko.png', show(r))
 await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { logoUrl: null } })
+{
+  // An uploaded logo: a file in the hotel's own folder of the room-images bucket, shown at its public address.
+  const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64')
+  const logoForm = (type = 'image/png', bytes = png) => { const f = new FormData(); f.append('file', new Blob([bytes], { type }), 'logo.png'); return f }
+  const logoAt = new RegExp(`/storage/v1/object/public/room-images/${eko188?.id}/logo/[0-9a-f-]{36}\\.png$`)
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'POST', token: adminToken, body: logoForm('image/svg+xml', Buffer.from('<svg/>')) })
+  check('POST /admin/hotels/:id/logo refuses an SVG → 415', isErr(r, 415, /PNG/), show(r))
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'POST', token: guestToken, body: logoForm() })
+  check('… and a guest → 403', r.status === 403, show(r))
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'POST', token: adminToken, body: logoForm() })
+  const logo1 = r.json?.logoUrl
+  check('POST /admin/hotels/:id/logo uploads the hotel\'s logo (201) to a public address', r.status === 201 && logoAt.test(logo1 ?? '') && r.json.logoUploaded === true, show(r))
+  if (logo1) check('… which serves the image', (await fetch(logo1)).status === 200)
+  r = await call('/site/eko-bay-suites')
+  check('… the property site shows it (never the private path)', r.json?.logoUrl === logo1 && !('logoPath' in r.json)
+    && r.json.properties.find((p) => p.slug === 'eko-bay-suites')?.logoUrl === logo1, show(r))
+  r = await call(`/admin/hotels/${eko188?.id}`, { token: adminToken })
+  check('… GET /admin/hotels/:id says it is an uploaded file', r.json?.logoUrl === logo1 && r.json.logoUploaded === true && !('logoPath' in r.json), show(r))
+  r = await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { logoUrl: null, name: r.json?.name } })
+  check('… saving the details without a link keeps the uploaded logo', r.status === 200 && r.json.logoUrl === logo1, show(r))
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'POST', token: adminToken, body: logoForm() })
+  const logo2 = r.json?.logoUrl
+  check('… uploading again replaces it', r.status === 201 && logoAt.test(logo2 ?? '') && logo2 !== logo1, show(r))
+  if (logo1) check('… and removes the old file', (await fetch(logo1)).status >= 400)
+  r = await call(`/admin/hotels/${eko188?.id}`, { method: 'PATCH', token: adminToken, json: { logoUrl: 'https://img.example.com/eko.png' } })
+  check('… a logo link replaces the uploaded file', r.status === 200 && r.json.logoUrl === 'https://img.example.com/eko.png' && r.json.logoUploaded === false, show(r))
+  if (logo2) check('… and removes it', (await fetch(logo2)).status >= 400)
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/hotels/:id/logo with no uploaded file → 404', r.status === 404, show(r))
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'POST', token: adminToken, body: logoForm() })
+  r = await call(`/admin/hotels/${eko188?.id}/logo`, { method: 'DELETE', token: adminToken })
+  check('DELETE /admin/hotels/:id/logo removes the uploaded logo (204)', r.status === 204, show(r))
+  r = await call('/site/eko-bay-suites')
+  check('… and the site shows the hotel\'s name again', r.json?.logoUrl === null, show(r))
+}
 r = await call('/hotels/eko-bay-suites')
 check('18.8 … and guests can book it again', r.status === 200, show(r))
 // Suspending un-features a hotel (reactivating doesn't feature it again): put the seed back.

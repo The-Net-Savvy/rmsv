@@ -133,7 +133,9 @@ plain text input). Never block a page because a key is missing.
   `usePropertySite()` (`lib/property-site.ts`) feeds `useSite()` (hotel name and logo, no promo), the nav (several →
   Hotels, one → Rooms at `/#rooms`) and its own footer. `site.hotelPages`: the hotels list, compare and wishlist serve
   the organization's hotels there, and sister hotels' pages stay on the site. No Roomsville branding or links off the
-  site there. Locally `{slug}.localhost` opens the property even with no root domain.
+  site there. Locally `{slug}.localhost` opens the property even with no root domain. A logo is a link or an uploaded
+  file, never both (`hotels.logo_path` = `{hotel}/logo/<uuid>.<ext>` in `room-images`, `POST`/`DELETE /admin/hotels/:id/logo`);
+  the server turns the path into an address (`logoAddress`) and never sends the path to the public site.
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

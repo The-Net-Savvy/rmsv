@@ -400,8 +400,10 @@ export interface ContentHotel {
   country: string
   starRating: number | null
   coverImage: string | null
-  /** The hotel's own logo on its booking site (https link); null = its name. */
+  /** The hotel's own logo on its booking site (an https link or its uploaded file's address); null = its name. */
   logoUrl?: string | null
+  /** The logo is an uploaded file (remove it with removeLogo) rather than a link. */
+  logoUploaded?: boolean
   isActive: boolean
   isFeatured: boolean
   /** ISO 4217: every price at this hotel is in it. Only the main admin changes it. */

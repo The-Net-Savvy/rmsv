@@ -10,10 +10,10 @@ import { BED_PRESETS, type RoomTypeInput } from '../../lib/types'
 import { Button, Card, ConfirmModal, ErrorNote, Field, Img, Input, Modal, Select, Switch, Textarea } from '../../components/ui'
 import { PlacesAddressInput, placesEnabled } from '../../components/PlacesAddressInput'
 import { Breadcrumb, ToneBadge } from '../../components/shared'
-import { checkPhoto } from '../../lib/content-api'
+import { checkLogo, checkPhoto } from '../../lib/content-api'
 import {
   hotelQuery, lookupsQuery, useCreateService, useDeletePhoto, useDeleteService, useMovePhoto, useUpdateHotel, useUpdateService,
-  useUpdateSettings, useUploadPhoto,
+  useRemoveLogo, useUpdateSettings, useUploadLogo, useUploadPhoto,
 } from '../../lib/content-queries'
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
@@ -78,7 +78,7 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
   const update = useUpdateHotel()
   const [form, setForm] = useState({
     name: hotel.name, description: hotel.description, address: hotel.address, city: hotel.city, country: hotel.country,
-    starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '', logoUrl: hotel.logoUrl ?? '',
+    starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '', logoUrl: hotel.logoUploaded ? '' : hotel.logoUrl ?? '',
     latitude: hotel.latitude != null ? String(hotel.latitude) : '', longitude: hotel.longitude != null ? String(hotel.longitude) : '',
     placeId: hotel.placeId, formattedAddress: hotel.formattedAddress,
   })
@@ -98,7 +98,8 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
     const patch: HotelPatch = {
       name: form.name, description: form.description, address: form.address, city: form.city, country: form.country,
       starRating: form.starRating ? Number(form.starRating) : null, coverImage: form.coverImage.trim() || null,
-      logoUrl: form.logoUrl.trim() || null, latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
+      // An uploaded logo stays unless a link replaces it (LogoField uploads and removes files itself).
+      ...(hotel.logoUploaded && !form.logoUrl.trim() ? {} : { logoUrl: form.logoUrl.trim() || null }), latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
     }
     update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Hotel details saved') })
   }
@@ -142,14 +143,7 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
             </Select>
           </Field>
           <Field label="Cover image URL"><Input type="url" placeholder="https://…" value={form.coverImage} onChange={(e) => set('coverImage')(e.target.value)} /></Field>
-          <Field label="Logo URL" hint="Shown on this property's booking site. Leave empty to show its name instead.">
-            <div className="flex items-center gap-3">
-              <Input type="url" placeholder="https://…/logo.png" value={form.logoUrl} onChange={(e) => set('logoUrl')(e.target.value)} />
-              {/^https:\/\/\S+$/.test(form.logoUrl.trim()) && (
-                <img src={form.logoUrl.trim()} alt="Logo preview" className="h-10 w-auto max-w-28 shrink-0 rounded-lg border border-border bg-surface-2 object-contain p-1" />
-              )}
-            </div>
-          </Field>
+          <LogoField hotel={hotel} link={form.logoUrl} onLink={set('logoUrl')} />
         </div>
         {form.formattedAddress && (
           <p className="text-xs text-subtle">
@@ -409,6 +403,49 @@ function PhotosCard({ roomTypes, currency }: { roomTypes: ContentRoomType[]; cur
         <div className="space-y-6">{roomTypes.map((t) => <RoomTypePhotos key={t.id} type={t} currency={currency} />)}</div>
       )}
     </Card>
+  )
+}
+
+/** The hotel's logo on its booking site: an uploaded file (Upload / Replace / Remove) or an https link. */
+function LogoField({ hotel, link, onLink }: { hotel: ContentHotelDetail; link: string; onLink: (v: string) => void }) {
+  const upload = useUploadLogo()
+  const remove = useRemoveLogo()
+  const input = useRef<HTMLInputElement>(null)
+  const uploaded = hotel.logoUploaded && hotel.logoUrl
+  const preview = uploaded ? hotel.logoUrl : /^https:\/\/\S+$/.test(link.trim()) ? link.trim() : null
+
+  function onFile(file: File | undefined) {
+    if (input.current) input.current.value = ''
+    if (!file) return
+    const problem = checkLogo(file)
+    if (problem) return toast.error(problem)
+    upload.mutate({ hotelId: hotel.id, file }, {
+      onSuccess: () => { onLink(''); toast.success('Logo uploaded') },
+      onError: (err) => toast.fromError(err, 'Could not upload the logo'),
+    })
+  }
+
+  return (
+    <Field label="Logo" hint={uploaded
+      ? 'Shown on this property\'s booking site. Pasting a link instead replaces this file.'
+      : 'Upload a PNG, JPEG, WebP or AVIF (at most 2 MB), or paste an https link. Leave empty to show the name instead.'}>
+      <div className="flex items-center gap-2">
+        {preview && (
+          <img src={preview} alt={`${hotel.name} logo`} className="h-10 w-auto max-w-28 shrink-0 rounded-lg border border-border bg-surface-2 object-contain p-1" />
+        )}
+        <Input type="url" placeholder={uploaded ? 'Uploaded file' : 'https://…/logo.png'} value={link} onChange={(e) => onLink(e.target.value)} aria-label="Logo link" />
+        <input ref={input} type="file" accept="image/png,image/jpeg,image/webp,image/avif" hidden onChange={(e) => onFile(e.target.files?.[0])} />
+        <Button type="button" size="sm" variant="outline" loading={upload.isPending} onClick={() => input.current?.click()}>
+          <Upload className="size-4" /> {uploaded ? 'Replace' : 'Upload'}
+        </Button>
+        {uploaded && (
+          <Button type="button" size="sm" variant="ghost" aria-label="Remove logo" loading={remove.isPending}
+            onClick={() => remove.mutate(hotel.id, { onSuccess: () => toast.success('Logo removed'), onError: (err) => toast.fromError(err) })}>
+            <Trash2 className="size-4" />
+          </Button>
+        )}
+      </div>
+    </Field>
   )
 }
 

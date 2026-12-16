@@ -2312,7 +2312,7 @@ w186 = await site186('anon', '  Harbour-House-Valletta ')
 check('… case and spaces are ignored', w186.ok && w186.rows[0].s?.slug === 'harbour-house-valletta', JSON.stringify(w186))
 w186 = await site186('anon', 'sunrise-lekki')
 check('… and it reveals nothing else (slug, name, status, since 18.10 whether its trial locked it, and its logo and live sister properties)',
-  w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,logo_url,name,properties,slug,status', JSON.stringify(w186))
+  w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,logo_path,logo_url,name,properties,slug,status', JSON.stringify(w186))
 check('… a property still being set up lists no sister properties (only live ones are listed)', w186.ok && w186.rows[0].s.properties.length === 0, JSON.stringify(w186))
 
 // The property site: the hotel's own logo, and the organization's live properties for its Hotels/Rooms link.
@@ -2321,7 +2321,7 @@ const live186 = (await one(`select count(*)::int n from hotels h where organizat
 w186 = await site186('anon', 'harbour-house-valletta')
 const props186 = w186.rows[0].s.properties
 check('site_status lists the live properties of the same organization, by name, with slug, name and logo', props186.length === live186 && live186 > 1
-  && props186.some((p) => p.slug === 'harbour-house-valletta') && props186.every((p) => Object.keys(p).sort().join() === 'logo_url,name,slug')
+  && props186.some((p) => p.slug === 'harbour-house-valletta') && props186.every((p) => Object.keys(p).sort().join() === 'logo_path,logo_url,name,slug')
   && props186.map((p) => p.name).join('|') === [...props186.map((p) => p.name)].sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).join('|'), JSON.stringify(props186))
 check('… never an inactive one or another organization\'s', !props186.some((p) => p.slug === 'sunrise-lekki')
   && (await one(`select count(*)::int n from hotels where slug = any($1) and not is_active`, [props186.map((p) => p.slug)])).n === 0)
@@ -2337,6 +2337,32 @@ w186 = await site186('anon', 'harbour-house-valletta')
 check('… and its site shows it', w186.rows[0].s.logo_url === 'https://img.example.com/valletta.png'
   && w186.rows[0].s.properties.find((p) => p.slug === 'harbour-house-valletta')?.logo_url === 'https://img.example.com/valletta.png', JSON.stringify(w186))
 await db.query(`update hotels set logo_url = null where id = $1`, [valletta.id])
+
+// An uploaded logo: a file in the hotel's own folder of the room-images bucket (<hotel>/logo/<uuid>.<ext>).
+const file186 = `${hotel184}/logo/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png`
+logo186 = await attempt('authenticated', owner184, `insert into storage.objects (bucket_id, name) values ('room-images', $1)`, [file186])
+check('the owner uploads a logo file into their hotel\'s folder', logo186.ok, logo186.message)
+logo186 = await attempt('authenticated', owner184, `insert into storage.objects (bucket_id, name) values ('room-images', $1)`,
+  [`${valletta.id}/logo/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png`])
+check('… never into another organization\'s hotel folder', !logo186.ok, JSON.stringify(logo186))
+logo186 = await attempt('authenticated', owner184, `update hotels set logo_url = 'https://img.example.com/x.png', logo_path = $2 where id = $1`, [hotel184, file186])
+check('… and a hotel has one logo: a link or a file, never both', !logo186.ok && logo186.code === '23514', JSON.stringify(logo186))
+logo186 = await attempt('authenticated', owner184, `update hotels set logo_url = null, logo_path = $2 where id = $1 returning logo_path`, [hotel184, file186])
+check('the owner sets the uploaded file as the logo', logo186.ok && logo186.rows[0]?.logo_path === file186, JSON.stringify(logo186))
+for (const [why, path] of [
+  ['another hotel\'s folder', `${valletta.id}/logo/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png`],
+  ['a room photo folder', `${hotel184}/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.png`],
+  ['an SVG', `${hotel184}/logo/0b5c3f3e-9a6b-4f1c-8d2e-1a2b3c4d5e6f.svg`],
+  ['a climb out of the folder', `${hotel184}/logo/../../x.png`],
+]) {
+  logo186 = await attempt('postgres', null, `update hotels set logo_path = $2 where id = $1`, [hotel184, path])
+  check(`… the path must be <hotel>/logo/<uuid>.<png|jpg|webp|avif>: not ${why}`, !logo186.ok && logo186.code === '23514', JSON.stringify(logo186))
+}
+await db.query(`update hotels set logo_url = null, logo_path = $2 where id = $1`, [hotel184, file186])
+w186 = await site186('anon', 'sunrise-lekki')
+check('… site_status gives the file\'s path for the server to turn into an address', w186.rows[0].s?.logo_path === file186
+  && w186.rows[0].s.logo_url === null, JSON.stringify(w186))
+await db.query(`update hotels set logo_path = null where id = $1`, [hotel184])
 
 check('owner sign-up is open by default (owner_signup = "on")', (await one(`select value #>> '{}' v from app_config where key = 'owner_signup'`))?.v === 'on')
 w186 = await attempt('postgres', null, `update app_config set value = '"maybe"' where key = 'owner_signup'`)
