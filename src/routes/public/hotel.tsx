@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
-import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
+import { useNavigate, useParams, useSearch } from '@tanstack/react-router'
 import { Baby, Ban, Check, Cigarette, Clock, Dog, MapPin, Receipt, Search, Star } from 'lucide-react'
 import { Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
@@ -10,15 +10,20 @@ import { RatingSummary } from '../../components/public/RatingSummary'
 import { RoomDetailModal, RoomTypeCard } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
 import { publicHotelQuery } from '../../lib/public-queries'
-import { usePropertySite } from '../../lib/property-site'
+import { site as tenant } from '../../lib/tenant'
 import { IMG } from '../../lib/seed'
 import { DEFAULT_PARTY, guestsLabel, nightsLabel, stayFromSearch, staySearch, stayProblem, type StaySearch } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type PublicRoomType } from '../../lib/types'
-import { fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
+import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
+import type { publicApi } from '../../lib/public-api'
+import { PropertyHome } from './property-home'
+
+export type HotelDetail = Awaited<ReturnType<typeof publicApi.getHotel>>
 
 /**
  * A hotel's page: /hotels/$slug in the catalogue, or (`home`, Stage 18.6) the home page of the property's own
- * site, {slug}.<root>. Either way the stay is in the URL's search.
+ * site, {slug}.<root>. Either way the stay is in the URL's search. On a property's own site every hotel page
+ * (its home and its sister hotels') uses the property design (`PropertyHome`).
  */
 export function HotelPage({ slug: home }: { slug?: string } = {}) {
   const params = useParams({ strict: false }) as { slug?: string }
@@ -26,29 +31,21 @@ export function HotelPage({ slug: home }: { slug?: string } = {}) {
   const search = useSearch({ strict: false }) as StaySearch
   const stay = stayFromSearch(search)
   const { data: hotel } = useSuspenseQuery(publicHotelQuery(slug, stay))
+  if (tenant.kind === 'property') return <PropertyHome hotel={hotel} search={search} home={!!home} />
+  return <CatalogueHotel hotel={hotel} search={search} />
+}
+
+function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySearch }) {
   const [quick, setQuick] = useState<PublicRoomType | null>(null)
+  const stay = stayFromSearch(search)
   const s = staySearch(stay)
   const own = [hotel.coverImage, ...hotel.roomTypes.flatMap((t) => t.images.slice(0, 2))].filter((x): x is string => !!x)
   // A hotel that hasn't added photos yet still gets a welcoming banner.
   const gallery = own.length ? own : [IMG.exterior, IMG.room1, IMG.pool]
-  const property = usePropertySite()
-  // On a group's own site, its other hotels (their pages stay on this site).
-  const sisters = property?.several ? property.properties.filter((p) => p.slug !== hotel.slug) : []
-  const settings = hotel.settings
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 pt-6 sm:px-8">
-      {!home && <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />}
-      {home && sisters.length > 0 && (
-        <nav aria-label="Our hotels" className="flex flex-wrap items-center gap-2 text-sm">
-          <span className="text-muted">Also from us:</span>
-          {sisters.map((p) => (
-            <Link key={p.slug} to="/hotels/$slug" params={{ slug: p.slug }} search={s}
-              className="rounded-full border border-border bg-surface px-3 py-1 font-medium text-text hover:border-border-strong hover:text-strong">{p.name}</Link>
-          ))}
-          <Link to="/hotels" className="font-semibold text-primary hover:underline">See all</Link>
-        </nav>
-      )}
+      <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-strong sm:text-4xl">{hotel.name}</h1>
@@ -88,77 +85,22 @@ export function HotelPage({ slug: home }: { slug?: string } = {}) {
           {hotel.amenities.length > 0 && (
             <section className="space-y-3">
               <h2 className="text-2xl font-bold tracking-tight text-strong">Amenities</h2>
-              <ul className="grid grid-cols-2 gap-2 sm:grid-cols-3">
-                {hotel.amenities.map((a) => <li key={a.code} className="flex items-center gap-2 rounded-2xl bg-surface px-4 py-3 text-sm text-text"><Check className="size-4 text-success" /> {a.name}</li>)}
-              </ul>
+              <Amenities hotel={hotel} />
             </section>
           )}
 
           <section className="space-y-4">
             <h2 className="text-2xl font-bold tracking-tight text-strong">Guest reviews</h2>
-            <RatingSummary rating={hotel.rating} reviewCount={hotel.reviewCount} ratingCounts={hotel.ratingCounts} />
-            {hotel.reviews.length === 0 ? (
-              <p className="rounded-[24px] bg-surface p-6 text-muted">No reviews yet. Guests can review a stay after they check out.</p>
-            ) : (
-              <ul className="grid gap-4 md:grid-cols-2">
-                {hotel.reviews.map((r) => (
-                  <li key={r.id} className="rounded-[24px] bg-surface p-5 shadow-card">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-strong">{r.title || 'Review'}</p>
-                      <span className="text-sm text-warning" aria-label={`${r.rating} out of 5`}>{'★'.repeat(r.rating)}<span className="text-border-strong">{'★'.repeat(5 - r.rating)}</span></span>
-                    </div>
-                    {r.body && <p className="mt-2 text-sm leading-relaxed text-muted">{r.body}</p>}
-                    <p className="mt-3 text-xs text-subtle">{r.author} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
-                  </li>
-                ))}
-              </ul>
-            )}
-            {hotel.reviewCount > hotel.reviews.length && (
-              <p className="text-sm text-subtle">Showing the latest {hotel.reviews.length} of {hotel.reviewCount} reviews.</p>
-            )}
+            <Reviews hotel={hotel} />
           </section>
         </div>
 
         <aside className="space-y-6">
-          <Card className="space-y-4 p-6">
-            <h2 className="text-lg font-semibold text-strong">Good to know</h2>
-            {settings ? (
-              <ul className="space-y-3 text-sm text-text">
-                <li className="flex gap-3"><Clock className="size-4 shrink-0 text-primary" /> Check-in from {fmtTime(settings.checkInTime)}, check-out by {fmtTime(settings.checkOutTime)}</li>
-                <li className="flex gap-3"><Baby className="size-4 shrink-0 text-primary" /> Infants up to {settings.infantMaxAge}, children up to {settings.childMaxAge}. The lead guest must be {settings.minCheckInAge}+.</li>
-                <li className="flex gap-3"><Receipt className="size-4 shrink-0 text-primary" />
-                  <span>
-                    Per child per night: {[['infants', settings.infantFee], ['children', settings.childFee], ['teens', settings.teenFee]]
-                      .map(([who, fee]) => `${who} ${Number(fee) > 0 ? money(Number(fee), hotel.currency) : 'free'}`).join(', ')}.
-                    {Number(settings.taxRate) > 0 ? ` ${settings.taxLabel} of ${Number(settings.taxRate)}% is added to the total.` : ' No tax is added.'}
-                  </span>
-                </li>
-                <li className="flex gap-3">{settings.petsAllowed ? <Dog className="size-4 shrink-0 text-primary" /> : <Ban className="size-4 shrink-0 text-muted" />} {settings.petsAllowed ? 'Pets welcome' : 'No pets'}</li>
-                <li className="flex gap-3">{settings.smokingAllowed ? <Cigarette className="size-4 shrink-0 text-primary" /> : <Ban className="size-4 shrink-0 text-muted" />} {settings.smokingAllowed ? 'Smoking allowed in set areas' : 'Non-smoking'}</li>
-                {settings.cancellationPolicy && <li className="rounded-2xl bg-surface-2 p-3"><span className="font-semibold">Cancellation:</span> {settings.cancellationPolicy}</li>}
-                {settings.houseRules && <li className="text-muted">{settings.houseRules}</li>}
-              </ul>
-            ) : <p className="text-sm text-muted">House rules have not been published yet.</p>}
-          </Card>
-
-          {hotel.services.length > 0 && (
-            <Card className="space-y-3 p-6">
-              <h2 className="text-lg font-semibold text-strong">Extras you can add</h2>
-              <ul className="space-y-2 text-sm">
-                {hotel.services.map((sv) => (
-                  <li key={sv.id} className="flex items-start justify-between gap-3">
-                    <span className="text-text">{sv.name}</span>
-                    <span className="shrink-0 text-muted">{money(Number(sv.price), hotel.currency)} {SERVICE_PRICING_LABEL[sv.pricing]}</span>
-                  </li>
-                ))}
-              </ul>
-            </Card>
-          )}
-
+          <GoodToKnow hotel={hotel} />
+          <Extras hotel={hotel} />
           <Card className="space-y-3 p-6">
             <h2 className="text-lg font-semibold text-strong">Location</h2>
-            <MapLocation name={hotel.name} latitude={hotel.latitude} longitude={hotel.longitude}
-              address={hotel.formattedAddress ?? [hotel.address, hotel.city, hotel.country].filter(Boolean).join(', ')} />
+            <HotelMap hotel={hotel} />
           </Card>
         </aside>
       </div>
@@ -168,8 +110,93 @@ export function HotelPage({ slug: home }: { slug?: string } = {}) {
   )
 }
 
+export function Amenities({ hotel, className }: { hotel: HotelDetail; className?: string }) {
+  return (
+    <ul className={cn('grid grid-cols-2 gap-2 sm:grid-cols-3', className)}>
+      {hotel.amenities.map((a) => <li key={a.code} className="flex items-center gap-2 rounded-2xl bg-surface px-4 py-3 text-sm text-text"><Check className="size-4 text-success" /> {a.name}</li>)}
+    </ul>
+  )
+}
+
+export function Reviews({ hotel }: { hotel: HotelDetail }) {
+  return (
+    <div className="space-y-4">
+      <RatingSummary rating={hotel.rating} reviewCount={hotel.reviewCount} ratingCounts={hotel.ratingCounts} />
+      {hotel.reviews.length === 0 ? (
+        <p className="rounded-[24px] bg-surface p-6 text-muted">No reviews yet. Guests can review a stay after they check out.</p>
+      ) : (
+        <ul className="grid gap-4 md:grid-cols-2">
+          {hotel.reviews.map((r) => (
+            <li key={r.id} className="rounded-[24px] bg-surface p-5 shadow-card">
+              <div className="flex items-center justify-between gap-2">
+                <p className="font-semibold text-strong">{r.title || 'Review'}</p>
+                <span className="text-sm text-warning" aria-label={`${r.rating} out of 5`}>{'★'.repeat(r.rating)}<span className="text-border-strong">{'★'.repeat(5 - r.rating)}</span></span>
+              </div>
+              {r.body && <p className="mt-2 text-sm leading-relaxed text-muted">{r.body}</p>}
+              <p className="mt-3 text-xs text-subtle">{r.author} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
+            </li>
+          ))}
+        </ul>
+      )}
+      {hotel.reviewCount > hotel.reviews.length && (
+        <p className="text-sm text-subtle">Showing the latest {hotel.reviews.length} of {hotel.reviewCount} reviews.</p>
+      )}
+    </div>
+  )
+}
+
+export function GoodToKnow({ hotel, className }: { hotel: HotelDetail; className?: string }) {
+  const settings = hotel.settings
+  return (
+    <Card className={cn('space-y-4 p-6', className)}>
+      <h2 className="text-lg font-semibold text-strong">Good to know</h2>
+      {settings ? (
+        <ul className="space-y-3 text-sm text-text">
+          <li className="flex gap-3"><Clock className="size-4 shrink-0 text-primary" /> Check-in from {fmtTime(settings.checkInTime)}, check-out by {fmtTime(settings.checkOutTime)}</li>
+          <li className="flex gap-3"><Baby className="size-4 shrink-0 text-primary" /> Infants up to {settings.infantMaxAge}, children up to {settings.childMaxAge}. The lead guest must be {settings.minCheckInAge}+.</li>
+          <li className="flex gap-3"><Receipt className="size-4 shrink-0 text-primary" />
+            <span>
+              Per child per night: {[['infants', settings.infantFee], ['children', settings.childFee], ['teens', settings.teenFee]]
+                .map(([who, fee]) => `${who} ${Number(fee) > 0 ? money(Number(fee), hotel.currency) : 'free'}`).join(', ')}.
+              {Number(settings.taxRate) > 0 ? ` ${settings.taxLabel} of ${Number(settings.taxRate)}% is added to the total.` : ' No tax is added.'}
+            </span>
+          </li>
+          <li className="flex gap-3">{settings.petsAllowed ? <Dog className="size-4 shrink-0 text-primary" /> : <Ban className="size-4 shrink-0 text-muted" />} {settings.petsAllowed ? 'Pets welcome' : 'No pets'}</li>
+          <li className="flex gap-3">{settings.smokingAllowed ? <Cigarette className="size-4 shrink-0 text-primary" /> : <Ban className="size-4 shrink-0 text-muted" />} {settings.smokingAllowed ? 'Smoking allowed in set areas' : 'Non-smoking'}</li>
+          {settings.cancellationPolicy && <li className="rounded-2xl bg-surface-2 p-3"><span className="font-semibold">Cancellation:</span> {settings.cancellationPolicy}</li>}
+          {settings.houseRules && <li className="text-muted">{settings.houseRules}</li>}
+        </ul>
+      ) : <p className="text-sm text-muted">House rules have not been published yet.</p>}
+    </Card>
+  )
+}
+
+export function Extras({ hotel, className }: { hotel: HotelDetail; className?: string }) {
+  if (hotel.services.length === 0) return null
+  return (
+    <Card className={cn('space-y-3 p-6', className)}>
+      <h2 className="text-lg font-semibold text-strong">Extras you can add</h2>
+      <ul className="space-y-2 text-sm">
+        {hotel.services.map((sv) => (
+          <li key={sv.id} className="flex items-start justify-between gap-3">
+            <span className="text-text">{sv.name}</span>
+            <span className="shrink-0 text-muted">{money(Number(sv.price), hotel.currency)} {SERVICE_PRICING_LABEL[sv.pricing]}</span>
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
+}
+
+export function HotelMap({ hotel }: { hotel: HotelDetail }) {
+  return (
+    <MapLocation name={hotel.name} latitude={hotel.latitude} longitude={hotel.longitude}
+      address={hotel.formattedAddress ?? [hotel.address, hotel.city, hotel.country].filter(Boolean).join(', ')} />
+  )
+}
+
 /** Dates and guests for this hotel; applying them puts the stay in the URL. */
-function StayPicker({ search }: { search: StaySearch }) {
+export function StayPicker({ search }: { search: StaySearch }) {
   const navigate = useNavigate()
   const ages = search.ages ? search.ages.split(',').map(Number) : []
   const [dates, setDates] = useState({ checkIn: search.checkIn, checkOut: search.checkOut })
@@ -201,3 +228,4 @@ function StayPicker({ search }: { search: StaySearch }) {
     </div>
   )
 }
+
