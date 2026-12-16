@@ -148,6 +148,7 @@ plain text input). Never block a page because a key is missing.
   Reviews carry `room_type_id` (from the booking's room, never the client): rooms show their own rating, 5.0 "New" until one is approved,
   and staff filter reviews by room. Each hotel's site words and photos live in `hotel_site_content` (known keys only, `app.site_content_ok`;
   photos https or `{hotel}/site/<uuid>.<ext>`), edited by owners and managers on the hotel's Website card; empty fields keep the defaults.
+  Saving deletes uploaded site photos nothing uses any more (removed by that save, or never saved and over a day old).
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

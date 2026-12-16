@@ -3424,6 +3424,44 @@ app.post('/admin/hotels/:id/logo', async (c) => {
   return c.json(keysToCamel(logo), 201)
 })
 
+/** The uploaded files ({hotel}/site/…) a site's content points at. */
+function uploadedPaths(content: Row): Set<string> {
+  const paths = new Set<string>()
+  for (const k of SITE_PHOTO_KEYS) {
+    for (const v of Array.isArray(content[k]) ? content[k] as unknown[] : [content[k]]) {
+      if (typeof v === 'string' && !v.startsWith('https://')) paths.add(v)
+    }
+  }
+  return paths
+}
+
+/** Uploads not saved within a day are abandoned (the editor was closed without saving). */
+const ABANDONED_UPLOAD_MS = 24 * 60 * 60 * 1000
+
+/**
+ * After a save, delete the hotel's site photos nothing uses any more: those this save removed, and uploads that were
+ * never saved and are over a day old (newer ones may belong to an editor still open). As the caller, so the bucket's
+ * policies apply. A failure only leaves a stray file, never a broken site.
+ */
+async function removeUnusedSitePhotos(token: string, hotelId: string, before: Set<string>, kept: Set<string>) {
+  try {
+    const bucket = clientFor(token).storage.from(ROOM_IMAGES_BUCKET)
+    const stale = new Set([...before].filter((p) => !kept.has(p)))
+    const listed = await bucket.list(`${hotelId}/site`, { limit: 1000 })
+    if (listed.error) console.warn('Site photos not listed for clean-up:', listed.error.message)
+    for (const f of listed.data ?? []) {
+      const path = `${hotelId}/site/${f.name}`
+      const made = Date.parse(f.created_at ?? '')
+      if (!kept.has(path) && Number.isFinite(made) && Date.now() - made > ABANDONED_UPLOAD_MS) stale.add(path)
+    }
+    if (!stale.size) return
+    const rm = await bucket.remove([...stale])
+    if (rm.error) console.warn('Unused site photos stayed in storage:', rm.error.message)
+  } catch (e) {
+    console.warn('Site photo clean-up failed', e)
+  }
+}
+
 /** The hotel's own site words and photos, for the dashboard's Website card: { content (paths as stored), photos (addresses) }. */
 app.get('/admin/hotels/:id/site-content', async (c) => {
   const id = c.req.param('id')
@@ -3439,7 +3477,7 @@ app.get('/admin/hotels/:id/site-content', async (c) => {
  */
 app.put('/admin/hotels/:id/site-content', async (c) => {
   const id = c.req.param('id')
-  const { db, role, user } = await requireStaff(c)
+  const { db, role, user, token } = await requireStaff(c)
   await requireManagedHotel(db, user.id, role, id, { edit: true })
   const body = await jsonBody(c)
   onlyFields(body, ['content'])
@@ -3469,9 +3507,11 @@ app.put('/admin/hotels/:id/site-content', async (c) => {
       throw new ApiError(400, `Unknown site field "${key}"`)
     }
   }
+  const before = await siteContent(db, id, true)
   const res = await db.from('hotel_site_content').upsert({ hotel_id: id, content }).select('hotel_id').maybeSingle()
   if (res.error) throw fromDb(res.error, 'site content')
   if (!res.data) throw new ApiError(403, "You can't change this hotel's website")
+  await removeUnusedSitePhotos(token, id, uploadedPaths(before), uploadedPaths(content))
   const [raw, shown] = await Promise.all([siteContent(db, id, true), siteContent(db, id)])
   return c.json(keysToCamel({ content: raw, shown }))
 })
