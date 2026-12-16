@@ -150,7 +150,7 @@ function PropertyHeader({ comparing, saved }: { comparing: number; saved: number
           {user
             ? <Link to="/account" aria-label="Your account" className={icon}><UserRound className="size-5" /></Link>
             : <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
-                className="hidden h-11 items-center rounded-full px-3 text-sm font-semibold text-text hover:bg-surface sm:inline-flex">Sign in</Link>}
+                className="hidden h-11 items-center whitespace-nowrap rounded-full px-3 text-sm font-semibold text-text hover:bg-surface sm:inline-flex">Sign in</Link>}
           <Link to="/" hash="rooms" className="ml-1 inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-strong px-5 text-sm font-semibold text-bg hover:opacity-90">
             <BedDouble className="size-4 max-sm:hidden" /> Book now
           </Link>
