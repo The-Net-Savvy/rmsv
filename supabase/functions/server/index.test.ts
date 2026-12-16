@@ -303,7 +303,10 @@ Deno.test('the Paystack webhook only accepts messages signed with the secret key
 })
 
 Deno.test('emails: Resend with a key, logged without; templates name the booking and never put the email in the link', async () => {
-  const { emailMode, renderEmail } = await import('./index.ts')
+  const { emailMode, renderEmail, emailFromHotel } = await import('./index.ts')
+  assertEquals(emailFromHotel('LuxuryHQ', 'Roomsville <bookings@roomsville.com>'), '"LuxuryHQ" <bookings@roomsville.com>')
+  assertEquals(emailFromHotel('Bad <name>\r\nBcc: x', 'bookings@roomsville.com'), '"Bad nameBcc: x" <bookings@roomsville.com>')
+  assertEquals(emailFromHotel('', 'Roomsville <bookings@roomsville.com>'), 'Roomsville <bookings@roomsville.com>')
   Deno.env.delete('RESEND_API_KEY')
   assertEquals(emailMode(), 'log')
   Deno.env.set('RESEND_API_KEY', 're_test_unit')
@@ -316,7 +319,16 @@ Deno.test('emails: Resend with a key, logged without; templates name the booking
     rooms: 2, total: 555000, currency: 'NGN', guest: { name: '<script>x</script>' }, cancellation: { free_until: '2027-02-09T14:00:00Z' },
   }
   const ok = renderEmail('booking_confirmed', booking, {}, 'https://rooms.test')
-  assertEquals(ok.subject, 'Booking confirmed: RV-1A2B3C4D at Eko <Bay>')
+  assertEquals(ok.subject, 'Booking confirmed and paid: RV-1A2B3C4D at Eko <Bay> (receipt)')
+  if (!ok.text.includes('Receipt from Eko <Bay>') || !ok.text.includes('Total paid: ₦555,000.00 (card, online)')) throw new Error(`receipt: ${ok.text}`)
+  const transfer = renderEmail('booking_confirmed', { ...booking, payment_method: 'bank_transfer', room_total: 500000, tax_total: 55000,
+    services: [{ name: 'Breakfast', total: 0 }] }, {}, 'https://rooms.test')
+  if (!transfer.text.includes('(bank transfer)') || !transfer.text.includes('Taxes: ₦55,000.00') || !transfer.text.includes('2 × Business Room, 2 nights: ₦500,000.00')) {
+    throw new Error(`transfer receipt: ${transfer.text}`)
+  }
+  const unpaid = renderEmail('booking_confirmed', { ...booking, payment_status: 'unpaid', payment_method: 'pay_at_hotel' }, {}, 'https://rooms.test')
+  assertEquals(unpaid.subject, 'Booking confirmed: RV-1A2B3C4D at Eko <Bay>')
+  if (unpaid.text.includes('Receipt')) throw new Error('no receipt before money is taken')
   if (!ok.text.includes('https://rooms.test/booking/RV-1A2B3C4D') || ok.text.includes('@')) throw new Error(`link: ${ok.text}`)
   if (!ok.text.includes('₦555,000.00') || !ok.text.includes('RV-1A2B3C4D, RV-5E6F7A8B')) throw new Error(`amount/refs: ${ok.text}`)
   if (ok.html.includes('<script>') || !ok.html.includes('&lt;script&gt;')) throw new Error('html is escaped')
@@ -627,4 +639,14 @@ Deno.test('manage links: emails open the booking from a fragment token; malforme
     const err = (await res.json()).error as string
     if (!/link|Unknown field|not allowed/i.test(err)) throw new Error(`${path}: ${err}`)
   }
+})
+
+Deno.test('hotel website: editing needs a staff session, and photos must be links or this hotel\'s uploads', async () => {
+  const id = '11111111-1111-4111-8111-111111111111'
+  let res = await req(`/admin/hotels/${id}/site-content`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ content: {} }) })
+  assertEquals(res.status, 401)
+  res = await req(`/admin/hotels/${id}/site-images`, { method: 'POST' })
+  assertEquals(res.status, 401)
+  res = await req(`/admin/hotels/${id}/site-content`)
+  assertEquals(res.status, 401)
 })

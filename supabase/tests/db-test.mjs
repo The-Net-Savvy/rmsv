@@ -688,6 +688,13 @@ check('extras on the booking add up to the quote (per-stay once, per-guest on ea
 const rows9 = (await db.query(`select status_id, hold_expires_at, confirmed_at from bookings where hold_group = $1`, [hold9.hold_group])).rows
 check('the desk confirms it (pending → confirmed): confirmed_at is stamped, rooms kept', rows9.every((r) => r.status_id === 2 && r.hold_expires_at === null && r.confirmed_at)
   && await freeOn(500, 503) === avType.n - 2)
+const paid9 = (await db.query(`select payment_status from bookings where hold_group = $1`, [hold9.hold_group])).rows
+const ledger9 = (await db.query(`select provider, method, amount::numeric amount, booking_reference from payment_transactions where booking_reference = any($1)`, [conf9.references])).rows
+check('… a confirmed bank transfer is paid, with a desk "transfer" ledger row per room for its total', paid9.every((r) => r.payment_status === 'paid')
+  && ledger9.length === 2 && ledger9.every((l) => l.provider === 'desk' && l.method === 'transfer' && Number(l.amount) > 0), JSON.stringify(ledger9))
+await rpc8(`update bookings set status_id = 1 where hold_group = $1`, [hold9.hold_group])
+await rpc8(`update bookings set status_id = 2 where hold_group = $1`, [hold9.hold_group])
+check('… confirming again never records the money twice', (await db.query(`select 1 from payment_transactions where booking_reference = any($1)`, [conf9.references])).rows.length === 2)
 c9 = await checkout9(hold9.hold_group, 'checkout-browser-1', guest9, extras9)
 check('… the confirmation email and guest notification follow', (await db.query(`select 1 from email_outbox where kind = 'booking_confirmed' and booking_reference = any($1)`, [conf9.references])).rows.length > 0
   && (await db.query(`select 1 from notifications where kind = 'booking_confirmed' and recipient = 'staff' and booking_reference = any($1)`, [conf9.references])).rows.length > 0)
@@ -714,6 +721,10 @@ check('… they get a "booking received" notification (no toast: the page alread
 await rpc8(`update bookings set status_id = 2 where hold_group = $1`, [alice9.hold_group]) // as the desk, not as Alice
 const aliceConfirmed9 = await aliceNote9('booking_confirmed')
 check('… and once the desk confirms it, a "booking confirmed" one that does pop up', aliceConfirmed9.length === 1 && !aliceConfirmed9[0].meta?.suppress_toast, JSON.stringify(aliceConfirmed9))
+await rpc8(`update bookings set checked_in_at = now() where hold_group = $1`, [alice9.hold_group])
+check('… checking in tells the guest ("booking_updated")', (await aliceNote9('booking_updated')).length === 1)
+await rpc8(`update bookings set status_id = 3, checked_out_at = now() where hold_group = $1`, [alice9.hold_group])
+check('… checking out thanks them and asks for a review ("stay_completed")', (await aliceNote9('stay_completed')).length === 1)
 const social9 = await rpc8(`update hotels set instagram_url = 'http://instagram.com/x' where id = $1`, [valletta.id])
 check('social links must be https (no javascript: or plain http)', !social9.ok && social9.code === '23514', social9.code)
 const social9b = await rpc8(`update hotels set instagram_url = 'https://instagram.com/harbourhouse' where id = $1 returning instagram_url`, [valletta.id])
@@ -1293,6 +1304,40 @@ check('anon cannot call my_reviews', !x12.ok && x12.code === '42501', x12.code)
 x12 = await keep12('authenticated', U.alice, `delete from reviews where id = $1`, [rev12])
 check('the author can delete their review', x12.ok && x12.affected === 1)
 await db.exec('rollback to savepoint reviews12')
+
+// --- Guest updates: past stays, room reviews, site content ------------------------------------------
+let past = await attempt('anon', null, `select complete_past_stays() n`)
+check('guests cannot run the past-stays sweep (server only)', !past.ok && past.code === '42501', past.code)
+await db.query(`update bookings set check_in = current_date - 3, check_out = current_date - 1 where id = (select id from bookings where status_id = 2 and checked_in_at is null and check_out >= current_date order by created_at limit 1)`).catch(() => {})
+const pastBefore = (await one(`select count(*)::int n from bookings where status_id = 2 and check_out < current_date`)).n
+check('… the server (service role) may', (await attempt('service_role', null, `select complete_past_stays() n`)).ok)
+// For real, as the server's job does (attempt() rolls back what it did):
+past = await one(`select complete_past_stays() n`)
+check('the sweep checks out every confirmed stay whose check-out day has passed', past.n === pastBefore && pastBefore > 0
+  && (await one(`select count(*)::int n from bookings where status_id = 2 and check_out < current_date`)).n === 0, JSON.stringify({ past, pastBefore }))
+check('… and running it again changes nothing', (await one(`select complete_past_stays() n`)).n === 0)
+
+check('every review carries the room type of its stay', (await one(`select count(*)::int n from reviews r join bookings b on b.id = r.booking_id where r.room_type_id is null and b.room_id is not null`)).n === 0)
+const rv = await one(`select id, room_type_id from reviews where room_type_id is not null limit 1`)
+if (rv) {
+  await db.query(`update reviews set room_type_id = null where id = $1`, [rv.id])
+  check('… and keeps it when the review changes', (await one(`select room_type_id from reviews where id = $1`, [rv.id])).room_type_id === rv.room_type_id)
+}
+
+let sc = await attempt('authenticated', U.main, `insert into hotel_site_content (hotel_id, content) values ($1, '{"hero_subtitle": "Two lines", "hero_images": ["https://img.example.com/a.jpg"]}') returning hotel_id`, [valletta.id])
+check('owners and managers save their hotel site\'s words and photos', sc.ok, sc.message)
+await db.query(`insert into hotel_site_content (hotel_id, content) values ($1, '{"hero_subtitle": "Two lines"}') on conflict (hotel_id) do update set content = excluded.content`, [valletta.id])
+sc = await attempt('anon', null, `select content->>'hero_subtitle' s from hotel_site_content where hotel_id = $1`, [valletta.id])
+check('… anyone reads a public hotel\'s site content', sc.ok && sc.rows[0]?.s === 'Two lines', JSON.stringify(sc))
+sc = await attempt('authenticated', U.alice, `update hotel_site_content set content = '{}' where hotel_id = $1 returning hotel_id`, [valletta.id])
+check('… a guest cannot change it', !sc.ok || sc.rows.length === 0)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"unknown_key": "x"}' where hotel_id = $1`, [valletta.id])
+check('… unknown fields are refused (23514)', !sc.ok && sc.code === '23514', sc.code)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"about_image": "javascript:alert(1)"}' where hotel_id = $1`, [valletta.id])
+check('… photos must be https or a file uploaded for this hotel', !sc.ok && sc.code === '23514', sc.code)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = jsonb_build_object('about_image', $1::text || '/site/0f8fad5b-d9cb-469f-a165-70867728950e.webp') where hotel_id = $1 returning hotel_id`, [valletta.id])
+check('… an uploaded photo path of this hotel is fine', sc.ok && sc.rows.length === 1, sc.message)
+
 
 // --- Stage 13: notifications ----------------------------------------------------------------------
 await db.exec('savepoint notify13')

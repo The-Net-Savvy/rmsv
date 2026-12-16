@@ -141,6 +141,13 @@ plain text input). Never block a page because a key is missing.
   sets `confirmed_at` (`confirm_pending_booking` trigger), which sends the confirmation email and notifications. The guest page polls while
   pending and offers "Call to confirm" (`hotels.phone`). Bank details are a sample (`components/public/BankTransfer.tsx`) for now. Desk
   bookings stay `pay_at_hotel`. Hotels' social links are `hotels.*_url` (https only), edited on the Details card, shown in the site footer.
+  Confirming a transfer makes it paid (`record_transfer_payment`: a `desk`/`transfer` ledger row for what is owed) and the confirmation
+  email becomes a receipt; booking emails are sent under the hotel's name (`emailFromHotel`). Every desk move reaches the guest
+  (`booking_updated`; check-out → `stay_completed`, asking for a review); staff confirm a status change in a prompt (`StatusChange.tsx`).
+  `complete_past_stays` (service role; scheduled jobs and the guest's bookings read) checks out confirmed stays the day after check-out.
+  Reviews carry `room_type_id` (from the booking's room, never the client): rooms show their own rating, 5.0 "New" until one is approved,
+  and staff filter reviews by room. Each hotel's site words and photos live in `hotel_site_content` (known keys only, `app.site_content_ok`;
+  photos https or `{hotel}/site/<uuid>.<ext>`), edited by owners and managers on the hotel's Website card; empty fields keep the defaults.
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

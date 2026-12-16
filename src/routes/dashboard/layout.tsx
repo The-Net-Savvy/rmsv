@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Link, Outlet, useNavigate, useRouterState } from '@tanstack/react-router'
-import { useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { hotelsQuery } from '../../lib/content-queries'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
   Banknote, Brush, Ellipsis, Globe, PhoneCall, Settings, UsersRound,
@@ -145,9 +146,7 @@ export function DashboardLayout() {
       <header className="sticky top-0 z-20 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-6xl items-center justify-between gap-3 px-4 py-4 sm:px-8">
           <Link to="/" className="lg:hidden"><Logo /></Link>
-          <span className="hidden items-center gap-2 rounded-2xl border border-border bg-surface px-4 py-2.5 text-sm text-muted lg:inline-flex">
-            <MapPin className="size-4 text-accent" /> Roomsville Collection
-          </span>
+          <BusinessBadge />
           <div className="flex items-center gap-2">
             <span className="hidden text-sm text-subtle sm:block">
               {new Date().toLocaleDateString('en-US', { weekday: 'long', month: 'long', day: 'numeric' })}
@@ -220,5 +219,25 @@ export function DashboardLayout() {
       </nav>
     </div>
     </NotificationProvider>
+  )
+}
+
+/**
+ * The business this dashboard belongs to: the organization's name (or its one hotel's) with the hotel's logo,
+ * instead of the platform's name. The super admin without an organization sees the platform.
+ */
+function BusinessBadge() {
+  const { user } = useStaffAuth()
+  const { data: hotels } = useQuery(hotelsQuery())
+  const org = user?.organizations?.[0]
+  const withLogo = hotels?.find((h) => h.logoUrl)
+  const name = hotels?.length === 1 ? hotels[0]!.name : org?.name ?? hotels?.[0]?.name ?? 'Your hotels'
+  return (
+    <span className="hidden max-w-xs items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-sm font-semibold text-text lg:inline-flex">
+      {withLogo?.logoUrl
+        ? <img src={withLogo.logoUrl} alt="" className="size-7 shrink-0 rounded-lg object-contain" />
+        : <MapPin className="size-4 shrink-0 text-accent" />}
+      <span className="truncate">{name}</span>
+    </span>
   )
 }

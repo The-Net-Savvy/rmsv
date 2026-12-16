@@ -158,6 +158,17 @@ Grants: **anon**: SELECT · **authenticated**: SELECT, UPDATE
 
 Grants: **authenticated**: SELECT
 
+## hotel_site_content
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| owners and managers clear their hotel's site | DELETE | authenticated |
+| owners and managers write their hotel's site | INSERT | authenticated |
+| anyone reads a public hotel's site; staff read their hotels' | SELECT | anon, authenticated |
+| owners and managers change their hotel's site | UPDATE | authenticated |
+
+Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
 ## hotels
 
 | Policy | Command | Roles |

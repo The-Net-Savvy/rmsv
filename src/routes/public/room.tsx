@@ -4,14 +4,14 @@ import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
 import { ArrowLeft, BedDouble, Check, Clock, Maximize2, Users } from 'lucide-react'
 import { Button, Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
-import { AvailabilityBadge, CompareToggle, sleeps } from '../../components/public/RoomType'
+import { AvailabilityBadge, CompareToggle, RoomRating, sleeps } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
 import { ExtrasPicker, PriceSummary, type ChosenExtras } from '../../components/public/PriceSummary'
-import { holdMinutesQuery, roomCalendarQuery, roomTypeQuery } from '../../lib/public-queries'
+import { holdMinutesQuery, publicHotelQuery, roomCalendarQuery, roomTypeQuery } from '../../lib/public-queries'
 import { announceReleased, holdApi, rememberHold } from '../../lib/hold'
 import { ApiRequestError } from '../../lib/http'
 import { DEFAULT_PARTY, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
-import { addDays, fmtTime, money, toISO } from '../../lib/utils'
+import { addDays, fmtDate, fmtTime, money, toISO } from '../../lib/utils'
 import { usePropertySite } from '../../lib/property-site'
 
 const routeApi = getRouteApi('/_public/rooms/$roomTypeId')
@@ -93,6 +93,7 @@ export function RoomPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-strong">{room.name}</h1>
+          <RoomRating type={room} className="mt-1" />
           <Link to="/hotels/$slug" params={{ slug: room.hotel.slug }} search={hotelSearch} className="mt-1 inline-flex items-center gap-1.5 text-sm font-medium text-primary">
             <ArrowLeft className="size-4" /> {room.hotel.name}, {room.hotel.city}
           </Link>
@@ -117,6 +118,7 @@ export function RoomPage() {
               </ul>
             )}
           </Card>
+          <RoomReviews hotelSlug={room.hotel.slug} roomTypeId={room.id} />
         </div>
 
         <aside>
@@ -149,5 +151,27 @@ export function RoomPage() {
         </aside>
       </div>
     </div>
+  )
+}
+
+/** What guests who stayed in this room said (approved reviews only). */
+function RoomReviews({ hotelSlug, roomTypeId }: { hotelSlug: string; roomTypeId: string }) {
+  const { data: hotel } = useQuery({ ...publicHotelQuery(hotelSlug), staleTime: 60_000 })
+  const reviews = (hotel?.reviews ?? []).filter((r) => r.roomType?.id === roomTypeId)
+  if (!reviews.length) return null
+  return (
+    <Card className="space-y-4 p-6">
+      <h2 className="text-lg font-semibold text-strong">Guest reviews of this room</h2>
+      <ul className="space-y-4">
+        {reviews.slice(0, 6).map((r) => (
+          <li key={r.id} className="border-t border-border pt-4 first:border-0 first:pt-0">
+            <span className="text-warning" aria-label={`${r.rating} out of 5`}>{'★'.repeat(r.rating)}<span className="text-border-strong">{'★'.repeat(5 - r.rating)}</span></span>
+            {r.title && <p className="mt-1 font-semibold text-strong">{r.title}</p>}
+            {r.body && <p className="mt-1 text-sm leading-relaxed text-muted">{r.body}</p>}
+            <p className="mt-2 text-xs text-subtle">{r.author} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
+          </li>
+        ))}
+      </ul>
+    </Card>
   )
 }

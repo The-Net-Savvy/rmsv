@@ -7,11 +7,11 @@ import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../componen
 import { BookingDetailSheet } from '../../components/admin/BookingDetailSheet'
 import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
 import { IMG } from '../../lib/seed'
-import { BOOKINGS_START, bookingSearchQuery, useUpdateBookingStatus } from '../../lib/queries'
+import { BOOKINGS_START, bookingSearchQuery } from '../../lib/queries'
+import { StatusChangeSelect } from '../../components/admin/StatusChange'
 import { useDebounced } from '../../lib/useDebounced'
-import { STATUS_LABEL, type BookingFilter, type BookingPage, type BookingStatus } from '../../lib/types'
+import { type BookingFilter, type BookingPage, type BookingStatus } from '../../lib/types'
 import { cn, fmtRange, money, moneyTotals, nightsBetween } from '../../lib/utils'
-import { toast } from '../../lib/toast'
 import { ListPagination } from '../../components/shared'
 
 const FILTERS: { value: BookingFilter; label: string; count: keyof BookingPage['counts'] }[] = [
@@ -133,7 +133,7 @@ export function BookingsPage() {
                     </td>
                     <td className="px-4 py-3.5 text-right font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</td>
                     <td className="px-4 py-3.5"><StatusBadge status={b.status} /></td>
-                    <td className="px-6 py-3.5" onClick={(e) => e.stopPropagation()}><StatusSelect id={b.id} status={b.status} /></td>
+                    <td className="px-6 py-3.5" onClick={(e) => e.stopPropagation()}><StatusSelect id={b.id} status={b.status} reference={b.reference} paymentMethod={b.paymentMethod} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -152,7 +152,7 @@ export function BookingsPage() {
                   </button>
                   <div className="flex items-center justify-between gap-3">
                     <StatusBadge status={b.status} />
-                    <StatusSelect id={b.id} status={b.status} />
+                    <StatusSelect id={b.id} status={b.status} reference={b.reference} paymentMethod={b.paymentMethod} />
                   </div>
                 </li>
               ))}
@@ -170,23 +170,6 @@ export function BookingsPage() {
   )
 }
 
-function StatusSelect({ id, status }: { id: string; status: BookingStatus }) {
-  const update = useUpdateBookingStatus()
-  return (
-    <Select
-      aria-label="Change status"
-      value={status}
-      disabled={update.isPending}
-      onChange={(e) => {
-        const next = e.target.value as BookingStatus
-        update.mutate({ id, status: next }, {
-          onSuccess: () => toast.success(`Booking marked ${STATUS_LABEL[next].toLowerCase()}`),
-          onError: (err) => toast.fromError(err, 'Could not change the booking status'),
-        })
-      }}
-      wrapperClassName="w-40" className="h-9 rounded-xl text-xs"
-    >
-      {(Object.keys(STATUS_LABEL) as BookingStatus[]).map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
-    </Select>
-  )
+function StatusSelect({ id, status, reference, paymentMethod }: { id: string; status: BookingStatus; reference?: string | null; paymentMethod?: string | null }) {
+  return <StatusChangeSelect booking={{ id, reference, paymentMethod }} status={status} wrapperClassName="w-40" className="h-9 rounded-xl text-xs" />
 }

@@ -10,10 +10,10 @@ import { BannerButtonInner, PageBanner, bannerButtonClass } from '../../componen
 import { IMG } from '../../lib/seed'
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
-import { deskOverviewQuery, roomsQuery, useUpdateBookingStatus } from '../../lib/queries'
+import { deskOverviewQuery, roomsQuery } from '../../lib/queries'
+import { useStatusChange } from '../../components/admin/StatusChange'
 import type { BookingWithRelations } from '../../lib/types'
 import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
-import { toast } from '../../lib/toast'
 import { SetupPrompt } from '../../components/admin/SetupPrompt'
 
 export function OverviewPage() {
@@ -215,9 +215,10 @@ function Stat({ icon: Icon, label, value, hint, tone }: { icon: LucideIcon; labe
 }
 
 function DeskRow({ booking: b, kind }: { booking: BookingWithRelations; kind: 'arrival' | 'departure' }) {
-  const update = useUpdateBookingStatus()
+  const change = useStatusChange(b)
   return (
     <div className="flex items-center gap-3 rounded-2xl border border-border/80 p-3">
+      {change.modal}
       <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
       <div className="min-w-0 flex-1">
         <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
@@ -226,11 +227,8 @@ function DeskRow({ booking: b, kind }: { booking: BookingWithRelations; kind: 'a
       <Button
         size="sm"
         variant={kind === 'arrival' ? 'success' : 'outline'}
-        loading={update.isPending}
-        onClick={() => update.mutate({ id: b.id, status: kind === 'arrival' ? 'checked_in' : 'checked_out' }, {
-          onSuccess: () => toast.success(`${b.guest.fullName} ${kind === 'arrival' ? 'checked in' : 'checked out'}`, { description: b.room.name }),
-          onError: (err) => toast.fromError(err, kind === 'arrival' ? 'Check-in failed' : 'Check-out failed'),
-        })}
+        loading={change.pending}
+        onClick={() => change.open(kind === 'arrival' ? 'checked_in' : 'checked_out')}
       >
         {kind === 'arrival' ? <><LogIn className="size-4" /> Check in</> : <><LogOut className="size-4" /> Check out</>}
       </Button>

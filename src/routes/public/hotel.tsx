@@ -72,7 +72,7 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
             <StayPicker key={JSON.stringify(s)} search={search} />
             {hotel.roomTypes.length === 0
               ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">This hotel has no rooms listed yet.</p>
-              : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
+              : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} city={hotel.city} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
           </section>
 
           {hotel.description && (
@@ -133,7 +133,7 @@ export function Reviews({ hotel }: { hotel: HotelDetail }) {
                 <span className="text-sm text-warning" aria-label={`${r.rating} out of 5`}>{'★'.repeat(r.rating)}<span className="text-border-strong">{'★'.repeat(5 - r.rating)}</span></span>
               </div>
               {r.body && <p className="mt-2 text-sm leading-relaxed text-muted">{r.body}</p>}
-              <p className="mt-3 text-xs text-subtle">{r.author} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
+              <p className="mt-3 text-xs text-subtle">{r.author}{r.roomType ? ` · ${r.roomType.name}` : ''} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
             </li>
           ))}
         </ul>

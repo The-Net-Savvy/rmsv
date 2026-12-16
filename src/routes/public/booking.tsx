@@ -289,7 +289,11 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
               <ReceiptText className={cn('mt-0.5 size-4 shrink-0', b.paymentStatus === 'paid' ? 'text-success' : 'text-primary')} />
               <p className="text-muted">
                 {b.paymentStatus === 'paid'
-                  ? <><span className="font-semibold text-success">Paid online</span>: {moneyExact(b.total, b.currency)} charged by card. Nothing more to pay for the room.</>
+                  ? b.paymentMethod === 'bank_transfer'
+                    ? <><span className="font-semibold text-success">Paid by bank transfer</span>: {moneyExact(b.total, b.currency)} received by {b.hotel.name}. Your receipt is in your email.</>
+                    : b.paymentMethod === 'pay_at_hotel'
+                      ? <><span className="font-semibold text-success">Paid at the hotel</span>: {moneyExact(b.total, b.currency)}. Nothing more to pay for the room.</>
+                      : <><span className="font-semibold text-success">Paid online</span>: {moneyExact(b.total, b.currency)} charged by card. Nothing more to pay for the room.</>
                   : b.paymentStatus === 'refunded' ? <><span className="font-semibold text-text">Refunded</span>: the payment was returned to your card.</>
                   : b.paymentStatus === 'partially_refunded' ? <><span className="font-semibold text-text">Partly refunded</span>: see the refund below.</>
                   : cancelled ? 'Nothing was charged.'

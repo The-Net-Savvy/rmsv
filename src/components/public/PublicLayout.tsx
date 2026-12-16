@@ -146,18 +146,17 @@ function PropertyHeader({ comparing, saved }: { comparing: number; saved: number
         </nav>
         <div className="flex items-center gap-0.5 sm:gap-1 lg:flex-1 lg:justify-end">
           <Link to="/compare" className={cn(icon, 'max-sm:hidden')} aria-label={`Compare rooms${comparing ? ` (${comparing})` : ''}`}><Rows3 className="size-5" /><Dot n={comparing} /></Link>
-          <Link to="/wishlist" className={icon} aria-label={`Wishlist${saved ? ` (${saved})` : ''}`}><Heart className="size-5" /><Dot n={saved} /></Link>
+          {/* On phones the wishlist and account live in the menu, so the bar keeps room to breathe. */}
+          <Link to="/wishlist" className={cn(icon, 'max-sm:hidden')} aria-label={`Wishlist${saved ? ` (${saved})` : ''}`}><Heart className="size-5" /><Dot n={saved} /></Link>
           <ThemeToggle className="max-sm:hidden" />
           {user && <NotificationBell allTo="/account/notifications" />}
           {user
-            ? <Link to="/account" aria-label="Your account" className={icon}><UserRound className="size-5" /></Link>
+            ? <Link to="/account" aria-label="Your account" className={cn(icon, 'max-sm:hidden')}><UserRound className="size-5" /></Link>
             : <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
                 className="hidden h-11 items-center whitespace-nowrap rounded-full px-3 text-sm font-semibold text-text hover:bg-surface sm:inline-flex">Sign in</Link>}
-          <Link to="/rooms" className="ml-1 inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-strong px-5 text-sm font-semibold text-bg hover:opacity-90">
+          <Link to="/rooms" className="ml-1 inline-flex h-10 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-strong px-4 text-sm font-semibold text-bg hover:opacity-90 sm:ml-2 sm:h-11 sm:px-5">
             <BedDouble className="size-4 max-sm:hidden" /> Book now
           </Link>
-          {!user && <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
-            className={cn(icon, 'sm:hidden')} aria-label="Sign in"><UserRound className="size-5" /></Link>}
           <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls="site-menu" aria-label={open ? 'Close menu' : 'Menu'}
             className={cn(icon, 'lg:hidden')}>{open ? <X className="size-5" /> : <Menu className="size-5" />}</button>
         </div>
@@ -169,6 +168,12 @@ function PropertyHeader({ comparing, saved }: { comparing: number; saved: number
               <li key={p.to}><Link to={p.to} onClick={() => setOpen(false)} className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface data-[status=active]:bg-surface data-[status=active]:text-primary">{p.label}</Link></li>
             ))}
             <li className="sm:hidden"><Link to="/compare" onClick={() => setOpen(false)} className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface">Compare rooms{comparing ? ` (${comparing})` : ''}</Link></li>
+            <li className="sm:hidden"><Link to="/wishlist" onClick={() => setOpen(false)} className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface">Wishlist{saved ? ` (${saved})` : ''}</Link></li>
+            <li className="sm:hidden">{user
+              ? <Link to="/account" onClick={() => setOpen(false)} className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface">Your account</Link>
+              : <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }} onClick={() => setOpen(false)}
+                  className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface">Sign in</Link>}</li>
+            <li className="flex items-center justify-between rounded-2xl px-4 py-1 sm:hidden"><span className="text-base font-semibold text-text">Theme</span><ThemeToggle /></li>
           </ul>
         </nav>
       )}

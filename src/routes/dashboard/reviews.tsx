@@ -28,7 +28,11 @@ export function ReviewsPage() {
   const { data: hotels } = useSuspenseQuery(hotelsQuery())
   const [status, setStatus] = useState<ReviewStatusFilter>('pending')
   const [hotelId, setHotelId] = useState<string | null>(null)
-  const { data, error, isPending } = useQuery(staffReviewsQuery(status, hotelId))
+  const [roomTypeId, setRoomTypeId] = useState<string | null>(null)
+  const { data, error, isPending } = useQuery(staffReviewsQuery(status, hotelId, roomTypeId))
+  const rooms = data?.roomTypes ?? []
+  const shownRooms = hotelId ? rooms.filter((r) => r.hotelId === hotelId) : rooms
+  const hotelName = (id: string) => hotels.find((h) => h.id === id)?.name
   const [acting, setActing] = useState<{ review: StaffReview; to: ReviewStatus } | null>(null)
   const counts = data?.counts
 
@@ -49,8 +53,8 @@ export function ReviewsPage() {
         overlap
       />
 
-      <BannerBar className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-        <div role="tablist" aria-label="Review status" className="flex flex-wrap gap-1">
+      <BannerBar className="flex flex-col gap-2 xl:flex-row xl:items-center xl:justify-between">
+        <div role="tablist" aria-label="Review status" className="flex flex-wrap gap-1 xl:flex-nowrap">
           {TABS.map((t) => (
             <button key={t.id} type="button" role="tab" aria-selected={status === t.id} onClick={() => setStatus(t.id)}
               className={cn('rounded-2xl px-4 py-2.5 text-sm font-semibold transition', status === t.id ? 'bg-primary text-white' : 'text-muted hover:bg-surface-2')}>
@@ -58,13 +62,45 @@ export function ReviewsPage() {
             </button>
           ))}
         </div>
-        {hotels.length > 1 && (
-          <Select aria-label="Hotel" value={hotelId ?? ''} onChange={(e) => setHotelId(e.target.value || null)} wrapperClassName="sm:w-64" className="border-transparent bg-surface-2">
-            <option value="">All my hotels</option>
-            {hotels.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+        <div className="flex flex-col gap-2 sm:flex-row">
+          {hotels.length > 1 && (
+            <Select aria-label="Hotel" value={hotelId ?? ''} onChange={(e) => { setHotelId(e.target.value || null); setRoomTypeId(null) }} wrapperClassName="sm:w-56" className="border-transparent bg-surface-2">
+              <option value="">All my hotels</option>
+              {hotels.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
+            </Select>
+          )}
+          <Select aria-label="Room" value={roomTypeId ?? ''} onChange={(e) => setRoomTypeId(e.target.value || null)} wrapperClassName="sm:w-56" className="border-transparent bg-surface-2">
+            <option value="">All rooms</option>
+            {shownRooms.map((r) => <option key={r.id} value={r.id}>{r.name}{!hotelId && hotels.length > 1 ? ` (${hotelName(r.hotelId) ?? 'hotel'})` : ''}</option>)}
           </Select>
-        )}
+        </div>
       </BannerBar>
+
+      {shownRooms.length > 0 && (
+        <section aria-label="Stars per room" className="mt-6">
+          <h2 className="mb-3 text-sm font-semibold text-strong">Stars per room <span className="font-normal text-muted">(published reviews; a room without any shows as new, 5.0)</span></h2>
+          <ul className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {shownRooms.map((r) => (
+              <li key={r.id}>
+                <button type="button" onClick={() => setRoomTypeId(roomTypeId === r.id ? null : r.id)} aria-pressed={roomTypeId === r.id}
+                  className={cn('flex w-full items-center justify-between gap-3 rounded-2xl border p-4 text-left transition',
+                    roomTypeId === r.id ? 'border-primary bg-primary-soft' : 'border-border bg-surface hover:border-border-strong')}>
+                  <span className="min-w-0">
+                    <span className="block truncate font-semibold text-strong">{r.name}</span>
+                    <span className="block text-xs text-muted">
+                      {hotels.length > 1 && `${hotelName(r.hotelId) ?? ''} · `}{r.count} published{r.pending ? ` · ${r.pending} waiting` : ''}
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-1.5">
+                    <StarRating value={r.rating ?? 5} showValue={false} size="sm" label={`${r.name} rating`} />
+                    <span className="text-lg font-bold text-strong">{(r.rating ?? 5).toFixed(1)}</span>
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
 
       <div className="mt-6">
         {error ? <ErrorNote>{error.message}</ErrorNote>
@@ -103,6 +139,8 @@ function ReviewRow({ review: r, onAct }: { review: StaffReview; onAct: (to: Revi
           </div>
           <p className="mt-1.5 text-sm text-muted">
             <span className="font-semibold text-text">{r.hotel.name}</span>
+            {r.hotel.starRating ? <span className="text-warning" aria-label={`${r.hotel.starRating} star hotel`}> {'★'.repeat(r.hotel.starRating)}</span> : null}
+            {r.roomType && <> · <span className="font-semibold text-text">{r.roomType.name}</span></>}
             {r.booking && <> · {r.booking.guestName} · <span className="font-mono text-xs">{r.booking.reference}</span> · stayed {fmtDate(r.booking.checkIn, { day: 'numeric', month: 'short' })} – {fmtDate(r.booking.checkOut, { day: 'numeric', month: 'short', year: 'numeric' })}</>}
           </p>
         </div>
