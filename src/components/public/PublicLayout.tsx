@@ -1,6 +1,6 @@
 import { createContext, useContext, useLayoutEffect, useState } from 'react'
 import { Link, Outlet } from '@tanstack/react-router'
-import { BedDouble, Heart, Hotel, Mail, MapPin, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
+import { BedDouble, Heart, Hotel, Mail, MapPin, Menu, Phone, Rows3, Sparkles, UserRound, X } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
 import { Logo, ThemeToggle } from '../ui'
 import { useAuth } from '../../lib/auth'
@@ -128,21 +128,21 @@ export function PublicLayout() {
 function PropertyHeader({ comparing, saved }: { comparing: number; saved: number }) {
   const property = usePropertySite()!
   const { user } = useAuth()
-  const section = 'rounded-full px-3 py-2 text-sm font-medium text-text transition hover:bg-surface hover:text-strong'
+  const [open, setOpen] = useState(false)
+  const pages = [
+    ...(property.several ? [{ to: '/hotels', label: 'Hotels' }] : []),
+    { to: '/rooms', label: 'Rooms' }, { to: '/about', label: 'About' }, { to: '/reviews', label: 'Reviews' }, { to: '/location', label: 'Location' },
+  ] as const
+  const section = 'rounded-full px-3 py-2 text-sm font-medium text-text transition hover:bg-surface hover:text-strong data-[status=active]:bg-surface data-[status=active]:text-primary'
   const icon = 'relative grid size-11 place-items-center rounded-full text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
   return (
     <header className="sticky top-0 z-30 bg-bg/85 backdrop-blur-xl">
       <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
         <Link to="/" aria-label={`${property.name} home`} className="mr-auto min-w-0 lg:mr-0 lg:flex-1"><Logo /></Link>
         <nav aria-label="Main" className="hidden items-center gap-1 lg:flex">
-          {property.several && <Link to="/hotels" className={section}>Hotels</Link>}
-          <Link to="/" hash="rooms" className={section}>Rooms</Link>
-          <Link to="/" hash="about" className={section}>About</Link>
-          <Link to="/" hash="reviews" className={section}>Reviews</Link>
-          <Link to="/" hash="location" className={section}>Location</Link>
+          {pages.map((p) => <Link key={p.to} to={p.to} className={section}>{p.label}</Link>)}
         </nav>
         <div className="flex items-center gap-0.5 sm:gap-1 lg:flex-1 lg:justify-end">
-          {property.several && <Link to="/hotels" className={cn(icon, 'lg:hidden')} aria-label="Hotels"><Hotel className="size-5" /></Link>}
           <Link to="/compare" className={cn(icon, 'max-sm:hidden')} aria-label={`Compare rooms${comparing ? ` (${comparing})` : ''}`}><Rows3 className="size-5" /><Dot n={comparing} /></Link>
           <Link to="/wishlist" className={icon} aria-label={`Wishlist${saved ? ` (${saved})` : ''}`}><Heart className="size-5" /><Dot n={saved} /></Link>
           <ThemeToggle className="max-sm:hidden" />
@@ -151,13 +151,25 @@ function PropertyHeader({ comparing, saved }: { comparing: number; saved: number
             ? <Link to="/account" aria-label="Your account" className={icon}><UserRound className="size-5" /></Link>
             : <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
                 className="hidden h-11 items-center whitespace-nowrap rounded-full px-3 text-sm font-semibold text-text hover:bg-surface sm:inline-flex">Sign in</Link>}
-          <Link to="/" hash="rooms" className="ml-1 inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-strong px-5 text-sm font-semibold text-bg hover:opacity-90">
+          <Link to="/rooms" className="ml-1 inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-strong px-5 text-sm font-semibold text-bg hover:opacity-90">
             <BedDouble className="size-4 max-sm:hidden" /> Book now
           </Link>
           {!user && <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
             className={cn(icon, 'sm:hidden')} aria-label="Sign in"><UserRound className="size-5" /></Link>}
+          <button type="button" onClick={() => setOpen((o) => !o)} aria-expanded={open} aria-controls="site-menu" aria-label={open ? 'Close menu' : 'Menu'}
+            className={cn(icon, 'lg:hidden')}>{open ? <X className="size-5" /> : <Menu className="size-5" />}</button>
         </div>
       </div>
+      {open && (
+        <nav id="site-menu" aria-label="Site" className="border-t border-border bg-bg px-4 pb-4 pt-2 sm:px-8 lg:hidden">
+          <ul className="mx-auto grid max-w-7xl gap-1">
+            {pages.map((p) => (
+              <li key={p.to}><Link to={p.to} onClick={() => setOpen(false)} className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface data-[status=active]:bg-surface data-[status=active]:text-primary">{p.label}</Link></li>
+            ))}
+            <li className="sm:hidden"><Link to="/compare" onClick={() => setOpen(false)} className="block rounded-2xl px-4 py-3 text-base font-semibold text-text hover:bg-surface">Compare rooms{comparing ? ` (${comparing})` : ''}</Link></li>
+          </ul>
+        </nav>
+      )}
     </header>
   )
 }
@@ -240,7 +252,11 @@ function PropertyFooter() {
           <p className="font-semibold text-strong">Stay with us</p>
           <p>{property.several
             ? <Link to="/hotels" className={a}>Our hotels</Link>
-            : <Link to="/" hash="rooms" className={a}>Rooms</Link>}</p>
+            : <Link to="/rooms" className={a}>Rooms</Link>}</p>
+          {property.several && <p><Link to="/rooms" className={a}>Rooms</Link></p>}
+          <p><Link to="/about" className={a}>About</Link></p>
+          <p><Link to="/reviews" className={a}>Reviews</Link></p>
+          <p><Link to="/location" className={a}>Location</Link></p>
           <p><Link to="/compare" className={a}>Compare rooms</Link></p>
           <p><Link to="/wishlist" className={a}>Wishlist</Link></p>
         </div>

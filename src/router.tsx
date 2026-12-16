@@ -58,6 +58,7 @@ import { PlatformPage, platformQuery } from './routes/dashboard/platform'
 import { DemoRequestPage, demoRequestsQuery } from './routes/dashboard/demo'
 import { AcceptInvitePage } from './routes/auth/accept-invite'
 import { ContentPage } from './routes/public/content'
+import { PropertyAboutPage, PropertyLocationPage, PropertyReviewsPage, PropertyRoomsPage } from './routes/public/property-pages'
 import { BlogIndexPage, BlogPostPage } from './routes/public/blog'
 import { BrandContentPage, type BrandContentTab, BRAND_CONTENT_TABS } from './routes/dashboard/brand-content'
 import { teamQuery } from './lib/team-queries'
@@ -185,6 +186,27 @@ const publicRoomRoute = createRoute({
 
 const compareRoute = createRoute({ getParentRoute: () => publicRoute, path: '/compare', beforeLoad: hotelPagesOnly, component: ComparePage })
 const wishlistRoute = createRoute({ getParentRoute: () => publicRoute, path: '/wishlist', beforeLoad: hotelPagesOnly, component: WishlistPage })
+
+/**
+ * A property's own site has a page each for its Rooms, About, Reviews and Location (the home page previews them).
+ * /about there is the hotel's, not Roomsville's content page, and /contact goes to Location. Elsewhere /rooms,
+ * /reviews and /location go home.
+ */
+const propertyPage = <P extends string>(path: P, component: () => React.ReactNode) => createRoute({
+  getParentRoute: () => publicRoute,
+  path,
+  validateSearch: parseStaySearch,
+  beforeLoad: () => { if (site.kind !== 'property' || !site.slug) throw redirect({ to: '/' }) },
+  loaderDeps: ({ search }) => search,
+  loader: ({ context: { queryClient: qc }, deps }) => qc.ensureQueryData(publicHotelQuery(site.slug!, stayFromSearch(deps))),
+  component,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
+})
+const propertyRoutes = [
+  propertyPage('/rooms', PropertyRoomsPage),
+  propertyPage('/reviews', PropertyReviewsPage),
+  propertyPage('/location', PropertyLocationPage),
+]
 
 /** The booking page for a hold: `/book?hold=<hold group>`. */
 const bookRoute = createRoute({
@@ -419,9 +441,13 @@ const platformSettingsRoute = createRoute({
 
 /* Brand and content (Stage 15): built-in content pages, pages the admin adds (/p/…) and the blog. */
 const SYSTEM_PAGES = ['about', 'contact', 'help', 'privacy', 'terms'] as const
-const systemPageRoutes = SYSTEM_PAGES.map((slug) => createRoute({
-  getParentRoute: () => publicRoute, path: `/${slug}`, component: () => <ContentPage slug={slug} />,
-}))
+const systemPageRoutes = SYSTEM_PAGES.map((slug) =>
+  site.kind === 'property' && slug === 'about' ? propertyPage('/about', PropertyAboutPage)
+  : createRoute({
+    getParentRoute: () => publicRoute, path: `/${slug}`,
+    beforeLoad: () => { if (site.kind === 'property' && slug === 'contact') throw redirect({ to: '/location' }) },
+    component: () => <ContentPage slug={slug} />,
+  }))
 const customPageRoute = createRoute({
   getParentRoute: () => publicRoute,
   path: '/p/$slug',
@@ -498,7 +524,7 @@ const widgetRoute = createRoute({
 
 const routeTree = rootRoute.addChildren([
   widgetRoute,
-  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, bookRoute, findBookingRoute, bookingRoute, manageBookingRoute,
+  publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, ...propertyRoutes, bookRoute, findBookingRoute, bookingRoute, manageBookingRoute,
     ...systemPageRoutes, customPageRoute, blogIndexRoute, blogPostRoute,
     accountRoute.addChildren(accountChildren)]),
   loginRoute,
