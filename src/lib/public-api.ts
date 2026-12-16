@@ -16,7 +16,8 @@ import type {
 } from './types'
 import { priceStay, type ServicePricingMode } from './pricing'
 import { demoRoomHeld } from './demo-holds'
-import { approvedDemoReviews, demoRatingSummary } from './demo-reviews'
+import { approvedDemoReviews, demoRatingSummary, demoRoomRatings } from './demo-reviews'
+import { readDemoSiteContent } from './site-content-api'
 import { addDays, overlaps, parseISO, toISO } from './utils'
 
 export interface PublicApi {
@@ -163,8 +164,9 @@ const localPublic: PublicApi = {
     const { cat, amenities, hotelOf } = demoWorld()
     const h = findDemoHotel(idOrSlug)
     const rooms = hotelOf(h)
+    const rated = demoRoomRatings()
     const roomTypes = rooms.map((r) => {
-      const t = demoRoomType(r, h.id, amenities)
+      const t = { ...demoRoomType(r, h.id, amenities), ...rated(r.id) }
       return stay ? { ...t, availableRooms: demoRoomFree(r, stay.checkIn, stay.checkOut) ? 1 : 0, fitsParty: fitsShare(t, stay) } : t
     }).sort((a, b) => a.basePrice - b.basePrice)
     return latency({
@@ -173,7 +175,8 @@ const localPublic: PublicApi = {
       roomTypes,
       services: cat.services.filter((s) => s.hotelId === h.id && s.isActive).map(({ id, name, description, price, pricing }) => ({ id, name, description, price, pricing })),
       settings: cat.settings[h.id] ?? null,
-      reviews: approvedDemoReviews(h.id),
+      reviews: approvedDemoReviews(h.id, 30),
+      siteContent: readDemoSiteContent(h.id),
     })
   },
 
@@ -191,7 +194,7 @@ const localPublic: PublicApi = {
     const room = localDb.load().rooms.find((r) => r.id === id)
     const h = room && cat.hotels.find((x) => x.isActive && x.locations.includes(room.location))
     if (!room || !h) throw demoProblem('Room type not found', 404)
-    const t = demoRoomType(room, h.id, amenities)
+    const t = { ...demoRoomType(room, h.id, amenities), ...demoRoomRatings()(room.id) }
     return latency({
       ...t,
       ...(stay ? { availableRooms: demoRoomFree(room, stay.checkIn, stay.checkOut) ? 1 : 0, fitsParty: fitsShare(t, stay) } : {}),

@@ -674,9 +674,31 @@ export interface PublicRoomType {
   availableRooms?: number
   /** With a stay: one room of this type sleeps the party's share. */
   fitsParty?: boolean
+  /** Average of this room type's approved reviews; null = no reviews yet (shown as new, 5.0). */
+  rating?: number | null
+  reviewCount?: number
 }
 
-export interface Review { id: string; rating: number; title: string; body: string; createdAt: string; author: string }
+export interface Review {
+  id: string; rating: number; title: string; body: string; createdAt: string; author: string
+  /** The room type the guest stayed in. */
+  roomType?: { id: string; name: string } | null
+}
+
+/**
+ * The words and photos of a hotel's own booking site, set by its owner or manager on the dashboard's Website card.
+ * Every field is optional: an empty one falls back to the site's own words or the hotel's photos.
+ */
+export interface HotelSiteContent {
+  heroEyebrow?: string; heroSubtitle?: string; heroImages?: string[]
+  howTitle?: string; howText?: string
+  storyLine1?: string; storyLine2?: string; storyLine3?: string; storyAside?: string; storyText?: string; storyImages?: string[]
+  aboutTitle?: string; aboutLead?: string; aboutStory?: string; aboutImage?: string
+  aboutRoomsTitle?: string; aboutRoomsText?: string; aboutRoomsImage?: string
+  aboutFacilitiesText?: string; aboutFacilitiesImage?: string
+  supportLabel?: string; locationImage?: string
+}
+export type HotelSiteContentKey = keyof HotelSiteContent
 
 /* ---------------------------------------------------------------- reviews (Stage 12) */
 
@@ -712,11 +734,14 @@ export interface StaffReview extends ReviewDraft {
   moderatedAt: string | null
   createdAt: string
   updatedAt: string
-  hotel: { id: string; slug: string; name: string }
+  hotel: { id: string; slug: string; name: string; starRating?: number | null }
+  roomType?: { id: string; name: string } | null
   booking: { reference: string; guestName: string; checkIn: string; checkOut: string } | null
   moderator: { fullName: string } | null
 }
-export interface StaffReviews { items: StaffReview[]; counts: Record<ReviewStatus, number> }
+/** A room type's star average from approved reviews (null = none yet), and how many wait for a decision. */
+export interface RoomTypeRating { id: string; name: string; hotelId: string; rating: number | null; count: number; pending: number }
+export interface StaffReviews { items: StaffReview[]; counts: Record<ReviewStatus, number>; roomTypes?: RoomTypeRating[] }
 export type ReviewStatusFilter = ReviewStatus | 'all'
 
 export interface PublicService { id: string; name: string; description: string; price: number; pricing: ServicePricing }
@@ -727,6 +752,7 @@ export interface HotelPage extends PublicHotel {
   services: PublicService[]
   settings: HotelSettings | null
   reviews: Review[]
+  siteContent?: HotelSiteContent
 }
 
 export interface RoomTypePage extends PublicRoomType {
@@ -925,7 +951,7 @@ export type PaymentResult =
 
 /* ---------------------------------------------------------------- notifications (Stage 13) */
 
-export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
+export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'booking_updated' | 'stay_completed' | 'booking_cancelled' | 'payment_failed' | 'hold_expired'
   | 'refund_processed' | 'refund_failed' | 'review_pending' | 'review_published' | 'review_hidden' | 'enquiry_received'
   | 'property_submitted' | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
@@ -933,7 +959,7 @@ export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'bookin
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
  * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
  * aren't switchable. */
-export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted'
+export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted' | 'booking_updated' | 'stay_completed'
   | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
   | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'>

@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.10'
+export const VERSION = '0.18.11'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -781,9 +781,9 @@ const shortName = (full: string | null | undefined) => {
 
 /** Latest approved reviews of a hotel with the author's short name (RLS would also show a signed-in author or staff their pending ones). */
 async function hotelReviews(db: SupabaseClient, hotelId: string, limit = 10) {
-  const rows = must(await db.from('reviews').select('id, user_id, rating, title, body, created_at')
-    .eq('hotel_id', hotelId).eq('status', 'approved').order('created_at', { ascending: false }).limit(limit), 'reviews') as
-    { id: string; user_id: string; rating: number; title: string; body: string; created_at: string }[]
+  const rows = must(await db.from('reviews').select('id, user_id, rating, title, body, created_at, room_type:room_types(id, name)')
+    .eq('hotel_id', hotelId).eq('status', 'approved').order('created_at', { ascending: false }).limit(limit), 'reviews') as unknown as
+    { id: string; user_id: string; rating: number; title: string; body: string; created_at: string; room_type: { id: string; name: string } | null }[]
   if (!rows.length) return []
   // Guests can't read other guests' profiles (RLS), but a review shows its author's first name.
   // Only full_name is read, and only "First L." leaves the function.
@@ -792,6 +792,42 @@ async function hotelReviews(db: SupabaseClient, hotelId: string, limit = 10) {
   const byId = new Map(names.map((n) => [n.id, n.full_name]))
   return rows.map(({ user_id, ...r }) => ({ ...r, author: shortName(byId.get(user_id)) }))
 }
+
+/**
+ * Each room type's rating from approved reviews (anyone may read those): { [roomTypeId]: { rating, review_count } }.
+ * A room with no reviews yet has none; the site shows it as new.
+ */
+async function roomTypeRatings(db: SupabaseClient, filter: { hotelId?: string; roomTypeId?: string }) {
+  let q = db.from('reviews').select('room_type_id, rating').eq('status', 'approved').not('room_type_id', 'is', null).limit(5000)
+  if (filter.hotelId) q = q.eq('hotel_id', filter.hotelId)
+  if (filter.roomTypeId) q = q.eq('room_type_id', filter.roomTypeId)
+  const rows = must(await q, 'room ratings') as { room_type_id: string; rating: number }[]
+  const sums = new Map<string, { sum: number; n: number }>()
+  for (const r of rows) {
+    const s = sums.get(r.room_type_id) ?? { sum: 0, n: 0 }
+    s.sum += r.rating; s.n++
+    sums.set(r.room_type_id, s)
+  }
+  return new Map([...sums].map(([id, s]) => [id, { rating: Math.round((s.sum / s.n) * 10) / 10, review_count: s.n }]))
+}
+const withRatings = (types: Row[], ratings: Map<string, { rating: number; review_count: number }>) =>
+  types.map((t) => ({ ...t, rating: ratings.get(t.id as string)?.rating ?? null, review_count: ratings.get(t.id as string)?.review_count ?? 0 }))
+
+/** A site photo: an https link as it is, an uploaded file ({hotel}/site/…) as its public address. */
+const sitePhoto = (v: string) => (v.startsWith('https://') ? v : `${PUBLIC_URL}/storage/v1/object/public/${ROOM_IMAGES_BUCKET}/${v}`)
+/** The hotel's own site words and photos, with photo paths turned into addresses. */
+async function siteContent(db: SupabaseClient, hotelId: string, raw = false): Promise<Row> {
+  const row = must(await db.from('hotel_site_content').select('content').eq('hotel_id', hotelId).maybeSingle(), 'site content') as { content: Row } | null
+  const content = row?.content ?? {}
+  if (raw) return content
+  return Object.fromEntries(Object.entries(content).map(([k, v]) => [k,
+    typeof v === 'string' && SITE_PHOTO_KEYS.includes(k) ? sitePhoto(v)
+      : Array.isArray(v) ? v.map((x) => sitePhoto(String(x))) : v]))
+}
+const SITE_TEXT_KEYS = ['hero_eyebrow', 'hero_subtitle', 'how_title', 'how_text', 'story_line1', 'story_line2', 'story_line3',
+  'story_aside', 'story_text', 'about_title', 'about_lead', 'about_story', 'about_rooms_title', 'about_rooms_text',
+  'about_facilities_text', 'support_label']
+const SITE_PHOTO_KEYS = ['hero_images', 'story_images', 'about_image', 'about_rooms_image', 'about_facilities_image', 'location_image']
 
 /** Add the stay's free rooms (and whether one room fits the party) to shaped room types. */
 function withAvailability(types: Row[], avail: Map<string, Availability> | null, stay: Stay | null) {
@@ -809,14 +845,16 @@ app.get('/hotels/:idOrSlug', async (c) => {
   const stay = stayParams(c)
   const hotel = await findHotel(db, c.req.param('idOrSlug'))
 
-  const [avail, reviews, amenities, roomTypes, services, settings, contact] = await Promise.all([
+  const [avail, reviews, amenities, roomTypes, services, settings, contact, ratings, site] = await Promise.all([
     stay ? availability(db, stay, hotel.id) : null,
-    hotelReviews(db, hotel.id),
+    hotelReviews(db, hotel.id, 30),
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', hotel.id),
     db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', hotel.id).eq('is_active', true).order('base_price'),
     db.from('services').select('id, name, description, price, pricing').eq('hotel_id', hotel.id).eq('is_active', true).order('price'),
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', hotel.id).maybeSingle(),
     hotelContact(db, hotel.id as string),
+    roomTypeRatings(db, { hotelId: hotel.id as string }),
+    siteContent(db, hotel.id as string),
   ])
 
   const amenityList = (must(amenities, 'amenities') as unknown as { amenity: { sort_order: number } }[])
@@ -827,10 +865,11 @@ app.get('/hotels/:idOrSlug', async (c) => {
     ...hotel,
     ...contact,
     amenities: amenityList,
-    room_types: withAvailability((must(roomTypes, 'room types') as Record<string, unknown>[]).map(shapeRoomType), avail, stay),
+    room_types: withRatings(withAvailability((must(roomTypes, 'room types') as Record<string, unknown>[]).map(shapeRoomType), avail, stay), ratings),
     services: must(services, 'services'),
     settings: shapeSettings(must(settings, 'hotel settings') as unknown as Row | null),
     reviews,
+    site_content: site,
     stay,
   }))
 })
@@ -839,8 +878,11 @@ app.get('/hotels/:idOrSlug/room-types', async (c) => {
   const auth = await verifyUserToken(c)
   const db = clientFor(auth?.token)
   const hotel = await findHotel(db, c.req.param('idOrSlug'))
-  const rows = must(await db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', hotel.id).eq('is_active', true).order('base_price'), 'room types')
-  return c.json(keysToCamel({ items: (rows as Record<string, unknown>[]).map(shapeRoomType) }))
+  const [rows, ratings] = await Promise.all([
+    db.from('room_types').select(ROOM_TYPE_SELECT).eq('hotel_id', hotel.id).eq('is_active', true).order('base_price'),
+    roomTypeRatings(db, { hotelId: hotel.id as string }),
+  ])
+  return c.json(keysToCamel({ items: withRatings((must(rows, 'room types') as Record<string, unknown>[]).map(shapeRoomType), ratings) }))
 })
 
 app.get('/room-types/:id', async (c) => {
@@ -855,11 +897,12 @@ app.get('/room-types/:id', async (c) => {
   const row = must(res, 'room type') as Record<string, unknown> | null
   if (!row) throw new ApiError(404, 'Room type not found')
   const { settings, ...hotel } = row.hotel as Row & { id: string; settings: Row | null }
-  const [avail, services] = await Promise.all([
+  const [avail, services, ratings] = await Promise.all([
     stay ? availability(db, stay, hotel.id) : null,
     db.from('services').select('id, name, description, price, pricing').eq('hotel_id', hotel.id).eq('is_active', true).order('price'),
+    roomTypeRatings(db, { roomTypeId: id }),
   ])
-  const [shaped] = withAvailability([shapeRoomType({ ...row, hotel: { ...hotel, settings: shapeSettings(settings) } })], avail, stay)
+  const [shaped] = withRatings(withAvailability([shapeRoomType({ ...row, hotel: { ...hotel, settings: shapeSettings(settings) } })], avail, stay), ratings)
   return c.json(keysToCamel({ ...shaped, services: must(services, 'services'), stay }))
 })
 
@@ -1369,6 +1412,12 @@ export const propertyUrl = (slug: string | null | undefined) => {
   return r && slug && SLUG.test(slug) ? `${schemeFor(r)}://${slug}.${r}` : SITE_URL()
 }
 const EMAIL_FROM = () => env('EMAIL_FROM') ?? 'Roomsville <onboarding@resend.dev>'
+/** The sender for a hotel's own emails: the same address, shown under the hotel's name ("LuxuryHQ <bookings@…>"). */
+export function emailFromHotel(hotelName: string | null | undefined, from = EMAIL_FROM()) {
+  const name = (hotelName ?? '').replace(/[<>"\r\n,;]/g, '').trim().slice(0, 80)
+  const address = /<([^>]+)>/.exec(from)?.[1] ?? from.trim()
+  return name ? `"${name}" <${address}>` : from
+}
 export function emailMode(): 'resend' | 'log' {
   return env('RESEND_API_KEY') ? 'resend' : 'log'
 }
@@ -1388,6 +1437,22 @@ export interface EmailBooking {
   hotel: { name: string; slug?: string; check_in_time: string | null }; room_type: { name: string }
   check_in: string; check_out: string; rooms: number; total: number; currency: string
   guest: { name: string }; cancellation?: { free_until?: string; late_refund_percent?: number }
+  room_total?: number; child_fees?: number; services_total?: number; tax_total?: number
+  services?: { name: string; total: number }[]
+}
+
+/** A paid booking's receipt: what was bought and how it was paid, from the hotel. */
+function receiptLines(b: EmailBooking): string[] {
+  const nights = Math.round((Date.parse(`${b.check_out}T00:00:00Z`) - Date.parse(`${b.check_in}T00:00:00Z`)) / 86_400_000)
+  const by = b.payment_method === 'bank_transfer' ? 'bank transfer' : b.payment_method === 'online' ? 'card, online' : 'at the hotel'
+  return [
+    `Receipt from ${b.hotel.name}`,
+    `${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}, ${nights} night${nights === 1 ? '' : 's'}: ${fmtMoney(b.room_total ?? b.total, b.currency)}`,
+    ...(Number(b.child_fees) > 0 ? [`Child fees: ${fmtMoney(b.child_fees, b.currency)}`] : []),
+    ...(b.services ?? []).map((s) => `${s.name}: ${fmtMoney(s.total, b.currency)}`),
+    ...(Number(b.tax_total) > 0 ? [`Taxes: ${fmtMoney(b.tax_total, b.currency)}`] : []),
+    `Total paid: ${fmtMoney(b.total, b.currency)} (${by})`,
+  ]
 }
 
 /**
@@ -1413,12 +1478,13 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
   if (kind === 'booking_confirmed') {
     subject = `Booking confirmed: ${b.reference} at ${b.hotel.name}`
     const paid = b.payment_status === 'paid'
-      ? `Paid online: ${fmtMoney(b.total, b.currency)}.`
-      : b.payment_method === 'bank_transfer'
+      ? receiptLines(b)
+      : [b.payment_method === 'bank_transfer'
         ? `Total ${fmtMoney(b.total, b.currency)}, by bank transfer.`
-        : `Total ${fmtMoney(b.total, b.currency)}, paid at the hotel.`
+        : `Total ${fmtMoney(b.total, b.currency)}, paid at the hotel.`]
     const free = b.cancellation?.free_until ? `Free cancellation until ${new Date(b.cancellation.free_until).toUTCString()}.` : ''
-    lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, paid, free]
+    if (b.payment_status === 'paid') subject = `Booking confirmed and paid: ${b.reference} at ${b.hotel.name} (receipt)`
+    lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, ...paid, free]
   } else if (kind === 'booking_cancelled') {
     subject = `Booking cancelled: ${b.reference} at ${b.hotel.name}`
     const who = payload.cancelled_by === 'guest' ? 'as you asked' : 'by the hotel'
@@ -1573,6 +1639,7 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
     let error: string | null = null
     try {
       let mail: { subject: string; text: string; html: string }
+      let from = EMAIL_FROM()
       if (row.kind.startsWith('trial_')) {
         mail = renderTrialEmail(row.kind, row.payload ?? {})
       } else if (row.kind.startsWith('demo_')) {
@@ -1584,16 +1651,18 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
         const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
         if (token.error) console.error('Manage link not issued', token.error.message)
         mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null)
+        // Booking emails come from the hotel itself.
+        from = emailFromHotel(booking.hotel?.name)
       }
       const key = env('RESEND_API_KEY')
       if (!key) {
-        console.log(`[email:logged] to=${maskEmail(row.to_email)} subject="${mail.subject}"\n${redactManageToken(mail.text)}`)
+        console.log(`[email:logged] from=${from} to=${maskEmail(row.to_email)} subject="${mail.subject}"\n${redactManageToken(mail.text)}`)
         status = 'logged'
       } else {
         const res = await fetch('https://api.resend.com/emails', {
           method: 'POST',
           headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', 'Idempotency-Key': row.id },
-          body: JSON.stringify({ from: EMAIL_FROM(), to: [row.to_email], subject: mail.subject, html: mail.html, text: mail.text }),
+          body: JSON.stringify({ from, to: [row.to_email], subject: mail.subject, html: mail.html, text: mail.text }),
           signal: AbortSignal.timeout(15_000),
         })
         const body = await res.json().catch(() => ({})) as { id?: string; message?: string }
@@ -1685,6 +1754,17 @@ app.post('/admin/outbox/run', async (c) => {
 })
 
 /** One run of everything that waits for time to pass. A step that fails is named and doesn't stop the others. */
+/**
+ * Check out confirmed stays whose check-out day has passed, so they move to the guest's Past list (and can be
+ * reviewed). Service role: guests can't check bookings out. Throttled to once every 10 minutes per server unless forced.
+ */
+let pastStaysAt = 0
+async function completePastStays(force = false): Promise<number> {
+  if (!force && Date.now() - pastStaysAt < 10 * 60_000) return 0
+  pastStaysAt = Date.now()
+  return must(await admin.rpc('complete_past_stays'), 'past stays') as unknown as number
+}
+
 async function runScheduledJobs() {
   const errors: string[] = []
   const step = async <T>(name: string, work: () => Promise<T>): Promise<T | null> => {
@@ -1699,8 +1779,9 @@ async function runScheduledJobs() {
   const refunds = await step('refunds', () => processRefunds(50))
   const expiredHolds = await step('expired holds', () => sweepExpiredHolds(true))
   const trials = await step('trials', () => sweepTrials(true))
+  const pastStays = await step('past stays', () => completePastStays(true))
   const emails = await step('emails', () => sendQueuedEmails(50))
-  return { result: { refunds, expiredHolds, trials, emails }, error: errors.length ? errors.join('; ') : null }
+  return { result: { refunds, expiredHolds, trials, pastStays, emails }, error: errors.length ? errors.join('; ') : null }
 }
 
 /**
@@ -2976,7 +3057,7 @@ app.put('/admin/notification-settings', async (c) => {
 // --- reviews ----------------------------------------------------------------------
 
 const ADMIN_REVIEW_SELECT = 'id, rating, title, body, status, moderation_note, moderated_at, created_at, updated_at, ' +
-  'hotel:hotels(id, slug, name), booking:bookings(reference, guest_name, check_in, check_out), moderator:admins(full_name)'
+  'hotel:hotels(id, slug, name, star_rating), room_type:room_types(id, name), booking:bookings(reference, guest_name, check_in, check_out), moderator:admins(full_name)'
 
 /** Reviews of the hotels this staff member manages (RLS): ?status=pending|approved|hidden|all&hotelId=… */
 app.get('/admin/reviews', async (c) => {
@@ -2987,15 +3068,33 @@ app.get('/admin/reviews', async (c) => {
   }
   const hotelId = c.req.query('hotelId')
   if (hotelId && !UUID.test(hotelId)) throw new ApiError(400, 'hotelId must be a UUID')
+  const roomTypeId = c.req.query('roomTypeId')
+  if (roomTypeId && !UUID.test(roomTypeId)) throw new ApiError(400, 'roomTypeId must be a UUID')
   let q = db.from('reviews').select(ADMIN_REVIEW_SELECT).order('created_at', { ascending: false }).limit(200)
   if (status !== 'all') q = q.eq('status', status)
   if (hotelId) q = q.eq('hotel_id', hotelId)
-  let counts = db.from('reviews').select('status')
+  if (roomTypeId) q = q.eq('room_type_id', roomTypeId)
+  let counts = db.from('reviews').select('status, rating, room_type_id, room_type:room_types(id, name, hotel_id)').limit(5000)
   if (hotelId) counts = counts.eq('hotel_id', hotelId)
-  const [rows, all] = await Promise.all([q, counts])
+  // Every room type of these hotels (RLS: staff see their own), so rooms without reviews show too (as new).
+  let types = db.from('room_types').select('id, name, hotel_id').order('name').limit(1000)
+  if (hotelId) types = types.eq('hotel_id', hotelId)
+  const [rows, all, typeRows] = await Promise.all([q, counts, types])
   const tally = { pending: 0, approved: 0, hidden: 0 }
-  for (const r of must(all, 'reviews') as { status: ReviewStatus }[]) tally[r.status]++
-  return c.json(keysToCamel({ items: must(rows, 'reviews'), counts: tally }))
+  // Star average per room type, from approved reviews (what guests see), for the room filter.
+  const rooms = new Map<string, { id: string; name: string; hotel_id: string; sum: number; count: number; pending: number }>()
+  for (const rt of must(typeRows, 'room types') as { id: string; name: string; hotel_id: string }[]) rooms.set(rt.id, { ...rt, sum: 0, count: 0, pending: 0 })
+  for (const r of must(all, 'reviews') as unknown as { status: ReviewStatus; rating: number; room_type: { id: string; name: string; hotel_id: string } | null }[]) {
+    if (!roomTypeId || r.room_type?.id === roomTypeId) tally[r.status]++
+    if (!r.room_type) continue
+    const s = rooms.get(r.room_type.id) ?? { ...r.room_type, sum: 0, count: 0, pending: 0 }
+    if (r.status === 'approved') { s.sum += r.rating; s.count++ }
+    if (r.status === 'pending') s.pending++
+    rooms.set(r.room_type.id, s)
+  }
+  const roomTypes = [...rooms.values()].map(({ sum, ...s }) => ({ ...s, rating: s.count ? Math.round((sum / s.count) * 10) / 10 : null }))
+    .sort((a, b) => a.name.localeCompare(b.name))
+  return c.json(keysToCamel({ items: must(rows, 'reviews'), counts: tally, room_types: roomTypes }))
 })
 
 /** Approve, hide or reopen a review: PATCH /admin/reviews/:id { status, note? }. Staff never edit the words. */
@@ -3323,6 +3422,119 @@ app.post('/admin/hotels/:id/logo', async (c) => {
   await removeLogoFile(token, before.logo_path)
   const { logo_path: _, ...logo } = await hotelLogo(db, id)
   return c.json(keysToCamel(logo), 201)
+})
+
+/** The uploaded files ({hotel}/site/…) a site's content points at. */
+function uploadedPaths(content: Row): Set<string> {
+  const paths = new Set<string>()
+  for (const k of SITE_PHOTO_KEYS) {
+    for (const v of Array.isArray(content[k]) ? content[k] as unknown[] : [content[k]]) {
+      if (typeof v === 'string' && !v.startsWith('https://')) paths.add(v)
+    }
+  }
+  return paths
+}
+
+/** Uploads not saved within a day are abandoned (the editor was closed without saving). */
+const ABANDONED_UPLOAD_MS = 24 * 60 * 60 * 1000
+
+/**
+ * After a save, delete the hotel's site photos nothing uses any more: those this save removed, and uploads that were
+ * never saved and are over a day old (newer ones may belong to an editor still open). As the caller, so the bucket's
+ * policies apply. A failure only leaves a stray file, never a broken site.
+ */
+async function removeUnusedSitePhotos(token: string, hotelId: string, before: Set<string>, kept: Set<string>) {
+  try {
+    const bucket = clientFor(token).storage.from(ROOM_IMAGES_BUCKET)
+    const stale = new Set([...before].filter((p) => !kept.has(p)))
+    const listed = await bucket.list(`${hotelId}/site`, { limit: 1000 })
+    if (listed.error) console.warn('Site photos not listed for clean-up:', listed.error.message)
+    for (const f of listed.data ?? []) {
+      const path = `${hotelId}/site/${f.name}`
+      const made = Date.parse(f.created_at ?? '')
+      if (!kept.has(path) && Number.isFinite(made) && Date.now() - made > ABANDONED_UPLOAD_MS) stale.add(path)
+    }
+    if (!stale.size) return
+    const rm = await bucket.remove([...stale])
+    if (rm.error) console.warn('Unused site photos stayed in storage:', rm.error.message)
+  } catch (e) {
+    console.warn('Site photo clean-up failed', e)
+  }
+}
+
+/** The hotel's own site words and photos, for the dashboard's Website card: { content (paths as stored), photos (addresses) }. */
+app.get('/admin/hotels/:id/site-content', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id)
+  const [raw, shown] = await Promise.all([siteContent(db, id, true), siteContent(db, id)])
+  return c.json(keysToCamel({ content: raw, shown }))
+})
+
+/**
+ * Save the site's words and photos: PUT { content }. Known keys only; empty text falls back to the site's own words.
+ * Photos are https links or files uploaded with POST /admin/hotels/:id/site-images. Postgres checks it again.
+ */
+app.put('/admin/hotels/:id/site-content', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user, token } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  const body = await jsonBody(c)
+  onlyFields(body, ['content'])
+  const input = body.content
+  if (!input || typeof input !== 'object' || Array.isArray(input)) throw new ApiError(400, '"content" must be an object')
+  const content: Row = {}
+  for (const [key, v] of Object.entries(input as Row)) {
+    const k = key.replace(/[A-Z]/g, (m) => `_${m.toLowerCase()}`)
+    if (SITE_TEXT_KEYS.includes(k)) {
+      if (v === null || v === undefined) continue
+      if (typeof v !== 'string') throw new ApiError(400, `"${key}" must be text`)
+      const s = v.trim()
+      if (s.length > 4000) throw new ApiError(400, `"${key}" can be at most 4000 characters`)
+      if (s) content[k] = s
+    } else if (SITE_PHOTO_KEYS.includes(k)) {
+      const list = Array.isArray(v) ? v : v ? [v] : []
+      if (list.length > 3) throw new ApiError(400, `"${key}" can hold at most 3 photos`)
+      const ok = list.map((x) => String(x).trim()).filter(Boolean)
+      for (const x of ok) {
+        if (!/^https:\/\/[^\s<>"]{1,500}$/.test(x) && !new RegExp(`^${id}/site/[0-9a-f-]{36}\\.(png|jpe?g|webp|avif)$`).test(x)) {
+          throw new ApiError(400, `Photos in "${key}" must be https links or photos uploaded here`)
+        }
+      }
+      if (!ok.length) continue
+      content[k] = k.endsWith('_images') ? ok : ok[0]
+    } else {
+      throw new ApiError(400, `Unknown site field "${key}"`)
+    }
+  }
+  const before = await siteContent(db, id, true)
+  const res = await db.from('hotel_site_content').upsert({ hotel_id: id, content }).select('hotel_id').maybeSingle()
+  if (res.error) throw fromDb(res.error, 'site content')
+  if (!res.data) throw new ApiError(403, "You can't change this hotel's website")
+  await removeUnusedSitePhotos(token, id, uploadedPaths(before), uploadedPaths(content))
+  const [raw, shown] = await Promise.all([siteContent(db, id, true), siteContent(db, id)])
+  return c.json(keysToCamel({ content: raw, shown }))
+})
+
+/** Upload a photo for the hotel's site (multipart `file`; PNG, JPEG, WebP or AVIF, at most 8 MB): { path, url }. As the caller. */
+app.post('/admin/hotels/:id/site-images', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user, token } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  if (!(c.req.header('Content-Type') ?? '').includes('multipart/form-data')) throw new ApiError(400, 'Send the photo as multipart/form-data with a "file" field')
+  const file = (await c.req.parseBody()).file
+  if (!(file instanceof File)) throw new ApiError(400, 'Add the photo in a "file" field')
+  const ext = PHOTO_TYPES[file.type]
+  if (!ext) throw new ApiError(415, `Photos must be PNG, JPEG, WebP or AVIF (this file is ${file.type || 'of an unknown type'})`)
+  if (file.size > 8 * 1024 * 1024) throw new ApiError(413, `Photos can be at most 8 MB (this one is ${(file.size / 1048576).toFixed(1)} MB)`)
+  const path = `${id}/site/${crypto.randomUUID()}.${ext}`
+  const up = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
+  if (up.error) {
+    const status = Number((up.error as { statusCode?: string }).statusCode)
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't add photos to this hotel's website")
+    throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
+  }
+  return c.json({ path, url: sitePhoto(path) }, 201)
 })
 
 /** Remove the hotel's uploaded logo (its site shows its name again). */
@@ -3733,6 +3945,8 @@ app.post('/me/wishlist/merge', async (c) => {
 /** Bookings made on this account (one entry per group of rooms), newest stay first. */
 app.get('/me/bookings', async (c) => {
   const { db } = await requireGuest(c)
+  // The timer may be off (no jobs configured): finished stays still move to Past when the guest looks.
+  await completePastStays().catch((e) => console.error('Past stays not completed', e))
   return c.json(keysToCamel({ items: must(await db.rpc('my_bookings'), 'bookings') }))
 })
 

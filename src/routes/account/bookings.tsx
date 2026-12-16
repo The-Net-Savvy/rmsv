@@ -17,12 +17,23 @@ const STATUS: Record<BookingConfirmation['status'], { label: string; tone: Statu
   pending: { label: 'Pending', tone: 'warning' }, confirmed: { label: 'Confirmed', tone: 'success' }, completed: { label: 'Completed', tone: 'neutral' },
   cancelled: { label: 'Cancelled', tone: 'danger' }, failed: { label: 'Failed', tone: 'danger' }, expired: { label: 'Expired', tone: 'neutral' },
 }
-const PAYMENT: Record<BookingConfirmation['paymentStatus'], string> = {
-  unpaid: 'Not paid yet', paid: 'Paid online', partially_refunded: 'Partly refunded', refunded: 'Refunded',
+/** How the stay is paid, in the guest's words: "Not paid yet" only while nothing is settled. */
+export function paymentLabel(b: Pick<BookingConfirmation, 'paymentStatus' | 'paymentMethod' | 'status'>): string {
+  if (b.paymentStatus === 'refunded') return 'Refunded'
+  if (b.paymentStatus === 'partially_refunded') return 'Partly refunded'
+  if (b.paymentStatus === 'paid') {
+    return b.paymentMethod === 'bank_transfer' ? 'Paid by bank transfer' : b.paymentMethod === 'online' ? 'Paid online' : 'Paid at the hotel'
+  }
+  if (b.status === 'cancelled') return 'Nothing paid'
+  if (b.paymentMethod === 'pay_at_hotel' && b.status !== 'pending') return 'Pay at the hotel'
+  return 'Not paid yet'
 }
 
-/** A stay that hasn't ended and is still on. Everything else (ended, cancelled) is past. */
-export const isUpcoming = (b: BookingConfirmation) => b.status === 'confirmed' && b.checkOut >= todayISO()
+/**
+ * A stay that is still on (confirmed, or waiting for the hotel to confirm a transfer) and whose check-out day has
+ * not passed. From the day after check-out it is past (the server also checks it out and thanks the guest).
+ */
+export const isUpcoming = (b: BookingConfirmation) => (b.status === 'confirmed' || b.status === 'pending') && b.checkOut >= todayISO()
 
 /** Account → My bookings: upcoming and past stays, each with what cancelling now would refund. */
 export function MyBookingsPage() {
@@ -30,7 +41,9 @@ export function MyBookingsPage() {
   const qc = useQueryClient()
   const { data, error, isPending } = useQuery(myBookingsQuery(user?.id))
   const { data: reviews } = useQuery(myReviewsQuery(user?.id))
-  const [tab, setTab] = useState<'upcoming' | 'past'>('upcoming')
+  // Notifications about a finished stay open the Past tab (?tab=past).
+  const [tab, setTab] = useState<'upcoming' | 'past'>(() =>
+    typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('tab') === 'past' ? 'past' : 'upcoming')
   const upcoming = (data ?? []).filter(isUpcoming).sort((a, b) => a.checkIn.localeCompare(b.checkIn))
   const past = (data ?? []).filter((b) => !isUpcoming(b))
   const list = tab === 'upcoming' ? upcoming : past
@@ -99,7 +112,7 @@ function BookingRow({ booking: b, review, onChanged }: { booking: BookingConfirm
           </div>
           <div className="flex flex-wrap items-baseline justify-between gap-2 border-t border-border pt-3">
             <p className="text-sm text-muted">
-              <span className="text-base font-semibold text-strong">{moneyExact(b.total, b.currency)}</span> · {PAYMENT[b.paymentStatus]}
+              <span className="text-base font-semibold text-strong">{moneyExact(b.total, b.currency)}</span> · {paymentLabel(b)}
               {refunded > 0 && <> · <span className="text-success">{moneyExact(refunded, b.currency)} refunded</span></>}
             </p>
             <Link to="/booking/$reference" params={{ reference: b.reference }} className="inline-flex items-center gap-1 text-sm font-semibold text-primary hover:underline">

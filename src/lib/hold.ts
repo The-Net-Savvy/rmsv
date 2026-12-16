@@ -364,15 +364,53 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
 export function demoDeskConfirmed(reference: string) {
   const found = readDemoConfirmations().find((c) => c.data.references.includes(reference) && c.data.status === 'pending')
   if (!found) return
-  const data: BookingConfirmation = { ...found.data, status: 'confirmed', confirmedAt: new Date().toISOString() }
+  // The hotel confirms a transfer once the money arrived: it is paid (as app.confirm_pending_booking).
+  const data: BookingConfirmation = { ...found.data, status: 'confirmed', paymentStatus: 'paid', confirmedAt: new Date().toISOString() }
   writeDemoConfirmations(readDemoConfirmations().map((c) => (c.group === found.group ? { ...c, data } : c)))
+  const db = localDb.load()
+  for (const b of db.bookings) if (b.reference && data.references.includes(b.reference)) b.paymentStatus = 'paid'
+  localDb.save(db)
   const stay = stayLabel(data.checkIn, data.checkOut)
   demoNotifyGuest(found.userId ?? undefined, { kind: 'booking_confirmed', hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.confirmed',
-    dedupeKey: `booking_confirmed:${found.group}`, title: 'Booking confirmed', body: `${data.hotel.name}, ${stay} (${data.reference}).`, link: `/booking/${data.reference}` })
-  logDemoEmail(data.guest.email, `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
+    dedupeKey: `booking_confirmed:${found.group}`, title: 'Booking confirmed',
+    body: `${data.hotel.name}, ${stay} (${data.reference}). Your transfer was received: your receipt is in your email.`, link: `/booking/${data.reference}` })
+  logDemoEmail(data.guest.email, `Booking confirmed and paid: ${data.reference} at ${data.hotel.name} (receipt)`, [
     `Hi ${data.guest.name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
-    `Total ${data.total} ${data.currency}, by bank transfer.`,
+    `Receipt from ${data.hotel.name}`, `Total paid: ${data.total} ${data.currency} (bank transfer)`,
   ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
+}
+
+const DESK_WORDS: Record<string, string> = { pending: 'pending', confirmed: 'confirmed', checked_in: 'checked in', checked_out: 'checked out' }
+/** Any other desk move (demo): the guest hears the new status; a check-out thanks them and asks for a review. */
+export function demoDeskStatusChanged(reference: string, status: string) {
+  const found = readDemoConfirmations().find((c) => c.data.references.includes(reference))
+  if (!found) return
+  const d = found.data
+  const stay = stayLabel(d.checkIn, d.checkOut)
+  const base = { hotelId: d.hotel.id, bookingReference: d.reference }
+  if (status === 'checked_out') {
+    demoNotifyGuest(found.userId ?? undefined, { ...base, kind: 'stay_completed', source: 'db:bookings.completed', dedupeKey: `stay_completed:${found.group}`,
+      title: 'Thanks for staying', body: `Your stay at ${d.hotel.name}, ${stay} (${d.reference}), is complete. How was your room? Leave a review.`, link: '/account/bookings?tab=past' })
+    return
+  }
+  demoNotifyGuest(found.userId ?? undefined, { ...base, kind: 'booking_updated', source: 'db:bookings.updated', dedupeKey: `booking_updated:${found.group}:${status}:${Date.now()}`,
+    title: status === 'checked_in' ? "You're checked in" : `Booking ${DESK_WORDS[status] ?? status}`,
+    body: `${d.hotel.name}, ${stay} (${d.reference}) is now ${DESK_WORDS[status] ?? status}.`, link: `/booking/${d.reference}` })
+}
+
+/** Confirmed stays whose check-out day has passed are checked out (demo of complete_past_stays), with a thank-you. */
+function demoCompletePastStays(userId: string) {
+  const today = new Date().toISOString().slice(0, 10)
+  const db = localDb.load()
+  let changed = false
+  for (const c of readDemoConfirmations().filter((x) => x.userId === userId && x.data.status === 'confirmed' && x.data.checkOut < today)) {
+    const desk = db.bookings.filter((b) => !!b.reference && c.data.references.includes(b.reference) && b.status !== 'cancelled' && b.status !== 'checked_out')
+    if (!desk.length) continue
+    for (const b of desk) b.status = 'checked_out'
+    changed = true
+    demoDeskStatusChanged(c.data.reference, 'checked_out')
+  }
+  if (changed) localDb.save(db)
 }
 
 /** The guest cancels (demo): whole group, refund by the hotel's policy, as app.guest_cancel does. */
@@ -599,6 +637,7 @@ const emailHotel = (b: BookingConfirmation) => ({ id: b.hotel.id, slug: b.hotel.
 
 /** Bookings made on this account (never matched by email), newest stay first. */
 export function demoMyBookings(userId: string): BookingConfirmation[] {
+  demoCompletePastStays(userId)
   return readDemoConfirmations().filter((c) => c.userId === userId).map(demoView)
     .sort((a, b) => b.checkIn.localeCompare(a.checkIn) || a.reference.localeCompare(b.reference))
 }

@@ -355,7 +355,7 @@ export function checkLogo(file: File): string | null {
 }
 
 /** Shrink an uploaded photo so the demo's localStorage can hold a few of them (PNG keeps a logo's transparency). */
-async function downscale(file: File, max = 1200, type: 'image/jpeg' | 'image/png' = 'image/jpeg'): Promise<string> {
+export async function downscale(file: File, max = 1200, type: 'image/jpeg' | 'image/png' = 'image/jpeg'): Promise<string> {
   const bitmap = await createImageBitmap(file).catch(() => { throw new Error(`${file.name} could not be read as an image.`) })
   const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height))
   const canvas = document.createElement('canvas')

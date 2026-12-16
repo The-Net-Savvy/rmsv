@@ -1,5 +1,5 @@
 import { Link } from '@tanstack/react-router'
-import { BedDouble, Check, Maximize2, Plus, Rows3, Users } from 'lucide-react'
+import { BedDouble, Check, MapPin, Maximize2, Plus, Rows3, Star, Users } from 'lucide-react'
 import { Img, Modal } from '../ui'
 import { ImageSlider } from '../shared'
 import { useCompare } from '../../lib/compare'
@@ -37,8 +37,25 @@ export function CompareToggle({ type, className }: { type: Pick<PublicRoomType, 
   )
 }
 
-export function RoomTypeCard({ type, currency, stay, search, onQuickLook }: {
-  type: PublicRoomType; currency: string; stay: Stay | null; search: StaySearch; onQuickLook: () => void
+/**
+ * A room's stars: the average of its approved reviews, or 5.0 marked "New" until the first review is approved
+ * (so a guest can tell a fresh room from a reviewed one).
+ */
+export function RoomRating({ type, className, light }: { type: Pick<PublicRoomType, 'rating' | 'reviewCount'>; className?: string; light?: boolean }) {
+  const count = type.reviewCount ?? 0
+  const rated = type.rating != null && count > 0
+  return (
+    <span className={cn('inline-flex items-center gap-1 text-sm', light ? 'text-white' : 'text-text', className)}
+      aria-label={rated ? `Rated ${Number(type.rating).toFixed(1)} out of 5 from ${count} review${count === 1 ? '' : 's'}` : 'New room, no reviews yet'}>
+      <Star className="size-4 fill-current text-warning" />
+      <span className="font-semibold">{rated ? Number(type.rating).toFixed(1) : '5.0'}</span>
+      <span className={light ? 'text-white/80' : 'text-muted'}>{rated ? `(${count})` : '· New'}</span>
+    </span>
+  )
+}
+
+export function RoomTypeCard({ type, currency, stay, search, onQuickLook, city }: {
+  type: PublicRoomType; currency: string; stay: Stay | null; search: StaySearch; onQuickLook: () => void; city?: string | null
 }) {
   const nights = stay ? nightsBetween(stay.checkIn, stay.checkOut) : 0
   return (
@@ -49,7 +66,13 @@ export function RoomTypeCard({ type, currency, stay, search, onQuickLook }: {
       </button>
       <div className="flex min-w-0 flex-col gap-3 p-2">
         <div className="flex flex-wrap items-start justify-between gap-2">
-          <h3 className="text-lg font-semibold text-strong">{type.name}</h3>
+          <div className="min-w-0">
+            <h3 className="text-lg font-semibold text-strong">{type.name}</h3>
+            <p className="mt-0.5 flex flex-wrap items-center gap-x-3 gap-y-1">
+              <RoomRating type={type} />
+              {city && <span className="inline-flex items-center gap-1 text-sm text-muted"><MapPin className="size-3.5" />{city}</span>}
+            </p>
+          </div>
           <AvailabilityBadge type={type} stay={stay} />
         </div>
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">

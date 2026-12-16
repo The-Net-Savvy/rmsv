@@ -56,7 +56,7 @@ export function StayReview({ booking, review, onChanged }: { booking: BookingCon
       ) : (
         <div className="flex flex-wrap items-center justify-between gap-3">
           <p className="inline-flex items-center gap-2 text-sm text-muted">
-            <MessageSquareQuote className="size-4 text-primary" />How was your stay? Your review helps other guests.
+            <MessageSquareQuote className="size-4 text-primary" />How was your stay in the {booking.roomType.name}? Rate the room and help other guests.
           </p>
           <Button size="sm" onClick={() => setEditing(true)}>Write a review</Button>
         </div>

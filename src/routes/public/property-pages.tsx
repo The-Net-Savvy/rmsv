@@ -10,7 +10,7 @@ import { publicHotelQuery } from '../../lib/public-queries'
 import { IMG } from '../../lib/seed'
 import { guestsLabel, nightsLabel, stayFromSearch, staySearch, type StaySearch } from '../../lib/search'
 import { site } from '../../lib/tenant'
-import type { PublicRoomType } from '../../lib/types'
+import type { HotelSiteContent, PublicRoomType } from '../../lib/types'
 import { cn, fmtRange, fmtTime, nightsBetween } from '../../lib/utils'
 import { Amenities, Extras, GoodToKnow, Reviews, StayPicker, type HotelDetail } from './hotel'
 
@@ -70,7 +70,7 @@ export function PropertyRoomsPage() {
         <div className="min-w-0 space-y-4">
           {hotel.roomTypes.length === 0
             ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">No rooms are listed yet.</p>
-            : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
+            : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} city={hotel.city} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
         </div>
         <aside className="space-y-6">
           <Extras hotel={hotel} className="rounded-[28px]" />
@@ -102,11 +102,14 @@ export function PropertyAboutPage() {
   const place = [hotel.city, hotel.country].filter(Boolean).join(', ')
   const rooms = hotel.roomTypes.reduce((n, t) => n + (t.roomCount ?? 0), 0)
   const stars = hotel.starRating ? `${hotel.starRating}-star ` : ''
+  // The owner's own words and photos (dashboard → Website); empty fields keep the defaults.
+  const site: HotelSiteContent = hotel.siteContent ?? {}
+  const paragraphs = (s: string) => s.split(/\n\s*\n/).map((x) => x.trim()).filter(Boolean)
   const stats = [
     { icon: BedDouble, value: String(rooms || hotel.roomTypes.length), label: rooms ? 'Rooms' : 'Room types' },
     { icon: Sparkles, value: String(hotel.roomTypes.length), label: `Room type${hotel.roomTypes.length === 1 ? '' : 's'}` },
     { icon: Building2, value: String(Math.max(property?.properties.length ?? 1, 1)), label: (property?.properties.length ?? 1) > 1 ? 'Properties' : 'Property' },
-    { icon: Headphones, value: '24/7', label: 'Guest support' },
+    { icon: Headphones, value: site.supportLabel || '24/7', label: 'Guest support' },
   ]
   return (
     <div className="pb-4">
@@ -114,18 +117,22 @@ export function PropertyAboutPage() {
         text={<span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{place}</span>} />
 
       <section className={cn(wrap, 'pt-14')}>
-        <Split photo={pick(1)} alt={hotel.name}>
+        <Split photo={site.aboutImage ?? pick(1)} alt={hotel.name}>
           <p className={eyebrow}>Our story</p>
-          <h2 className={heading}>Welcome to {hotel.name}</h2>
-          {hotel.description && <p className="text-lg leading-relaxed text-text">{hotel.description}</p>}
-          <p className={body}>
-            {hotel.name} is a {stars}hotel in {place || 'the heart of the city'}, run by a team that cares about the small things: a warm
-            welcome at the door, a quiet room at night and help with anything you need during your stay.
-          </p>
-          <p className={body}>
-            Whether you are here for business, a weekend away or a longer stay, you book directly with us: our own rates,
-            no middlemen, and a team you can call at any time.
-          </p>
+          <h2 className={heading}>{site.aboutTitle || `Welcome to ${hotel.name}`}</h2>
+          {(site.aboutLead || hotel.description) && <p className="text-lg leading-relaxed text-text">{site.aboutLead || hotel.description}</p>}
+          {site.aboutStory ? paragraphs(site.aboutStory).map((para, i) => <p key={i} className={body}>{para}</p>) : (
+            <>
+              <p className={body}>
+                {hotel.name} is a {stars}hotel in {place || 'the heart of the city'}, run by a team that cares about the small things: a warm
+                welcome at the door, a quiet room at night and help with anything you need during your stay.
+              </p>
+              <p className={body}>
+                Whether you are here for business, a weekend away or a longer stay, you book directly with us: our own rates,
+                no middlemen, and a team you can call at any time.
+              </p>
+            </>
+          )}
         </Split>
       </section>
 
@@ -142,15 +149,15 @@ export function PropertyAboutPage() {
       </section>
 
       <section className={cn(wrap, 'pt-14')}>
-        <Split photo={pick(2)} alt={`A room at ${hotel.name}`} flip>
+        <Split photo={site.aboutRoomsImage ?? pick(2)} alt={`A room at ${hotel.name}`} flip>
           <p className={eyebrow}>Rooms</p>
-          <h2 className={heading}>Rooms made for rest</h2>
-          <p className={body}>
+          <h2 className={heading}>{site.aboutRoomsTitle || 'Rooms made for rest'}</h2>
+          {site.aboutRoomsText ? paragraphs(site.aboutRoomsText).map((para, i) => <p key={i} className={body}>{para}</p>) : <><p className={body}>
             Choose from {hotel.roomTypes.length} room type{hotel.roomTypes.length === 1 ? '' : 's'}
             {hotel.roomTypes.length ? `: ${hotel.roomTypes.map((t) => t.name).join(', ')}` : ''}. Every room is cleaned and
             prepared before you arrive, with fresh linen, good beds and the comforts you expect.
           </p>
-          <p className={body}>Pick your dates to see which rooms are free, compare them side by side and add extras like breakfast when you book.</p>
+          <p className={body}>Pick your dates to see which rooms are free, compare them side by side and add extras like breakfast when you book.</p></>}
           <Link to="/rooms" className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white hover:bg-primary-hover">
             See our rooms <ArrowRight className="size-4" />
           </Link>
@@ -159,10 +166,10 @@ export function PropertyAboutPage() {
 
       {hotel.amenities.length > 0 && (
         <section className={cn(wrap, 'pt-14')}>
-          <Split photo={pick(3)} alt={hotel.name}>
+          <Split photo={site.aboutFacilitiesImage ?? pick(3)} alt={hotel.name}>
             <p className={eyebrow}>Facilities</p>
             <h2 className={heading}>What we offer</h2>
-            <p className={body}>Everything is on site, so you can spend less time planning and more time enjoying your stay.</p>
+            <p className={body}>{site.aboutFacilitiesText || 'Everything is on site, so you can spend less time planning and more time enjoying your stay.'}</p>
             <Amenities hotel={hotel} className="[&>li]:rounded-full" />
           </Split>
         </section>
@@ -176,7 +183,7 @@ export function PropertyAboutPage() {
           </div>
           <Link to="/location" className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">Directions <ArrowRight className="size-4" /></Link>
         </div>
-        <LocationBlock hotel={hotel} photo={pick(4)} />
+        <LocationBlock hotel={hotel} photo={site.locationImage ?? pick(4)} />
       </section>
 
       {photos.length > 0 && (
@@ -243,7 +250,7 @@ export function PropertyLocationPage() {
       <PageHero title="Location" photo={photos[0] ?? IMG.exterior}
         text={<span className="inline-flex items-center gap-1.5"><MapPin className="size-4" />{where}</span>} />
       <div className={cn(wrap, 'space-y-6 pt-10')}>
-        <LocationBlock hotel={hotel} photo={photos[1] ?? photos[0] ?? IMG.exterior} />
+        <LocationBlock hotel={hotel} photo={hotel.siteContent?.locationImage ?? photos[1] ?? photos[0] ?? IMG.exterior} />
         <div className="grid gap-4 md:grid-cols-3">
           <Card className="space-y-2 rounded-[28px] p-6">
             <MapPin className="size-5 text-primary" />

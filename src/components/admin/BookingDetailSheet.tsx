@@ -6,9 +6,9 @@ import { Avatar, Button, ErrorNote, Field, IconButton, Input, Select, StatusBadg
 import { ToneBadge } from '../shared'
 import { bookingDetailQuery, useRecordPayment } from '../../lib/admin-queries'
 import { PAYMENT_METHOD_LABEL } from '../../lib/admin-api'
-import { useUpdateBookingStatus } from '../../lib/queries'
+import { StatusChangeSelect } from './StatusChange'
 import { toast } from '../../lib/toast'
-import { STATUS_LABEL, type BookingDetail, type BookingStatus, type DeskPaymentMethod, type DeskStatus } from '../../lib/types'
+import { STATUS_LABEL, type BookingDetail, type DeskPaymentMethod, type DeskStatus } from '../../lib/types'
 import { fmtDate, fmtRange, money, nightsBetween } from '../../lib/utils'
 
 const DESK_LABEL: Record<DeskStatus, string> = { ...STATUS_LABEL, failed: 'Failed at payment', expired: 'Expired' }
@@ -57,7 +57,6 @@ function Section({ icon: Icon, title, children }: { icon: typeof Mail; title: st
 function Detail({ b }: { b: BookingDetail }) {
   const currency = b.currency ?? 'USD'
   const nights = nightsBetween(b.checkIn, b.checkOut)
-  const update = useUpdateBookingStatus()
   const party = [b.adults ? `${b.adults} adult${b.adults === 1 ? '' : 's'}` : null,
     b.childAges.length ? `${b.childAges.length} child${b.childAges.length === 1 ? '' : 'ren'} (${b.childAges.join(', ')})` : null].filter(Boolean).join(', ')
 
@@ -92,16 +91,7 @@ function Detail({ b }: { b: BookingDetail }) {
 
       <div className="mt-4 flex items-center gap-3">
         <span className="text-sm text-muted">Status</span>
-        <Select aria-label="Change status" value={b.status} disabled={update.isPending} wrapperClassName="w-44" className="h-9 rounded-xl text-xs"
-          onChange={(e) => {
-            const next = e.target.value as BookingStatus
-            update.mutate({ id: b.id, status: next }, {
-              onSuccess: () => toast.success(`${b.reference} marked ${STATUS_LABEL[next].toLowerCase()}`),
-              onError: (err) => toast.fromError(err, 'Could not change the booking status'),
-            })
-          }}>
-          {(Object.keys(STATUS_LABEL) as BookingStatus[]).map((s) => <option key={s} value={s}>{STATUS_LABEL[s]}</option>)}
-        </Select>
+        <StatusChangeSelect booking={b} status={b.status} wrapperClassName="w-44" className="h-9 rounded-xl text-xs" />
       </div>
 
       <Section icon={ReceiptText} title="Price">

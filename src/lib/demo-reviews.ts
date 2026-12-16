@@ -15,6 +15,8 @@ export interface DemoReview {
   bookingReference: string
   checkIn: string
   checkOut: string
+  /** The room type of the stay (as reviews.room_type_id); absent on the seeded reviews. */
+  roomType?: { id: string; name: string } | null
   rating: number
   title: string
   body: string
@@ -75,7 +77,22 @@ export function shortName(full: string | null | undefined) {
 export function approvedDemoReviews(hotelId: string, limit = 10): Review[] {
   return readDemoReviews().filter((r) => r.hotelId === hotelId && r.status === 'approved')
     .sort((a, b) => b.createdAt.localeCompare(a.createdAt)).slice(0, limit)
-    .map(({ id, rating, title, body, createdAt, author }) => ({ id, rating, title, body, createdAt, author }))
+    .map(({ id, rating, title, body, createdAt, author, roomType }) => ({ id, rating, title, body, createdAt, author, roomType: roomType ?? null }))
+}
+
+/** Each room type's average of approved reviews, as the public hotel read gives it. */
+export function demoRoomRatings(all = readDemoReviews()) {
+  const sums = new Map<string, { sum: number; n: number }>()
+  for (const r of all) {
+    if (r.status !== 'approved' || !r.roomType) continue
+    const s = sums.get(r.roomType.id) ?? { sum: 0, n: 0 }
+    s.sum += r.rating; s.n++
+    sums.set(r.roomType.id, s)
+  }
+  return (id: string) => {
+    const s = sums.get(id)
+    return s ? { rating: Math.round((s.sum / s.n) * 10) / 10, reviewCount: s.n } : { rating: null, reviewCount: 0 }
+  }
 }
 
 /** hotels_full's summary: average of approved reviews (1 decimal), their count and the count per star. */

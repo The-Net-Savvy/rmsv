@@ -5,11 +5,11 @@ import {
 } from 'lucide-react'
 import { Img } from '../../components/ui'
 import { WishlistButton } from '../../components/public/HotelCard'
-import { AvailabilityBadge, sleeps } from '../../components/public/RoomType'
+import { AvailabilityBadge, RoomRating, sleeps } from '../../components/public/RoomType'
 import { usePropertySite } from '../../lib/property-site'
 import { IMG } from '../../lib/seed'
 import { guestsLabel, nightsLabel, stayFromSearch, staySearch, type StaySearch } from '../../lib/search'
-import type { PublicRoomType, Stay } from '../../lib/types'
+import type { PublicRoomType, HotelSiteContent, Stay } from '../../lib/types'
 import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
 import { Amenities, Extras, GoodToKnow, Reviews, StayPicker, type HotelDetail } from './hotel'
 import { addressOf, heading, hotelPhotos, LocationBlock, wrap } from './property-pages'
@@ -45,22 +45,26 @@ export function PropertyHome({ hotel, search, home }: { hotel: HotelDetail; sear
   const from = hotel.minPrice ?? (hotel.roomTypes.length ? Math.min(...hotel.roomTypes.map((t) => Number(t.basePrice))) : null)
   const property = usePropertySite()
   const sisters = property?.several ? property.properties.filter((p) => p.slug !== hotel.slug) : []
+  // The owner's own words and photos (dashboard → Website); empty fields keep the defaults below.
+  const site: HotelSiteContent = hotel.siteContent ?? {}
+  const heroPhotos = site.heroImages?.length ? site.heroImages : photos.slice(0, 3)
+  const storyPhotos = site.storyImages?.length ? [site.storyImages[0]!, site.storyImages[1] ?? site.storyImages[0]!] : photos
 
   return (
     <div className="pb-4">
-      <Hero hotel={hotel} photos={photos.slice(0, 3)} roomPhotos={roomPhotos.length ? roomPhotos : photos} from={from} home={home} links={links} />
+      <Hero hotel={hotel} site={site} photos={heroPhotos} roomPhotos={roomPhotos.length ? roomPhotos : photos} from={from} home={home} links={links} />
       <Highlights hotel={hotel} links={links} />
       <Rooms hotel={hotel} stay={stay} search={search} links={links} picker={!home} />
       {all.length >= 4 && <Gallery hotel={hotel} photos={all} links={links} />}
-      <HowItWorks photo={roomPhotos[1] ?? roomPhotos[0] ?? photos[0]} links={links} />
-      <Story hotel={hotel} photos={photos} from={from} links={links} />
+      <HowItWorks site={site} photo={roomPhotos[1] ?? roomPhotos[0] ?? photos[0]} links={links} />
+      <Story hotel={hotel} site={site} photos={storyPhotos} from={from} links={links} />
 
       {home ? (
         <>
           {hotel.reviews.length > 0 && <ReviewsPreview hotel={hotel} />}
           <section className={cn(wrap, section, 'space-y-6')}>
             <SectionHead title="Where to find us" text={addressOf(hotel)} to="/location" more="Map and directions" />
-            <LocationBlock hotel={hotel} photo={photos[photos.length - 1] ?? photos[0]} />
+            <LocationBlock hotel={hotel} photo={site.locationImage ?? photos[photos.length - 1] ?? photos[0]} />
           </section>
         </>
       ) : (
@@ -90,7 +94,7 @@ export function PropertyHome({ hotel, search, home }: { hotel: HotelDetail; sear
               </div>
               <WishlistButton hotelId={hotel.id} hotelName={hotel.name} className="size-12 bg-surface text-text shadow-card hover:bg-surface-2" />
             </div>
-            <LocationBlock hotel={hotel} photo={photos[photos.length - 1] ?? photos[0]} />
+            <LocationBlock hotel={hotel} photo={site.locationImage ?? photos[photos.length - 1] ?? photos[0]} />
           </section>
         </>
       )}
@@ -113,7 +117,7 @@ export function PropertyHome({ hotel, search, home }: { hotel: HotelDetail; sear
 }
 
 /** Full-width photo panel: the photos change on their own (or by the numbered steps), with a "Know more" card cut into the corner. */
-function Hero({ hotel, photos, roomPhotos, from, home, links }: { hotel: HotelDetail; photos: string[]; roomPhotos: string[]; from: number | null; home: boolean; links: Links }) {
+function Hero({ hotel, site, photos, roomPhotos, from, home, links }: { hotel: HotelDetail; site: HotelSiteContent; photos: string[]; roomPhotos: string[]; from: number | null; home: boolean; links: Links }) {
   const [at, setAt] = useState(0)
   useEffect(() => {
     if (photos.length < 2 || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return
@@ -150,11 +154,11 @@ function Hero({ hotel, photos, roomPhotos, from, home, links }: { hotel: HotelDe
           )}
           <div className="max-w-2xl text-white">
             <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs font-semibold uppercase tracking-[0.2em] text-white/85">
-              <span>{home ? 'Welcome to' : 'Stay with us at'}</span>
+              <span>{site.heroEyebrow || (home ? 'Welcome to' : 'Stay with us at')}</span>
               {hotel.starRating && <span className="tracking-normal text-warning" aria-label={`${hotel.starRating} star hotel`}>{'★'.repeat(hotel.starRating)}</span>}
             </p>
             <h1 className="mt-4 text-5xl font-bold leading-[1.05] tracking-tight sm:text-6xl lg:text-7xl">{hotel.name}</h1>
-            <p className="mt-5 line-clamp-2 max-w-xl text-base leading-relaxed text-white/90 sm:text-lg">{tagline(hotel)}</p>
+            <p className="mt-5 line-clamp-2 max-w-xl text-base leading-relaxed text-white/90 sm:text-lg">{site.heroSubtitle || tagline(hotel)}</p>
             <p className="mt-4 inline-flex items-center gap-2 text-base text-white/90 sm:text-lg"><MapPin className="size-5" />{[hotel.city, hotel.country].filter(Boolean).join(', ')}</p>
             <div className="mt-9 flex flex-wrap items-center gap-3">
               <Go to={links.rooms} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-lg hover:bg-primary-hover">
@@ -269,14 +273,14 @@ function Rooms({ hotel, stay, search, links, picker }: { hotel: HotelDetail; sta
         ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">No rooms are listed yet.</p>
         : (
           <div ref={row} className="-mx-4 flex snap-x snap-mandatory gap-5 overflow-x-auto scroll-smooth px-4 pb-2 [scrollbar-width:none] sm:-mx-8 sm:px-8">
-            {hotel.roomTypes.map((t) => <RoomSlide key={t.id} type={t} currency={hotel.currency} stay={stay} search={s} wide={hotel.roomTypes.length <= 2} />)}
+            {hotel.roomTypes.map((t) => <RoomSlide key={t.id} type={t} currency={hotel.currency} city={hotel.city} stay={stay} search={s} wide={hotel.roomTypes.length <= 2} />)}
           </div>
         )}
     </section>
   )
 }
 
-function RoomSlide({ type, currency, stay, search, wide }: { type: PublicRoomType; currency: string; stay: Stay | null; search: StaySearch; wide: boolean }) {
+function RoomSlide({ type, currency, city, stay, search, wide }: { type: PublicRoomType; currency: string; city: string | null; stay: Stay | null; search: StaySearch; wide: boolean }) {
   return (
     <Link to="/rooms/$roomTypeId" params={{ roomTypeId: type.id }} search={search}
       className={cn('group w-[85%] shrink-0 snap-start sm:w-[calc(50%-10px)]', !wide && 'lg:w-[calc((100%-40px)/3)]')}>
@@ -285,8 +289,12 @@ function RoomSlide({ type, currency, stay, search, wide }: { type: PublicRoomTyp
         <span className="absolute right-3 top-3 rounded-full bg-primary px-3 py-1.5 text-xs font-semibold text-white shadow-lg">{money(Number(type.basePrice), currency)}<span className="font-normal opacity-80"> /night</span></span>
       </div>
       <div className="px-2 pt-3">
-        <h3 className="truncate text-lg font-semibold text-strong group-hover:text-primary">{type.name}</h3>
+        <div className="flex items-start justify-between gap-3">
+          <h3 className="truncate text-lg font-semibold text-strong group-hover:text-primary">{type.name}</h3>
+          <RoomRating type={type} className="shrink-0" />
+        </div>
         <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
+          {city && <span className="inline-flex items-center gap-1.5"><MapPin className="size-3.5" />{city}</span>}
           <span className="inline-flex items-center gap-1.5"><Users className="size-3.5" />{sleeps(type)}</span>
           {type.beds && <span className="inline-flex items-center gap-1.5"><BedDouble className="size-3.5" />{type.beds}</span>}
         </p>
@@ -313,14 +321,14 @@ function Gallery({ hotel, photos, links }: { hotel: HotelDetail; photos: string[
 }
 
 /** Three steps; the middle one stands out with a photo in its corner. */
-function HowItWorks({ photo, links }: { photo: string; links: Links }) {
+function HowItWorks({ site, photo, links }: { site: HotelSiteContent; photo: string; links: Links }) {
   const side = 'flex flex-col justify-end gap-5 rounded-[28px] bg-surface-2 p-7 lg:min-h-56'
   const icon = 'grid size-12 place-items-center rounded-full bg-bg text-primary shadow-card'
   return (
     <section className={cn(wrap, section)}>
       <div className="mx-auto max-w-xl text-center">
-        <h2 className={heading}>Booking with us is simple</h2>
-        <p className="mt-3 text-sm text-muted">Book directly with the hotel: no middlemen, and your room is held while you pay.</p>
+        <h2 className={heading}>{site.howTitle || 'Booking with us is simple'}</h2>
+        <p className="mt-3 text-sm text-muted">{site.howText || 'Book directly with the hotel: no middlemen, and your room is held while you pay.'}</p>
       </div>
       <div className="mt-10 grid gap-4 lg:grid-cols-3 lg:items-center lg:gap-0">
         <div className={cn(side, 'lg:rounded-r-none')}>
@@ -344,25 +352,25 @@ function HowItWorks({ photo, links }: { photo: string; links: Links }) {
 }
 
 /** The hotel in big type beside two photos, ending in the price and a book button. */
-function Story({ hotel, photos, from, links }: { hotel: HotelDetail; photos: string[]; from: number | null; links: Links }) {
+function Story({ hotel, site, photos, from, links }: { hotel: HotelDetail; site: HotelSiteContent; photos: string[]; from: number | null; links: Links }) {
   const place = hotel.city || hotel.name
-  const big = 'text-4xl font-bold uppercase leading-[1.05] tracking-tight sm:text-6xl'
+  const big = 'text-4xl font-bold uppercase leading-[1.05] tracking-tight sm:text-6xl break-words'
   const [a, b] = [photos[1] ?? photos[0], photos[2] ?? photos[0]]
   return (
     <section className={cn(wrap, section)}>
-      <div className="grid gap-4 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-8">
-        <div className="grid grid-cols-2 gap-3 sm:gap-4">
-          <Img src={a} alt={hotel.name} className="aspect-[3/4] size-full rounded-[28px] lg:aspect-auto" />
-          <Img src={small(b)} alt="" className="mt-10 aspect-[3/4] size-full rounded-[28px] lg:aspect-auto" />
+      <div className="grid gap-8 lg:grid-cols-[minmax(0,5fr)_minmax(0,7fr)] lg:gap-8">
+        <div className="grid grid-cols-2 items-start gap-3 sm:gap-4">
+          <Img src={a} alt={hotel.name} className="aspect-[3/4] w-full rounded-[28px] lg:size-full lg:aspect-auto" />
+          <Img src={small(b)} alt="" className="mt-10 aspect-[3/4] w-full rounded-[28px] lg:size-full lg:aspect-auto" />
         </div>
         <div className="flex flex-col justify-center gap-5 py-2">
-          <p className={cn(big, 'text-strong')}>Stay a little</p>
+          <p className={cn(big, 'text-strong')}>{site.storyLine1 || 'Stay a little'}</p>
           <div className="flex flex-wrap items-end justify-between gap-x-6 gap-y-3">
-            <p className={cn(big, 'text-strong')}>longer in</p>
-            <p className="max-w-[16rem] text-sm leading-relaxed text-muted">Rooms made for slow mornings, and a team that knows {place} inside out.</p>
+            <p className={cn(big, 'text-strong')}>{site.storyLine2 || 'longer in'}</p>
+            <p className="max-w-[16rem] text-sm leading-relaxed text-muted">{site.storyAside || `Rooms made for slow mornings, and a team that knows ${place} inside out.`}</p>
           </div>
-          <p className={cn(big, 'text-primary')}>{place}</p>
-          {hotel.description && <p className="line-clamp-3 max-w-lg text-sm leading-relaxed text-muted">{hotel.description}</p>}
+          <p className={cn(big, 'text-primary')}>{site.storyLine3 || place}</p>
+          {(site.storyText || hotel.description) && <p className="line-clamp-4 max-w-lg text-sm leading-relaxed text-muted">{site.storyText || hotel.description}</p>}
           <div className="mt-2 grid gap-3 sm:grid-cols-[auto_minmax(0,1fr)]">
             <div className="flex items-center gap-3 rounded-[22px] bg-surface-2 px-6 py-4">
               {from != null ? (
@@ -394,7 +402,7 @@ function ReviewsPreview({ hotel }: { hotel: HotelDetail }) {
             <span className="text-warning" aria-label={`${r.rating} out of 5`}>{'★'.repeat(r.rating)}<span className="text-border-strong">{'★'.repeat(5 - r.rating)}</span></span>
             <p className="mt-3 font-semibold text-strong">{r.title || 'Review'}</p>
             {r.body && <p className="mt-2 line-clamp-4 text-sm leading-relaxed text-muted">{r.body}</p>}
-            <p className="mt-auto pt-4 text-xs text-subtle">{r.author} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
+            <p className="mt-auto pt-4 text-xs text-subtle">{r.author}{r.roomType ? ` · ${r.roomType.name}` : ''} · {fmtDate(r.createdAt.slice(0, 10), { month: 'long', year: 'numeric' })}</p>
           </li>
         ))}
       </ul>

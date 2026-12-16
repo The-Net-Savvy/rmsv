@@ -13,7 +13,7 @@ import { readDemoReviews, shortName, writeDemoReviews, type DemoReview } from '.
 import { demoMyBookings } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
-import type { MyReview, ReviewDraft, ReviewStatus, ReviewStatusFilter, StaffReview, StaffReviews } from './types'
+import type { MyReview, ReviewDraft, ReviewStatus, ReviewStatusFilter, RoomTypeRating, StaffReview, StaffReviews } from './types'
 
 export const TITLE_MAX = 120
 export const BODY_MAX = 2000
@@ -28,7 +28,7 @@ export interface ReviewsApi {
   update(id: string, draft: Partial<ReviewDraft>): Promise<MyReview>
   remove(id: string): Promise<void>
   /** Staff: reviews of the hotels they manage. */
-  staffList(filter: { status: ReviewStatusFilter; hotelId?: string | null }): Promise<StaffReviews>
+  staffList(filter: { status: ReviewStatusFilter; hotelId?: string | null; roomTypeId?: string | null }): Promise<StaffReviews>
   /** Staff: approve, hide or reopen, with an optional note the guest sees. */
   moderate(id: string, status: ReviewStatus, note?: string | null): Promise<StaffReview>
 }
@@ -71,7 +71,7 @@ const toMine = (r: DemoReview): MyReview => ({
 })
 const toStaff = (r: DemoReview & { guestName?: string }): StaffReview => ({
   id: r.id, rating: r.rating, title: r.title, body: r.body, status: r.status, moderationNote: r.moderationNote, moderatedAt: r.moderatedAt,
-  createdAt: r.createdAt, updatedAt: r.updatedAt, hotel: hotelRef(r.hotelId),
+  createdAt: r.createdAt, updatedAt: r.updatedAt, hotel: hotelRef(r.hotelId), roomType: r.roomType ?? null,
   booking: r.stayReference ? { reference: r.stayReference, guestName: r.guestName ?? r.author, checkIn: r.checkIn, checkOut: r.checkOut } : null,
   moderator: r.moderatedBy ? { fullName: staffAuth.user?.id === r.moderatedBy ? staffAuth.user.name : 'Staff' } : null,
 })
@@ -130,7 +130,7 @@ const localReviews: ReviewsApi = {
     const fullName = user.profile?.fullName || user.name
     const row: DemoReview & { guestName: string } = {
       id: crypto.randomUUID(), hotelId: b.hotel.id, userId: user.id, author: shortName(fullName), guestName: fullName,
-      stayReference: b.reference, bookingReference: ref, checkIn: b.checkIn, checkOut: b.checkOut,
+      stayReference: b.reference, bookingReference: ref, checkIn: b.checkIn, checkOut: b.checkOut, roomType: b.roomType,
       ...clean(draft), status: 'pending', moderationNote: null, moderatedAt: null, moderatedBy: null, createdAt: now, updatedAt: now,
     }
     writeDemoReviews([row, ...all])
@@ -153,13 +153,25 @@ const localReviews: ReviewsApi = {
     writeDemoReviews(all)
     await latency(null)
   },
-  async staffList({ status, hotelId }) {
+  async staffList({ status, hotelId, roomTypeId }) {
     const mine = staffScope()
-    const scoped = readDemoReviews().filter((r) => mine(r.hotelId) && (!hotelId || r.hotelId === hotelId))
+    const hotelScoped = readDemoReviews().filter((r) => mine(r.hotelId) && (!hotelId || r.hotelId === hotelId))
+    const scoped = hotelScoped.filter((r) => !roomTypeId || r.roomType?.id === roomTypeId)
     const counts = { pending: 0, approved: 0, hidden: 0 }
     for (const r of scoped) counts[r.status]++
     const items = scoped.filter((r) => status === 'all' || r.status === status).sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(toStaff)
-    return latency({ items, counts })
+    // As the server: each room type's star average from approved reviews, for the room filter.
+    const rooms = new Map<string, RoomTypeRating & { sum: number }>()
+    for (const r of hotelScoped) {
+      if (!r.roomType) continue
+      const s = rooms.get(r.roomType.id) ?? { ...r.roomType, hotelId: r.hotelId, rating: null, count: 0, pending: 0, sum: 0 }
+      if (r.status === 'approved') { s.sum += r.rating; s.count++ }
+      if (r.status === 'pending') s.pending++
+      rooms.set(r.roomType.id, s)
+    }
+    const roomTypes = [...rooms.values()].map(({ sum, ...s }) => ({ ...s, rating: s.count ? Math.round((sum / s.count) * 10) / 10 : null }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+    return latency({ items, counts, roomTypes })
   },
   async moderate(id, status, note) {
     const mine = staffScope()
@@ -195,9 +207,10 @@ const supabaseReviews: ReviewsApi = {
   async remove(id) {
     await fetchAPI(`/me/reviews/${encodeURIComponent(id)}`, { method: 'DELETE', token: await guestToken() })
   },
-  async staffList({ status, hotelId }) {
+  async staffList({ status, hotelId, roomTypeId }) {
     const q = new URLSearchParams({ status })
     if (hotelId) q.set('hotelId', hotelId)
+    if (roomTypeId) q.set('roomTypeId', roomTypeId)
     return fetchAPI<StaffReviews>(`/admin/reviews?${q}`, { token: await staffToken() })
   },
   async moderate(id, status, note) {
@@ -213,8 +226,8 @@ export const myReviewsQuery = (userId: string | undefined) => queryOptions({
   queryKey: ['account', userId ?? 'none', 'reviews'], queryFn: () => reviewsApi.mine(),
 })
 export const staffReviewsKey = ['staff', 'reviews'] as const
-export const staffReviewsQuery = (status: ReviewStatusFilter, hotelId: string | null) => queryOptions({
-  queryKey: [...staffReviewsKey, status, hotelId ?? 'all'], queryFn: () => reviewsApi.staffList({ status, hotelId }),
+export const staffReviewsQuery = (status: ReviewStatusFilter, hotelId: string | null, roomTypeId: string | null = null) => queryOptions({
+  queryKey: [...staffReviewsKey, status, hotelId ?? 'all', roomTypeId ?? 'all'], queryFn: () => reviewsApi.staffList({ status, hotelId, roomTypeId }),
 })
 
 export const REVIEW_STATUS_LABEL: Record<ReviewStatus, string> = { pending: 'Waiting for approval', approved: 'Published', hidden: 'Hidden' }

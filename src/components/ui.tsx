@@ -278,15 +278,17 @@ export function Switch({ checked, onChange, label, hint, disabled, hideLabel }: 
 }
 
 /** "Are you sure?" for destructive actions, in the app's own style (no native confirm()). */
-export function ConfirmModal({ open, title, message, confirmLabel = 'Delete', loading, onConfirm, onClose }: {
+export function ConfirmModal({ open, title, message, confirmLabel = 'Delete', loading, onConfirm, onClose, tone = 'danger', cancelLabel = 'Cancel' }: {
   open: boolean; title: string; message: ReactNode; confirmLabel?: string; loading?: boolean; onConfirm: () => void; onClose: () => void
+  /** danger for deleting; primary for an ordinary change that still deserves a second look. */
+  tone?: 'danger' | 'primary'; cancelLabel?: string
 }) {
   return (
     <Modal open={open} onClose={onClose} title={title}>
       <div className="text-sm leading-relaxed text-muted">{message}</div>
       <div className="mt-6 flex justify-end gap-2">
-        <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-        <Button type="button" variant="danger" loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
+        <Button type="button" variant="ghost" onClick={onClose}>{cancelLabel}</Button>
+        <Button type="button" variant={tone === 'danger' ? 'danger' : 'primary'} loading={loading} onClick={onConfirm}>{confirmLabel}</Button>
       </div>
     </Modal>
   )
