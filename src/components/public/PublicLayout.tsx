@@ -76,14 +76,12 @@ export function PublicLayout() {
     <NotificationProvider audience="customer">
     <div className="flex min-h-screen flex-col">
       <PromoBanner />
-      {!ownHeader && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
+      {!ownHeader && property && <PropertyHeader comparing={comparing.length} saved={saved.length} />}
+      {!ownHeader && !property && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto min-w-0"><Logo /></Link>
           {tenant.hotelPages && <nav aria-label="Main" className="flex items-center sm:gap-1">
-            {/* A one-hotel property site has no hotels list: the link goes to that hotel's rooms on its home page. */}
-            {property && !property.several
-              ? <Link to="/" hash="rooms" activeOptions={{ includeHash: true }} className={navLink} aria-label="Rooms"><BedDouble className="size-4" /><span className="hidden sm:inline">Rooms</span></Link>
-              : <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>}
+            <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>
             <Link to="/compare" className={navLink} aria-label={`Compare rooms${comparing.length ? ` (${comparing.length})` : ''}`}>
               <Rows3 className="size-4" /><span className="hidden sm:inline">Compare</span><Count n={comparing.length} />
             </Link>
@@ -121,6 +119,52 @@ export function PublicLayout() {
     </div>
     </NotificationProvider>
   )
+}
+
+/**
+ * The header of a property's own site: its logo, links to the parts of its home page (or the group's Hotels),
+ * compare and wishlist as icons, and a Book button. Nothing in it leaves the site.
+ */
+function PropertyHeader({ comparing, saved }: { comparing: number; saved: number }) {
+  const property = usePropertySite()!
+  const { user } = useAuth()
+  const section = 'rounded-full px-3 py-2 text-sm font-medium text-text transition hover:bg-surface hover:text-strong'
+  const icon = 'relative grid size-11 place-items-center rounded-full text-muted transition hover:bg-surface hover:text-strong data-[status=active]:text-primary'
+  return (
+    <header className="sticky top-0 z-30 bg-bg/85 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
+        <Link to="/" aria-label={`${property.name} home`} className="mr-auto min-w-0 lg:mr-0 lg:flex-1"><Logo /></Link>
+        <nav aria-label="Main" className="hidden items-center gap-1 lg:flex">
+          {property.several && <Link to="/hotels" className={section}>Hotels</Link>}
+          <Link to="/" hash="rooms" className={section}>Rooms</Link>
+          <Link to="/" hash="about" className={section}>About</Link>
+          <Link to="/" hash="reviews" className={section}>Reviews</Link>
+          <Link to="/" hash="location" className={section}>Location</Link>
+        </nav>
+        <div className="flex items-center gap-0.5 sm:gap-1 lg:flex-1 lg:justify-end">
+          {property.several && <Link to="/hotels" className={cn(icon, 'lg:hidden')} aria-label="Hotels"><Hotel className="size-5" /></Link>}
+          <Link to="/compare" className={cn(icon, 'max-sm:hidden')} aria-label={`Compare rooms${comparing ? ` (${comparing})` : ''}`}><Rows3 className="size-5" /><Dot n={comparing} /></Link>
+          <Link to="/wishlist" className={icon} aria-label={`Wishlist${saved ? ` (${saved})` : ''}`}><Heart className="size-5" /><Dot n={saved} /></Link>
+          <ThemeToggle className="max-sm:hidden" />
+          {user && <NotificationBell allTo="/account/notifications" />}
+          {user
+            ? <Link to="/account" aria-label="Your account" className={icon}><UserRound className="size-5" /></Link>
+            : <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
+                className="hidden h-11 items-center rounded-full px-3 text-sm font-semibold text-text hover:bg-surface sm:inline-flex">Sign in</Link>}
+          <Link to="/" hash="rooms" className="ml-1 inline-flex h-11 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-full bg-strong px-5 text-sm font-semibold text-bg hover:opacity-90">
+            <BedDouble className="size-4 max-sm:hidden" /> Book now
+          </Link>
+          {!user && <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }}
+            className={cn(icon, 'sm:hidden')} aria-label="Sign in"><UserRound className="size-5" /></Link>}
+        </div>
+      </div>
+    </header>
+  )
+}
+
+function Dot({ n }: { n: number }) {
+  if (!n) return null
+  return <span className="absolute right-1 top-1 grid min-w-4 place-items-center rounded-full bg-accent px-1 text-[10px] font-bold leading-4 text-white">{n}</span>
 }
 
 function Footer() {
