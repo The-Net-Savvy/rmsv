@@ -13,7 +13,7 @@ import { usePropertySite } from '../../lib/property-site'
 export function BrowseLink({ className }: { className?: string }) {
   const property = usePropertySite()
   return property && !property.several
-    ? <Link to="/" hash="rooms" className={className}>See our rooms</Link>
+    ? <Link to="/rooms" className={className}>See our rooms</Link>
     : <Link to="/hotels" className={className}>Browse hotels</Link>
 }
 

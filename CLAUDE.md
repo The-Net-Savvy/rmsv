@@ -131,7 +131,7 @@ plain text input). Never block a page because a key is missing.
   Property site: `{slug}.` is that hotel's own booking site (home = its hotel page, never the marketing page). `site_status`
   also gives `hotels.logo_url` (https, set on the hotel's Details card) and the organization's live `properties`;
   `usePropertySite()` (`lib/property-site.ts`) feeds `useSite()` (hotel name and logo, no promo), the nav (several →
-  Hotels, one → Rooms at `/#rooms`) and its own footer. `site.hotelPages`: the hotels list, compare and wishlist serve
+  Hotels, one → Rooms) and its own footer. It has its own pages `/rooms`, `/about` (the hotel's, not the CMS page), `/reviews` and `/location` (`/contact` goes there); the home page previews them. `site.hotelPages`: the hotels list, compare and wishlist serve
   the organization's hotels there, and sister hotels' pages stay on the site. No Roomsville branding or links off the
   site there. Locally `{slug}.localhost` opens the property even with no root domain. A logo is a link or an uploaded
   file, never both (`hotels.logo_path` = `{hotel}/logo/<uuid>.<ext>` in `room-images`, `POST`/`DELETE /admin/hotels/:id/logo`);
