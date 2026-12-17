@@ -2,7 +2,6 @@ import type { ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ChevronLeft, Database } from 'lucide-react'
-import { RoomInfoCard } from '../../components/RoomCard'
 import { Img, Logo, ThemeToggle } from '../../components/ui'
 import { authMode } from '../../lib/auth'
 import { IMG, seedRooms } from '../../lib/seed'
@@ -33,8 +32,9 @@ export function AuthShell({
   const side: AuthArt = art
     ?? (property ? { image: hotel?.coverImage ?? IMG.exterior, alt: property.name, caption: `Welcome to ${property.name}.` }
       : variant === 'staff'
-        ? { image: IMG.santoriniDome, alt: 'Blue-domed hotel overlooking the sea', caption: '“The front desk finally feels as calm as the view.”', card: <RoomInfoCard room={seedRooms[1]!} className="max-w-md" /> }
-        : { image: seedRooms[0]!.image, alt: 'Bright hotel suite', caption: 'Your next stay, a few taps away.', card: <RoomInfoCard room={seedRooms[0]!} className="max-w-md" /> })
+        ? { image: IMG.santoriniDome, alt: 'Blue-domed hotel overlooking the sea', caption: '“The front desk finally feels as calm as the view.”' }
+        // No sample hotel card over the photo: it would read as a real listing. Real featured hotels can come back later.
+        : { image: seedRooms[0]!.image, alt: 'Bright hotel suite', caption: 'Your next stay, a few taps away.' })
   const photo = sharpPhoto(side.image)
   return (
     <div className="grid min-h-screen lg:grid-cols-2">
@@ -60,12 +60,13 @@ export function AuthShell({
           <div className="mt-8 rounded-[28px] bg-surface p-6 shadow-card">{children}</div>
           {footer && <div className="mt-5 space-y-2 text-center text-sm text-muted">{footer}</div>}
 
-          <p className="mt-6 flex items-start gap-2 text-xs leading-relaxed text-subtle">
-            <Database className="mt-0.5 size-3.5 shrink-0" />
-            {authMode === 'supabase'
-              ? 'Connected to Supabase: accounts are stored in your project.'
-              : 'Demo mode: accounts live in this browser only and no emails are sent. Add Supabase keys to .env.local to go live.'}
-          </p>
+          {/* Only demo mode says where accounts live: on a real site that is a developer's detail, not the visitor's. */}
+          {authMode !== 'supabase' && (
+            <p className="mt-6 flex items-start gap-2 text-xs leading-relaxed text-subtle">
+              <Database className="mt-0.5 size-3.5 shrink-0" />
+              Demo mode: accounts live in this browser only and no emails are sent. Add Supabase keys to .env.local to go live.
+            </p>
+          )}
         </div>
       </div>
 

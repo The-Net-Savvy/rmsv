@@ -15,6 +15,10 @@ export const siteStatusQuery = (slug: string) => queryOptions({
   queryFn: () => publicApi.siteStatus(slug),
   staleTime: 5 * 60_000,
   retry: (n: number, e: Error) => !(e instanceof ApiRequestError && e.status === 404) && n < 2,
+  // Pages under SiteGate (its own 404 page's logo included) read this too. By default a new reader of a failed query
+  // fetches again and shows it as loading, so the gate swapped its 404 for a spinner, the logo unmounted, and the
+  // failure came back: an endless loop on unknown addresses. A failure stays a failure until "Try again" refetches.
+  retryOnMount: false,
 })
 
 export interface PropertySite {
