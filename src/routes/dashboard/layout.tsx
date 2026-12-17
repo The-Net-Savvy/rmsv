@@ -114,20 +114,18 @@ export function DashboardLayout() {
           </Link>
 
           <div className="mt-auto space-y-3">
-            <div className="rounded-2xl bg-surface-2 p-4 text-xs text-muted">
+            {/* Demo mode only: on a real site where data is saved is a developer's detail, not the hotel's. */}
+            {backendMode !== 'supabase' && <div className="rounded-2xl bg-surface-2 p-4 text-xs text-muted">
               <p className="flex items-center gap-2 font-semibold text-text">
-                <Database className="size-4 text-primary" />
-                {backendMode === 'supabase' ? 'Supabase connected' : 'Local demo data'}
+                <Database className="size-4 text-primary" /> Local demo data
               </p>
-              <p className="mt-1.5 leading-relaxed">
-                {backendMode === 'supabase' ? 'Changes are saved to your Supabase project.' : 'Changes are saved in this browser only.'}
-              </p>
+              <p className="mt-1.5 leading-relaxed">Changes are saved in this browser only.</p>
               {api.resetDemoData && (
                 <button onClick={resetData} disabled={resetting} className="mt-3 inline-flex items-center gap-1.5 font-semibold text-accent hover:text-accent disabled:opacity-50">
                   <RotateCcw className={cn('size-3.5', resetting && 'animate-spin')} /> Reset demo data
                 </button>
               )}
-            </div>
+            </div>}
             <div className="flex items-center gap-3 rounded-2xl border border-border p-3">
               <Avatar name={user?.name ?? 'User'} className="size-10 rounded-xl" />
               <div className="min-w-0 flex-1">
@@ -229,6 +227,14 @@ export function DashboardLayout() {
 function BusinessBadge() {
   const { user } = useStaffAuth()
   const { data: hotels } = useQuery(hotelsQuery())
+  // The super admin sees every hotel on Roomsville, so the first one (or the only one) isn't their business.
+  if (user?.role === 'main_admin') {
+    return (
+      <span className="hidden items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-sm font-semibold text-text lg:inline-flex">
+        <Globe className="size-4 shrink-0 text-primary" /> Roomsville platform
+      </span>
+    )
+  }
   const org = user?.organizations?.[0]
   const withLogo = hotels?.find((h) => h.logoUrl)
   const name = hotels?.length === 1 ? hotels[0]!.name : org?.name ?? hotels?.[0]?.name ?? 'Your hotels'

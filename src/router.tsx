@@ -315,6 +315,8 @@ const ownerSignupRoute = createRoute({
   path: '/signup',
   beforeLoad: async ({ location }) => {
     await staffOnly({ location })
+    // Owners sign up on app.<root>; admin.<root> is the Roomsville team's own address.
+    if (site.kind === 'admin') await leaveFor('app', location.href)
     await staffAuth.ready()
     if (staffAuth.user) throw redirect({ to: '/dashboard' })
   },

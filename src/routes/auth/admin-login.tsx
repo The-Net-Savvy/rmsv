@@ -12,8 +12,10 @@ function readConfirmation(): { error: string | null } {
   return { error: error ? error.replace(/\+/g, ' ') : null }
 }
 import { Link, getRouteApi, useNavigate } from '@tanstack/react-router'
-import { ArrowRight, MailCheck, Sparkles } from 'lucide-react'
-import { Button, ErrorNote, Field, Input } from '../../components/ui'
+import type { ReactNode } from 'react'
+import { ArrowRight, MailCheck, ShieldCheck, Sparkles } from 'lucide-react'
+import { Button, ErrorNote, Field, Input, Logo, ThemeToggle } from '../../components/ui'
+import { hrefOn, site } from '../../lib/tenant'
 import { useStaffAuth } from '../../lib/auth'
 import { DEMO_STAFF, isSupabaseConfigured, showDemoLogin, supabaseStaff } from '../../lib/supabase'
 import { toast } from '../../lib/toast'
@@ -56,16 +58,11 @@ export function AdminLoginPage() {
     }
   }
 
+  // admin.<root> is the Roomsville team's own door: its own plain page, no hotel photo and no links for owners or guests.
+  const platform = site.kind === 'admin'
+  const Shell = platform ? PlatformShell : StaffShell
   return (
-    <AuthShell
-      variant="staff"
-      title="Staff sign-in"
-      subtitle="Manage rooms, bookings and guests across your hotels."
-      footer={<div className="space-y-1">
-        <p>Own a hotel? <Link to="/signup" className="font-semibold text-primary hover:underline">List your property</Link></p>
-        <p>Looking to book a stay? <Link to="/login" search={{}} className="font-semibold text-primary hover:underline">Guest sign-in</Link></p>
-      </div>}
-    >
+    <Shell>
       {verified && confirmation.error && (
         <ErrorNote>The confirmation link didn't work ({confirmation.error}). Links work once and expire: sign in below and we'll offer to send a new one.</ErrorNote>
       )}
@@ -85,8 +82,8 @@ export function AdminLoginPage() {
       </>}
 
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); run('form', () => login(email, password)) }} className="space-y-4">
-        <Field label="Work email">
-          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="you@hotel.com" autoComplete="username" />
+        <Field label={platform ? 'Email' : 'Work email'}>
+          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={platform ? 'you@example.com' : 'you@hotel.com'} autoComplete="username" />
         </Field>
         <Field label="Password">
           <Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" autoComplete="current-password" />
@@ -98,14 +95,54 @@ export function AdminLoginPage() {
           </Button>
         )}
         <Button type="submit" className="w-full" loading={busy === 'form'} disabled={!!busy}>
-          Sign in to the dashboard <ArrowRight className="size-4" />
+          {platform ? 'Sign in to Platform' : 'Sign in to the dashboard'} <ArrowRight className="size-4" />
         </Button>
         <p className="text-center text-xs text-subtle">
-          {isSupabaseConfigured
-            ? 'Team members are added by their hotel’s owner. Forgot your password? Ask your owner or main admin to reset it.'
-            : 'Demo mode: any email and password open the dashboard as a manager.'}
+          {!isSupabaseConfigured ? 'Demo mode: any email and password open the dashboard as a manager.'
+            : platform ? 'Locked out? Another super admin, or the Supabase dashboard (Authentication → Users), can reset your password.'
+            : 'Team members are added by their hotel’s owner. Forgot your password? Ask your owner or main admin to reset it.'}
         </p>
       </form>
+    </Shell>
+  )
+}
+
+/** app.<root> (and a single site): hotel staff and owners. Guests sign in on the hotel's own site, except on a single site. */
+function StaffShell({ children }: { children: ReactNode }) {
+  return (
+    <AuthShell
+      variant="staff"
+      title="Staff sign-in"
+      subtitle="Manage rooms, bookings and guests across your hotels."
+      footer={<div className="space-y-1">
+        <p>Own a hotel? <Link to="/signup" className="font-semibold text-primary hover:underline">List your property</Link></p>
+        {site.guestArea && <p>Looking to book a stay? <Link to="/login" search={{}} className="font-semibold text-primary hover:underline">Guest sign-in</Link></p>}
+      </div>}
+    >
+      {children}
     </AuthShell>
+  )
+}
+
+/** admin.<root>: the super admin's sign-in, one centred card. */
+function PlatformShell({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex min-h-screen flex-col bg-bg px-4 py-6 sm:px-10">
+      <div className="flex items-center justify-between">
+        <a href={hrefOn('marketing')}><Logo /></a>
+        <ThemeToggle />
+      </div>
+      <main className="mx-auto flex w-full max-w-sm flex-1 flex-col justify-center py-12">
+        <div className="mx-auto grid size-14 place-items-center rounded-2xl bg-primary-soft text-primary">
+          <ShieldCheck className="size-7" />
+        </div>
+        <h1 className="mt-5 text-center text-2xl font-bold tracking-tight text-strong">Roomsville platform</h1>
+        <p className="mt-2 text-center text-sm text-muted">Super admins only. Hotel staff sign in on the hotel dashboard.</p>
+        <div className="mt-8 rounded-[28px] border border-border bg-surface p-6 shadow-card">{children}</div>
+        <p className="mt-5 text-center text-sm text-muted">
+          Hotel staff? <a href={hrefOn('app', '/admin/login')} className="font-semibold text-primary hover:underline">Go to the hotel dashboard</a>
+        </p>
+      </main>
+    </div>
   )
 }
