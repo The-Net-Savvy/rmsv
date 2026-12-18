@@ -3,6 +3,7 @@ import {
   Link, Outlet, createRootRouteWithContext, createRoute, createRouter, redirect,
 } from '@tanstack/react-router'
 import { customerAuth, staffAuth } from './lib/auth'
+import { permissionsFor } from './lib/permissions'
 import { ApiRequestError } from './lib/http'
 import { LandingPage } from './routes/landing'
 import { MarketingPage } from './routes/marketing'
@@ -300,7 +301,10 @@ const accountChildren = [accountIndexRoute, myBookingsRoute, transactionsRoute, 
 const adminLoginRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/admin/login',
-  validateSearch: (s: Record<string, unknown>): { verified?: boolean } => (s.verified === 1 || s.verified === '1' || s.verified === true ? { verified: true } : {}),
+  validateSearch: (s: Record<string, unknown>): { verified?: boolean; moved?: boolean } => ({
+    ...(s.verified === 1 || s.verified === '1' || s.verified === true ? { verified: true } : {}),
+    ...(s.moved === 1 || s.moved === '1' || s.moved === true ? { moved: true } : {}),
+  }),
   beforeLoad: async ({ location }) => {
     await staffOnly({ location })
     await staffAuth.ready()
@@ -333,6 +337,10 @@ const dashboardRoute = createRoute({
     // Stage 18.8: admin.<root> is the super admin's address; hotel staff work on app.<root>.
     if (site.kind === 'admin' && staffAuth.user.role !== 'main_admin') return leaveFor('app', location.href)
     if (site.kind === 'admin' && location.pathname.replace(/\/$/, '') === '/dashboard') throw redirect({ to: '/dashboard/platform' })
+    // Website managers work only on their hotels' websites (Postgres refuses them everything else).
+    if (permissionsFor(staffAuth.user).websiteOnly && !/^\/dashboard\/hotels(\/[^/]+)?\/?$/.test(location.pathname)) {
+      throw redirect({ to: '/dashboard/hotels' })
+    }
   },
   component: DashboardLayout,
 })

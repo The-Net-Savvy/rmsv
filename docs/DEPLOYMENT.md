@@ -170,6 +170,11 @@ project's own team. Hotel owners would never get their confirmation link, so the
 4. Authentication → Rate limits: check the emails-per-hour limit. Custom SMTP starts low (30); raise it before launch.
 5. Set `RESEND_API_KEY` (the second key) and `EMAIL_FROM="Roomsville <no-reply@roomsville.com>"` as in 3.5.
 6. Sign up as an owner with an address outside the team and open the link. Resend → Emails shows what was sent.
+7. Branded Auth emails: Authentication → Emails → Templates. For each one, paste the HTML from `supabase/templates/`
+   and set the subject: Confirm sign up → `confirmation.html` ("Confirm your Roomsville email"), Invite user →
+   `invite.html` ("You've been invited to Roomsville"), Reset password → `recovery.html` ("Reset your Roomsville
+   password"), Change email address → `email_change.html` ("Confirm your new Roomsville email"), Magic link →
+   `magic_link.html` ("Your Roomsville sign-in link"). The booking, trial and demo emails are branded by the Edge Function.
 
 No domain yet? Resend's test sender `onboarding@resend.dev` works, but only to the Resend account's own address.
 If sign-ups fail with a mail error, the network may block port 465 (some home and office networks do): use `2587`.

@@ -17,9 +17,10 @@ const ROLE_HELP: Record<TeamRole, string> = {
   owner: 'Everything in the organization, including the team.',
   manager: 'Everything in their properties except the team.',
   front_desk: 'Bookings, check-in and check-out, desk bookings, payments and guests. No prices, rooms, settings, reviews or earnings.',
+  website: 'Only the property\'s website: its words, photos and colours. No bookings, guests, payments, rooms, prices or earnings.',
   main_admin: 'Every organization and property, the team and platform settings.',
 }
-const ROLE_TONE: Record<TeamRole, StatusTone> = { main_admin: 'accent', owner: 'success', manager: 'info', front_desk: 'neutral' }
+const ROLE_TONE: Record<TeamRole, StatusTone> = { main_admin: 'accent', owner: 'success', manager: 'info', front_desk: 'neutral', website: 'warning' }
 
 export function TeamPage() {
   const { data, error, isPending } = useQuery(teamQuery())
@@ -52,7 +53,7 @@ export function TeamPage() {
         eyebrow="Team"
         title="Who does what,"
         accent="where."
-        subtitle="Owners run the team. Managers run their properties. Front desk handles bookings and payments. The database enforces each role, not just this page."
+        subtitle="Owners run the team. Managers run their properties. Front desk handles bookings and payments. Website managers edit the website. The database enforces each role, not just this page."
         aside={<BannerStats items={[
           { label: 'Staff', value: data ? items.length : '–' },
           { label: 'Owners', value: data ? count('owner') : '–' },
@@ -153,7 +154,7 @@ function StaffForm({ member, hotels, team, onDone }: { member: StaffMember | nul
   const inOrg = role !== 'main_admin'
   const everyProperty = role === 'owner' || allProperties
   const missingProperty = inOrg && !everyProperty && !hotelIds.length
-  const roles: TeamRole[] = ['owner', 'manager', 'front_desk', ...(team.canAddMainAdmins ? ['main_admin' as const] : [])]
+  const roles: TeamRole[] = ['owner', 'manager', 'front_desk', 'website', ...(team.canAddMainAdmins ? ['main_admin' as const] : [])]
 
   const submit = (e: FormEvent) => {
     e.preventDefault()

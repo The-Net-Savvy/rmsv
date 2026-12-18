@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.12'
+export const VERSION = '0.18.13'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -1465,6 +1465,70 @@ function fmtMoney(amount: unknown, currency: string) {
 }
 const fmtDay = (d: unknown) => new Date(`${d}T00:00:00Z`).toLocaleDateString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' })
 
+/** Who an email comes from, as its header and button show it. */
+export interface EmailBrand {
+  /** The hotel's (or Roomsville's) name, shown when there is no logo and as the logo's alt text. */
+  name: string
+  /** An https (or local http) address of the logo, if the hotel has one. */
+  logoUrl?: string | null
+  /** The button colour: the hotel's own (white text reads on it, checked when saved), else Roomsville blue. */
+  colour?: string | null
+  /** Hotel emails end with "Powered by Roomsville"; Roomsville's own emails with its name and address. */
+  poweredBy?: boolean
+}
+
+const EMAIL_BLUE = '#2563eb'
+const EMAIL_INK = '#141a26'
+const EMAIL_MUTED = '#5b6474'
+const EMAIL_LINE = '#e4e7ee'
+const EMAIL_PAGE = '#f3f5f9'
+
+/** The Roomsville address a footer links to: the root domain in SaaS mode, else the one site. */
+const ROOMSVILLE_URL = () => { const r = rootDomain(); return r ? `${schemeFor(r)}://${r}` : SITE_URL() }
+
+/**
+ * Every email's HTML: a header with the sender's logo (or name), a white card with the message, one button and a
+ * footer. Tables and inline styles only, so it looks the same in Gmail, Outlook and phone mail apps. Everything
+ * passed in is escaped here; `blocks` are already-built HTML from this file.
+ */
+export function emailLayout(brand: EmailBrand, blocks: string[], action: { href: string; label: string } | null, note?: string | null): string {
+  const colour = brand.colour && /^#[0-9a-f]{6}$/i.test(brand.colour) ? brand.colour : EMAIL_BLUE
+  const logo = brand.logoUrl && /^https?:\/\/[^\s"']+$/.test(brand.logoUrl) ? brand.logoUrl : null
+  const name = `<span style="font-size:20px;font-weight:700;color:${EMAIL_INK};letter-spacing:-0.2px">${esc(brand.name)}</span>`
+  const header = logo
+    ? `<table role="presentation" cellpadding="0" cellspacing="0"><tr><td style="padding-right:12px;vertical-align:middle">` +
+      `<img src="${esc(logo)}" alt="" height="44" style="display:block;max-height:44px;max-width:160px;border:0;outline:none"></td>` +
+      `<td style="vertical-align:middle">${name}</td></tr></table>`
+    : name
+  const button = action
+    ? `<table role="presentation" cellpadding="0" cellspacing="0" style="margin:24px 0 8px"><tr><td style="border-radius:10px;background:${colour}">` +
+      `<a href="${esc(action.href)}" style="display:inline-block;padding:12px 22px;font-weight:600;font-size:15px;color:#ffffff;text-decoration:none;border-radius:10px">${esc(action.label)}</a>` +
+      `</td></tr></table>` + (note ? `<p style="margin:0;font-size:13px;color:${EMAIL_MUTED}">${esc(note)}</p>` : '')
+    : ''
+  const site = ROOMSVILLE_URL()
+  const footer = brand.poweredBy
+    ? `Powered by <a href="${esc(site)}" style="color:${EMAIL_MUTED};font-weight:600;text-decoration:none">Roomsville</a>`
+    : `<a href="${esc(site)}" style="color:${EMAIL_MUTED};font-weight:600;text-decoration:none">Roomsville</a> · Hotel booking software`
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>` +
+    `<body style="margin:0;padding:0;background:${EMAIL_PAGE}">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${EMAIL_PAGE};font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">` +
+    `<tr><td align="center" style="padding:32px 16px">` +
+    `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:560px">` +
+    `<tr><td style="padding:0 4px 20px">${header}</td></tr>` +
+    `<tr><td style="background:#ffffff;border:1px solid ${EMAIL_LINE};border-top:4px solid ${colour};border-radius:14px;padding:28px 28px 24px;font-size:15px;line-height:1.6;color:${EMAIL_INK}">` +
+    blocks.join('') + button +
+    `</td></tr>` +
+    `<tr><td align="center" style="padding:20px 4px 0;font-size:12px;color:${EMAIL_MUTED}">${footer}</td></tr>` +
+    `</table></td></tr></table></body></html>`
+}
+
+const emailPara = (line: string) => `<p style="margin:0 0 12px">${esc(line)}</p>`
+/** A grey box of lines (stay details, a receipt): the first line in bold. */
+const emailBox = (lines: string[]) => lines.length
+  ? `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="margin:16px 0;background:${EMAIL_PAGE};border-radius:10px"><tr><td style="padding:14px 16px;font-size:14px;line-height:1.7">` +
+    lines.map((l, i) => `<div style="${i === 0 ? 'font-weight:600;' : ''}color:${EMAIL_INK}">${esc(l)}</div>`).join('') + `</td></tr></table>`
+  : ''
+
 export interface EmailBooking {
   reference: string; references: string[]; status: string; payment_status: string; payment_method: string | null
   hotel: { name: string; slug?: string; check_in_time: string | null }; room_type: { name: string }
@@ -1499,7 +1563,8 @@ export const redactManageToken = (text: string) => text.replace(/(\/manage#k=)[^
 /** "ada@example.com" → "a***@example.com": enough to follow in a log, without the guest's address. */
 export const maskEmail = (email: string) => email.replace(/^(.)[^@]*@/, '$1***@')
 
-export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = propertyUrl(b.hotel.slug), manageToken?: string | null) {
+export function renderEmail(kind: string, b: EmailBooking, payload: Record<string, unknown>, siteUrl = propertyUrl(b.hotel.slug), manageToken?: string | null,
+  look: { logoUrl?: string | null; colour?: string | null } = {}) {
   const manage = !!manageToken && MANAGE_TOKEN.test(manageToken)
   const link = manage ? `${siteUrl}/manage#k=${manageToken}` : `${siteUrl}/booking/${encodeURIComponent(b.reference)}`
   const linkLabel = manage ? (b.status === 'cancelled' ? 'View your booking' : 'View or cancel your booking') : 'Open your booking'
@@ -1508,6 +1573,9 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
   const stay = `${fmtDay(b.check_in)} to ${fmtDay(b.check_out)} · ${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}`
   let subject: string
   let lines: string[]
+  // What the HTML shows in boxes: the stay, and a paid booking's receipt.
+  let details: string[] = []
+  let receipt: string[] = []
   if (kind === 'booking_confirmed') {
     subject = `Booking confirmed: ${b.reference} at ${b.hotel.name}`
     const paid = b.payment_status === 'paid'
@@ -1518,20 +1586,33 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
     const free = b.cancellation?.free_until ? `Free cancellation until ${new Date(b.cancellation.free_until).toUTCString()}.` : ''
     if (b.payment_status === 'paid') subject = `Booking confirmed and paid: ${b.reference} at ${b.hotel.name} (receipt)`
     lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, ...paid, free]
+    details = [`Reference: ${refs}`, stay]
+    if (b.payment_status === 'paid') receipt = paid
   } else if (kind === 'booking_cancelled') {
     subject = `Booking cancelled: ${b.reference} at ${b.hotel.name}`
     const who = payload.cancelled_by === 'guest' ? 'as you asked' : 'by the hotel'
     const money = b.payment_method === 'online' ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.'
     lines = [`Hi ${b.guest.name},`, `Booking ${refs} at ${b.hotel.name} was cancelled ${who}.`, stay, money]
+    details = [`Reference: ${refs}`, stay]
   } else {
     subject = `Refund of ${fmtMoney(payload.amount, String(payload.currency ?? b.currency))} for ${b.reference}`
     lines = [`Hi ${b.guest.name},`, `We have refunded ${fmtMoney(payload.amount, String(payload.currency ?? b.currency))} for booking ${refs} at ${b.hotel.name}.`,
       `Refund reference: ${payload.refund_reference ?? ''}`, 'Your bank may take a few days to show it.']
   }
   lines = lines.filter(Boolean)
-  const text = [...lines, '', `${linkLabel}: ${link}`, linkNote].join('\n')
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
-    `<p><a href="${esc(link)}">${esc(linkLabel)}</a> ${esc(linkNote)}</p></div>`
+  const text = [...lines, '', `${linkLabel}: ${link}`, linkNote, '', '--', b.hotel.name, 'Powered by Roomsville'].join('\n')
+  // The HTML says the same, with the stay and the receipt in boxes instead of loose lines.
+  const boxed = new Set([...details, ...receipt])
+  const blocks: string[] = []
+  let placed = false
+  for (const l of lines) {
+    if (!boxed.has(l)) { blocks.push(emailPara(l)); continue }
+    if (placed) continue
+    placed = true
+    blocks.push(emailBox(details), emailBox(receipt))
+  }
+  const html = emailLayout({ name: b.hotel.name, logoUrl: look.logoUrl, colour: look.colour, poweredBy: true }, blocks,
+    { href: link, label: linkLabel }, linkNote)
   return { subject, text, html }
 }
 
@@ -1573,9 +1654,8 @@ export function renderTrialEmail(kind: string, payload: Record<string, unknown>,
   }
   lines = lines.filter(Boolean)
   const link = kind === 'trial_removed' ? `${appUrl}/signup` : `${appUrl}/dashboard`
-  const text = [...lines, '', `${action}: ${link}`].join('\n')
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
-    `<p><a href="${esc(link)}">${esc(action)}</a></p></div>`
+  const text = [...lines, '', `${action}: ${link}`, '', '--', 'Roomsville'].join('\n')
+  const html = emailLayout({ name: 'Roomsville' }, lines.map(emailPara), { href: link, label: action })
   return { subject, text, html }
 }
 
@@ -1603,9 +1683,8 @@ export function renderDemoEmail(kind: string, payload: Record<string, unknown>, 
   }
   lines = lines.filter(Boolean)
   const link = `${appUrl}/dashboard/demo`
-  const text = [...lines, '', `Your demo request: ${link}`].join('\n')
-  const html = `<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.5">${lines.map((l) => `<p>${esc(l)}</p>`).join('')}` +
-    `<p><a href="${esc(link)}">Your demo request</a></p></div>`
+  const text = [...lines, '', `Your demo request: ${link}`, '', '--', 'Roomsville'].join('\n')
+  const html = emailLayout({ name: 'Roomsville' }, lines.map(emailPara), { href: link, label: 'Your demo request' })
   return { subject, text, html }
 }
 
@@ -1660,6 +1739,24 @@ export async function sweepTrials(force = false): Promise<TrialSweep | null> {
     removedHotels: r.removed_hotels?.length ?? 0, removedAccounts }
 }
 
+/**
+ * The hotel's logo and site colour for its booking emails. Service role: the queue runs with no signed-in user, and
+ * these are what the hotel's public site shows anyway. A missing logo or colour falls back to its name and Roomsville blue.
+ */
+async function emailLook(slug: string | null | undefined): Promise<{ logoUrl: string | null; colour: string | null }> {
+  if (!slug) return { logoUrl: null, colour: null }
+  try {
+    const h = must(await admin.from('hotels').select('id, logo_url, logo_path').eq('slug', slug).maybeSingle(), 'hotel') as
+      { id: string; logo_url: string | null; logo_path: string | null } | null
+    if (!h) return { logoUrl: null, colour: null }
+    const look = must(await admin.from('hotel_site_content').select('content').eq('hotel_id', h.id).maybeSingle(), 'site') as { content: Row } | null
+    return { logoUrl: logoAddress(h.logo_url, h.logo_path), colour: hotelColours(look?.content ?? {}).brand_color }
+  } catch (e) {
+    console.error('Email look not loaded', slug, e)
+    return { logoUrl: null, colour: null }
+  }
+}
+
 export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logged: number; failed: number }> {
   await sweepExpiredHolds().catch((e) => console.error('Hold sweep failed', e))
   await sweepTrials().catch((e) => console.error('Trial sweep failed', e))
@@ -1683,7 +1780,8 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
         // A fresh manage link for this email (Stage 18.7). Service role: links are issued only by this server.
         const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
         if (token.error) console.error('Manage link not issued', token.error.message)
-        mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null)
+        mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null,
+          await emailLook(booking.hotel?.slug))
         // Booking emails come from the hotel itself.
         from = emailFromHotel(booking.hotel?.name)
       }
@@ -2638,10 +2736,10 @@ app.post('/admin/room-types/:id/rooms', async (c) => {
 
 // Team, transactions and earnings (Stage 14b) ------------------------------------------------------
 
-// Stage 18.3: hotel staff belong to organizations (owner | manager | front_desk); main admins are the
+// Stage 18.3: hotel staff belong to organizations (owner | manager | front_desk | website); main admins are the
 // super admin's own team. Owners manage their organization's people; the database enforces every rule.
-type OrgRole = 'owner' | 'manager' | 'front_desk'
-const ORG_ROLES: readonly OrgRole[] = ['owner', 'manager', 'front_desk']
+type OrgRole = 'owner' | 'manager' | 'front_desk' | 'website'
+const ORG_ROLES: readonly OrgRole[] = ['owner', 'manager', 'front_desk', 'website']
 interface StaffMembership { organization_id: string; organization_name: string; role: OrgRole; all_properties: boolean; hotel_ids: string[] }
 interface StaffRow extends Row {
   id: string; email: string; full_name: string; role: Role; hotel_ids: string[]; invite_pending?: boolean; memberships: StaffMembership[]
@@ -2781,7 +2879,7 @@ app.patch('/admin/staff/:id', async (c) => {
   const org = await teamOrganization(db, user.id, myRole, requested)
   const mine = current.memberships.find((m) => m.organization_id === org)
   const role = (wanted ?? mine?.role) as OrgRole | undefined
-  if (!role || !ORG_ROLES.includes(role)) throw new ApiError(400, 'Choose their role: owner, manager or front desk')
+  if (!role || !ORG_ROLES.includes(role)) throw new ApiError(400, 'Choose their role: owner, manager, front desk or website manager')
   const nextHotels = hotelIds ?? mine?.hotel_ids ?? []
   const allProperties = (fields.allProperties as boolean | undefined) ?? (hotelIds !== undefined ? hotelIds.length === 0 : mine?.all_properties ?? true)
   return c.json(keysToCamel(await placeStaff(db, id, role, org, allProperties, nextHotels, (fields.fullName as string | undefined) ?? null, current)))
@@ -3182,13 +3280,23 @@ async function managedHotelIds(db: SupabaseClient, userId: string, role: Role): 
 const EDIT_ROLES: readonly OrgRole[] = ['owner', 'manager']
 const FRONT_DESK_REFUSAL = "Front desk can't change hotel details, rooms, prices, photos or reviews: ask an owner or manager"
 
-/** Staff work only on hotels their memberships cover (18.2); changing a hotel needs owner or manager (18.3). */
-async function requireManagedHotel(db: SupabaseClient, userId: string, role: Role, hotelId: string, opts: { edit?: boolean } = {}) {
+const SITE_ROLES: readonly OrgRole[] = ['owner', 'manager', 'website']
+const WEBSITE_ONLY_REFUSAL = 'Website managers only edit the property\'s website: ask an owner or manager'
+
+/**
+ * Staff work only on hotels their memberships cover (18.2); changing a hotel needs owner or manager (18.3).
+ * Website managers pass only where `site` is set (the hotel page and its Website card); `site` with `edit`
+ * lets owners, managers and website managers change the site. Postgres enforces the same (app.edits_site).
+ */
+async function requireManagedHotel(db: SupabaseClient, userId: string, role: Role, hotelId: string, opts: { edit?: boolean; site?: boolean } = {}) {
   if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
   if (role === 'main_admin') return
   const mine = (await memberHotels(db, userId)).find((h) => h.hotel_id === hotelId)
   if (!mine) throw new ApiError(403, "You don't manage this hotel")
-  if (opts.edit && !EDIT_ROLES.includes(mine.role)) throw new ApiError(403, FRONT_DESK_REFUSAL)
+  if (mine.role === 'website' && !opts.site) throw new ApiError(403, WEBSITE_ONLY_REFUSAL)
+  if (opts.edit && !(opts.site ? SITE_ROLES : EDIT_ROLES).includes(mine.role)) {
+    throw new ApiError(403, opts.site ? "Front desk can't change the website: ask an owner, manager or website manager" : FRONT_DESK_REFUSAL)
+  }
 }
 
 /**
@@ -3263,7 +3371,7 @@ app.post('/admin/properties', async (c) => {
 app.get('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id)
+  await requireManagedHotel(db, user.id, role, id, { site: true })
   const [hotel, settings, roomTypes, services, amenities, setup, logo] = await Promise.all([
     db.from('hotels_full').select('*').eq('id', id).maybeSingle(),
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', id).maybeSingle(),
@@ -3499,7 +3607,7 @@ async function removeUnusedSitePhotos(token: string, hotelId: string, before: Se
 app.get('/admin/hotels/:id/site-content', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id)
+  await requireManagedHotel(db, user.id, role, id, { site: true })
   const [raw, shown] = await Promise.all([siteContent(db, id, true), siteContent(db, id)])
   return c.json(keysToCamel({ content: raw, shown }))
 })
@@ -3511,7 +3619,7 @@ app.get('/admin/hotels/:id/site-content', async (c) => {
 app.put('/admin/hotels/:id/site-content', async (c) => {
   const id = c.req.param('id')
   const { db, role, user, token } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  await requireManagedHotel(db, user.id, role, id, { edit: true, site: true })
   const body = await jsonBody(c)
   onlyFields(body, ['content'])
   const input = body.content
@@ -3560,7 +3668,7 @@ app.put('/admin/hotels/:id/site-content', async (c) => {
 app.post('/admin/hotels/:id/site-images', async (c) => {
   const id = c.req.param('id')
   const { db, role, user, token } = await requireStaff(c)
-  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  await requireManagedHotel(db, user.id, role, id, { edit: true, site: true })
   if (!(c.req.header('Content-Type') ?? '').includes('multipart/form-data')) throw new ApiError(400, 'Send the photo as multipart/form-data with a "file" field')
   const file = (await c.req.parseBody()).file
   if (!(file instanceof File)) throw new ApiError(400, 'Add the photo in a "file" field')

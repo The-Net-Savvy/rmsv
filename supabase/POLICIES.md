@@ -162,10 +162,10 @@ Grants: **authenticated**: SELECT
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| owners and managers clear their hotel's site | DELETE | authenticated |
-| owners and managers write their hotel's site | INSERT | authenticated |
+| site editors clear their hotel's site | DELETE | authenticated |
+| site editors write their hotel's site | INSERT | authenticated |
 | anyone reads a public hotel's site; staff read their hotels' | SELECT | anon, authenticated |
-| owners and managers change their hotel's site | UPDATE | authenticated |
+| site editors change their hotel's site | UPDATE | authenticated |
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 
