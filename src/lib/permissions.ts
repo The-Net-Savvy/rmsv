@@ -7,12 +7,14 @@
  *   manager                   everything in their properties except the team
  *   front desk                bookings, check-in and out, desk bookings, payments and guests; no prices,
  *                             rooms, photos, settings, reviews or earnings
+ *   website                   the property's own booking site (Website card) and nothing else
  */
 import { useStaffAuth } from './auth'
 import type { OrgRole, SessionUser } from './types'
 
-export const ORG_ROLE_LABEL: Record<OrgRole, string> = { owner: 'Owner', manager: 'Manager', front_desk: 'Front desk' }
+export const ORG_ROLE_LABEL: Record<OrgRole, string> = { owner: 'Owner', manager: 'Manager', front_desk: 'Front desk', website: 'Website manager' }
 const EDITS: readonly OrgRole[] = ['owner', 'manager']
+const SITE_EDITS: readonly OrgRole[] = ['owner', 'manager', 'website']
 
 export interface StaffPermissions {
   isSuperAdmin: boolean
@@ -26,6 +28,12 @@ export interface StaffPermissions {
   canSeeEarnings: boolean
   /** Owner of at least one organization, or the super admin. */
   canManageTeam: boolean
+  /** May they change this hotel's own booking site (Website card)? Owners, managers and website managers. */
+  canEditSite(hotelId: string): boolean
+  /** Website manager at this hotel: they see only its Website card. */
+  websiteOnlyAt(hotelId: string): boolean
+  /** Website manager everywhere they work: the dashboard shows only their hotels' websites. */
+  websiteOnly: boolean
 }
 
 export function permissionsFor(user: SessionUser | null): StaffPermissions {
@@ -42,6 +50,9 @@ export function permissionsFor(user: SessionUser | null): StaffPermissions {
     canEditAnyHotel: isSuperAdmin || list.some((r) => EDITS.includes(r)),
     canSeeEarnings: isSuperAdmin || (list.length > 0 && list.every((r) => EDITS.includes(r))),
     canManageTeam: isSuperAdmin || (user?.organizations ?? []).some((o) => o.role === 'owner'),
+    canEditSite: (hotelId) => SITE_EDITS.includes(roleAt(hotelId) as OrgRole),
+    websiteOnlyAt: (hotelId) => roleAt(hotelId) === 'website',
+    websiteOnly: list.length > 0 && list.every((r) => r === 'website'),
   }
 }
 

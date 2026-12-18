@@ -1084,7 +1084,7 @@ export type GuestPatch = Partial<Pick<Guest, 'fullName' | 'phone' | 'addressLine
 
 export type StaffRole = 'main_admin' | 'hotel_admin'
 /** Stage 18.3: a staff member's role inside an organization. */
-export type OrgRole = 'owner' | 'manager' | 'front_desk'
+export type OrgRole = 'owner' | 'manager' | 'front_desk' | 'website'
 /** What the team form sets: a main admin (the super admin's team) or a role in an organization. */
 export type TeamRole = 'main_admin' | OrgRole
 export interface StaffMembership {

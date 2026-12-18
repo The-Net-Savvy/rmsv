@@ -35,7 +35,10 @@ export function HotelDetailPage() {
   const { data: hotel } = useSuspenseQuery(hotelQuery(hotelId))
   const { user } = useStaffAuth()
   // Stage 18.3: front desk sees the hotel but changes nothing on it (Postgres refuses it too).
-  const canEdit = useStaffPermissions().canEditHotel(hotel.id)
+  const can = useStaffPermissions()
+  const canEdit = can.canEditHotel(hotel.id)
+  // Website managers see the website and its booking widget only.
+  const websiteOnly = can.websiteOnlyAt(hotel.id)
 
   return (
     <div className="space-y-6">
@@ -47,6 +50,13 @@ export function HotelDetailPage() {
           : <ToneBadge tone="danger">Inactive · hidden from guests</ToneBadge>}
         {hotel.isFeatured && <ToneBadge tone="accent">Featured</ToneBadge>}
       </header>
+      {websiteOnly ? (
+        <>
+          <ViewOnlyNote>As website manager you edit this property's website: its words, photos and colours. Bookings, rooms and prices are for the rest of the team.</ViewOnlyNote>
+          <WebsiteCard hotel={hotel} canEdit />
+          <WidgetCard hotel={hotel} />
+        </>
+      ) : (<>
       <SetupPrompt hotelId={hotel.id} />
 
       {!canEdit && <ViewOnlyNote>You can see this hotel but not change it: details, rooms, prices, services and photos are for owners and managers.</ViewOnlyNote>}
@@ -59,8 +69,9 @@ export function HotelDetailPage() {
         <ServicesCard hotel={hotel} />
         <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
       </fieldset>
-      <WebsiteCard hotel={hotel} canEdit={canEdit} />
+      <WebsiteCard hotel={hotel} canEdit={can.canEditSite(hotel.id)} />
       <WidgetCard hotel={hotel} />
+      </>)}
     </div>
   )
 }

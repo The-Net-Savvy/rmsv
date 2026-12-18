@@ -152,7 +152,13 @@ plain text input). Never block a page because a key is missing.
   The Website card's Colours tab sets the hotel site's main colour (`brand_color`, optional `brand_color_dark` in
   `hotel_site_content`): white text needs 3:1 on it, the dark one 3:1 on `#141a26` too (Postgres, server and
   `hotelColourProblem` in `lib/site-content-api.ts` agree). `GET /site/:slug` sends them; `brandTokens.setHotel` applies them on
-  that address only. `admin.<root>` signs in super admins only: any other staff account is refused and signed straight out.
+  that address only. `admin.<root>` signs in super admins only: any other staff account is signed straight out there and sent to `app.<root>/admin/login?moved=1`.
+  Website managers (`org_role` `website`): only the property's own site (`hotel_site_content`, `{hotel}/site/` photos) through
+  `app.edits_site`; they read the hotel row (`app.works_on_hotel`) and nothing else. `app.manages_hotel` / `user_manages_hotel` mean
+  owner, manager or front desk, so bookings, guests, payments and notifications leave them out. The server lets them through only with
+  `requireManagedHotel(..., { site: true })`; the dashboard shows them the Hotels list and each hotel's Website and widget cards.
+  Emails go through `emailLayout` (Edge Function): booking emails carry the hotel's name, logo and site colour with "Powered by
+  Roomsville"; trial and demo emails are Roomsville's. Supabase Auth's own emails use `supabase/templates/` (pasted in the dashboard).
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

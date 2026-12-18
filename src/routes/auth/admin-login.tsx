@@ -26,7 +26,7 @@ const route = getRouteApi('/admin/login')
 /** Staff sign-in. Its session is stored apart from the guest session, so both can be open at once. */
 export function AdminLoginPage() {
   const navigate = useNavigate()
-  const { verified } = route.useSearch()
+  const { verified, moved } = route.useSearch()
   const [confirmation] = useState(() => (verified ? readConfirmation() : { error: null }))
   const { login, loginDemo } = useStaffAuth()
   const [email, setEmail] = useState('')
@@ -52,6 +52,11 @@ export function AdminLoginPage() {
       await fn()
       await navigate({ to: '/dashboard' })
     } catch (err) {
+      // Hotel staff on admin.<root>: they belong on app.<root>, so take them there to sign in.
+      if ((err as { hotelStaffOnPlatform?: boolean }).hotelStaffOnPlatform) {
+        location.replace(hrefOn('app', '/admin/login?moved=1'))
+        return
+      }
       setError((err as Error).message)
     } finally {
       setBusy(null)
@@ -65,6 +70,11 @@ export function AdminLoginPage() {
     <Shell>
       {verified && confirmation.error && (
         <ErrorNote>The confirmation link didn't work ({confirmation.error}). Links work once and expire: sign in below and we'll offer to send a new one.</ErrorNote>
+      )}
+      {moved && (
+        <p role="status" className="mb-4 flex items-start gap-2 rounded-xl bg-primary-soft p-3 text-sm text-strong">
+          <ArrowRight className="mt-0.5 size-4 shrink-0 text-primary" /> Hotel teams sign in here. Sign in again to open your dashboard.
+        </p>
       )}
       {verified && !confirmation.error && (
         <p role="status" className="mb-4 flex items-start gap-2 rounded-xl bg-success-soft p-3 text-sm text-strong">

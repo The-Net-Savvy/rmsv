@@ -338,6 +338,28 @@ Deno.test('emails: Resend with a key, logged without; templates name the booking
   assertEquals(back.subject, 'Refund of ₦277,500.00 for RV-1A2B3C4D')
 })
 
+Deno.test('emails are branded: the hotel logo, name and colour with "Powered by Roomsville"; Roomsville own emails carry its name', async () => {
+  const { renderEmail, renderTrialEmail, emailLayout } = await import('./index.ts')
+  const booking = {
+    reference: 'RV-1A2B3C4D', references: [], status: 'confirmed', payment_status: 'paid', payment_method: 'online',
+    hotel: { name: 'Lotus "Ikeja"', slug: 'lotusikeja', check_in_time: '14:00' }, room_type: { name: 'Deluxe' }, check_in: '2027-02-10', check_out: '2027-02-12',
+    rooms: 1, total: 90000, currency: 'NGN', guest: { name: 'Ada' },
+  }
+  const branded = renderEmail('booking_confirmed', booking, {}, 'https://lotusikeja.rooms.test', null,
+    { logoUrl: 'https://cdn.rooms.test/logo.png', colour: '#0f766e' })
+  if (!branded.html.includes('<img src="https://cdn.rooms.test/logo.png"') || !branded.html.includes('>Lotus &quot;Ikeja&quot;</span>')) throw new Error('logo and name in the header')
+  if (!branded.html.includes('background:#0f766e') || !branded.html.includes('Powered by <a')) throw new Error('hotel colour and Powered by')
+  if (!branded.html.includes('Receipt from Lotus &quot;Ikeja&quot;')) throw new Error('receipt box')
+  if (!branded.text.endsWith('Lotus "Ikeja"\nPowered by Roomsville')) throw new Error(`text footer: ${branded.text}`)
+  // No logo: the name is the header. A bad colour or a script address falls back safely.
+  const plain = renderEmail('booking_cancelled', booking, {}, 'https://x.test', null, { logoUrl: 'javascript:alert(1)', colour: 'red;x' })
+  if (plain.html.includes('<img') || plain.html.includes('javascript:') || !plain.html.includes('background:#2563eb')) throw new Error('fallbacks')
+  if (!plain.html.includes('>Lotus &quot;Ikeja&quot;</span>')) throw new Error('name header')
+  const trial = renderTrialEmail('trial_ending', { organization: 'Lotus', trial_ends_at: '2027-01-01T00:00:00Z' }, 'https://app.rooms.test')
+  if (!trial.html.includes('>Roomsville</span>') || trial.html.includes('Powered by')) throw new Error('Roomsville emails')
+  if (!emailLayout({ name: '<b>' }, [], null).includes('&lt;b&gt;')) throw new Error('names are escaped')
+})
+
 Deno.test('cancel, refund retry and the queue runner validate before any database call', async () => {
   const post = (path: string, body: unknown) => req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   let res = await post('/bookings/RV-123/cancel', { email: 'a@b.co' })

@@ -131,7 +131,8 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
   const readyPromise = new Promise<void>((r) => (resolveReady = r))
 
   // admin.<root> is the Roomsville team's own address: only super admins (main admins) sign in there. Hotel staff
-  // are refused and signed straight out, so their session is never kept on that address.
+  // are signed straight out (their session is never kept on that address) and the sign-in page sends them to
+  // app.<root>, where they sign in again (sessions belong to one address and can't be carried over).
   const platformOnly = audience === 'staff' && site.kind === 'admin'
   const wrongAudience = (role: Role) => (audience === 'staff'
     ? !isStaffRole(role) || (platformOnly && role !== 'main_admin')
@@ -141,6 +142,10 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
     : audience === 'staff'
       ? 'This is a guest account. Staff sign in with a staff account; guests use the guest sign-in.'
       : 'This is a staff account. Use the staff sign-in to open the dashboard.'
+
+  /** The wrong-audience refusal; `hotelStaffOnPlatform` marks hotel staff on admin.<root>, who are sent to app.<root>. */
+  const audienceError = (role: Role) =>
+    Object.assign(new Error(wrongAudienceMessage), { hotelStaffOnPlatform: platformOnly && isStaffRole(role) })
 
   /** Ask the API who this session belongs to. */
   async function loadUser(session: Session): Promise<SessionUser> {
@@ -171,7 +176,7 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
     if (wrongAudience(user.role)) {
       await sb!.auth.signOut({ scope: 'local' })
       set({ user: null, accessToken: null })
-      throw new Error(wrongAudienceMessage)
+      throw audienceError(user.role)
     }
     set({ user, accessToken: session.access_token })
     if (audience === 'customer' && hydratedFor !== user.id) { hydratedFor = user.id; applySavedTheme(user.profile) }
@@ -276,7 +281,7 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
       const existing = accounts.find(email)
       if (existing) {
         if (existing.passwordHash !== await hashPassword(email, password)) throw authError('Invalid login credentials', audience)
-        if (wrongAudience(existing.role)) throw new Error(wrongAudienceMessage)
+        if (wrongAudience(existing.role)) throw audienceError(existing.role)
         return localSignIn(existing, false)
       }
       // Demo mode: any new email signs in. Staff get a manager account, guests a bare profile.
