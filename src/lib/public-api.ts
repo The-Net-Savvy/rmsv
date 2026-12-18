@@ -17,7 +17,7 @@ import type {
 import { priceStay, type ServicePricingMode } from './pricing'
 import { demoRoomHeld } from './demo-holds'
 import { approvedDemoReviews, demoRatingSummary, demoRoomRatings } from './demo-reviews'
-import { readDemoSiteContent } from './site-content-api'
+import { hotelColours, readDemoSiteContent } from './site-content-api'
 import { addDays, overlaps, parseISO, toISO } from './utils'
 
 export interface PublicApi {
@@ -126,7 +126,7 @@ const localPublic: PublicApi = {
       .filter((x) => (x.organizationId ?? null) === (h.organizationId ?? null) && x.isActive && demoStatus(x) === 'active' && !demoHotelLocked(x))
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((x) => ({ slug: x.slug, name: x.name, logoUrl: x.logoUrl ?? null }))
-    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h), logoUrl: h.logoUrl ?? null, properties }
+    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h), logoUrl: h.logoUrl ?? null, properties, ...hotelColours(readDemoSiteContent(h.id)) }
   },
   async searchHotels(q) {
     checkStay(q.stay)

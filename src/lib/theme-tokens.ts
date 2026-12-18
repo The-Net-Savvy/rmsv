@@ -47,6 +47,14 @@ function readCache(): Brand {
 
 let site: Brand = readCache()
 let preview: Brand | null = null
+/** A hotel's own site: its main colour over the Roomsville brand (per mode; null keeps Roomsville's). Never cached. */
+let hotel: Record<Theme, string | null> = { light: null, dark: null }
+const withHotel = (b: Brand): Brand => ({
+  light: hotel.light ? { ...b.light, primary: hotel.light } : b.light,
+  dark: hotel.dark ? { ...b.dark, primary: hotel.dark } : b.dark,
+})
+/** The colours on screen now, kept as one object so useSyncExternalStore sees a stable snapshot. */
+let shown: Brand = site
 
 const sameBrand = (a: Brand, b: Brand) => BRAND_KEYS.every((k) => a.light[k] === b.light[k] && a.dark[k] === b.dark[k])
 
@@ -65,7 +73,8 @@ function apply() {
     el.id = STYLE_ID
     document.head.appendChild(el)
   }
-  el.textContent = css(preview ?? site)
+  shown = preview ?? withHotel(site)
+  el.textContent = css(shown)
   listeners.forEach((l) => l())
 }
 
@@ -73,14 +82,22 @@ apply()
 
 export const brandTokens = {
   /** The colours on screen now (the editor's preview, else the site's). */
-  get: (): Brand => preview ?? site,
-  value: (mode: Theme, key: BrandKey) => (preview ?? site)[mode][key],
+  get: (): Brand => shown,
+  value: (mode: Theme, key: BrandKey) => shown[mode][key],
   /** The site's saved brand (from GET /site): applied and cached for the next first paint. */
   setSite(brand: Brand) {
     const clean = cleanBrand(brand)
     if (!clean || sameBrand(clean, site)) return
     site = clean
     try { localStorage.setItem(KEY, JSON.stringify(site)) } catch { /* storage full or blocked: keep in memory */ }
+    apply()
+  },
+  /** On a hotel's own site: its main colour for light and dark mode (#rrggbb, or null for Roomsville's). */
+  setHotel(light: string | null, dark: string | null) {
+    const ok = (v: string | null) => (v && HEX.test(v) ? v.toLowerCase() : null)
+    const next = { light: ok(light), dark: ok(dark) }
+    if (next.light === hotel.light && next.dark === hotel.dark) return
+    hotel = next
     apply()
   },
   /** Unsaved colours from the editor; null goes back to the saved brand. Never stored. */
@@ -91,7 +108,7 @@ export const brandTokens = {
 }
 
 export function useBrandTokens() {
-  return useSyncExternalStore((cb) => { listeners.add(cb); return () => listeners.delete(cb) }, () => preview ?? site)
+  return useSyncExternalStore((cb) => { listeners.add(cb); return () => listeners.delete(cb) }, () => shown)
 }
 
 /** WCAG contrast ratio between two #rrggbb colours (1–21). Mirrors `app.contrast_ratio` in Postgres. */

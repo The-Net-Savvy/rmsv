@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.11'
+export const VERSION = '0.18.12'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -413,14 +413,17 @@ async function slugCheck(slug: string) {
 app.get('/site/:slug', async (c) => {
   const slug = c.req.param('slug').toLowerCase()
   if (slug.length > 63 || !SLUG.test(slug)) throw new ApiError(404, 'No property uses this address')
-  const row = must(await clientFor().rpc('site_status', { p_slug: slug }), 'property') as Row | null
+  const db = clientFor()
+  const row = must(await db.rpc('site_status', { p_slug: slug }), 'property') as Row | null
   if (!row) throw new ApiError(404, 'No property uses this address')
+  // The hotel's own brand colours, for every page of its site (readable only while the hotel is public).
+  const look = must(await db.from('hotel_site_content').select('content, hotels!inner(slug)').eq('hotels.slug', slug).maybeSingle(), 'site content') as { content: Row } | null
   // An uploaded logo (a path in the room-images bucket) becomes its public address; the path itself stays private.
   const withLogo = (r: Row) => {
     const { logo_path, ...rest } = r
     return { ...rest, logo_url: logoAddress(r.logo_url as string | null, logo_path as string | null) }
   }
-  return c.json(keysToCamel({ ...withLogo(row), properties: ((row.properties ?? []) as Row[]).map(withLogo) }))
+  return c.json(keysToCamel({ ...withLogo(row), ...hotelColours(look?.content ?? {}), properties: ((row.properties ?? []) as Row[]).map(withLogo) }))
 })
 
 app.get('/signup/slug/:slug', async (c) => {
@@ -828,6 +831,36 @@ const SITE_TEXT_KEYS = ['hero_eyebrow', 'hero_subtitle', 'how_title', 'how_text'
   'story_aside', 'story_text', 'about_title', 'about_lead', 'about_story', 'about_rooms_title', 'about_rooms_text',
   'about_facilities_text', 'support_label']
 const SITE_PHOTO_KEYS = ['hero_images', 'story_images', 'about_image', 'about_rooms_image', 'about_facilities_image', 'location_image']
+const SITE_COLOUR_KEYS = ['brand_color', 'brand_color_dark']
+/** Roomsville's default dark card colour: a hotel's dark-mode colour must stand out on it (as app.site_content_ok). */
+const DARK_SURFACE = '#141a26'
+
+/** WCAG contrast ratio of two #rrggbb colours, as app.contrast_ratio in Postgres. */
+export function contrastRatio(a: string, b: string): number {
+  const lum = (hex: string) => {
+    const [r, g, bl] = [1, 3, 5].map((i) => {
+      const c = parseInt(hex.slice(i, i + 2), 16) / 255
+      return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4
+    })
+    return 0.2126 * r! + 0.7152 * g! + 0.0722 * bl!
+  }
+  const [x, y] = [lum(a), lum(b)].sort((m, n) => n - m)
+  return (x! + 0.05) / (y! + 0.05)
+}
+/** Why a hotel brand colour can't be used, or null when it can. `dark`: the dark-mode colour. */
+export function hotelColourProblem(colour: string, dark = false): string | null {
+  if (!/^#[0-9a-f]{6}$/.test(colour)) return 'must be a colour like #1d4ed8'
+  if (contrastRatio('#ffffff', colour) < 3) return 'is too light: white button text on it would be hard to read'
+  if (dark && contrastRatio(colour, DARK_SURFACE) < 3) return 'is too dark to stand out in dark mode'
+  return null
+}
+/** The colours a hotel's own site uses: light mode, and dark mode (the light one when it reads well there). */
+export function hotelColours(content: Row): { brand_color: string | null; brand_color_dark: string | null } {
+  const light = typeof content.brand_color === 'string' && !hotelColourProblem(content.brand_color) ? content.brand_color : null
+  const dark = typeof content.brand_color_dark === 'string' && !hotelColourProblem(content.brand_color_dark, true) ? content.brand_color_dark
+    : light && !hotelColourProblem(light, true) ? light : null
+  return { brand_color: light, brand_color_dark: dark }
+}
 
 /** Add the stay's free rooms (and whether one room fits the party) to shaped room types. */
 function withAvailability(types: Row[], avail: Map<string, Availability> | null, stay: Stay | null) {
@@ -3492,6 +3525,13 @@ app.put('/admin/hotels/:id/site-content', async (c) => {
       const s = v.trim()
       if (s.length > 4000) throw new ApiError(400, `"${key}" can be at most 4000 characters`)
       if (s) content[k] = s
+    } else if (SITE_COLOUR_KEYS.includes(k)) {
+      if (v === null || v === undefined || v === '') continue
+      if (typeof v !== 'string') throw new ApiError(400, `"${key}" must be a colour like #1d4ed8`)
+      const colour = v.trim().toLowerCase()
+      const problem = hotelColourProblem(colour, k === 'brand_color_dark')
+      if (problem) throw new ApiError(400, `The ${k === 'brand_color_dark' ? 'dark-mode colour' : 'brand colour'} ${colour} ${problem}`)
+      content[k] = colour
     } else if (SITE_PHOTO_KEYS.includes(k)) {
       const list = Array.isArray(v) ? v : v ? [v] : []
       if (list.length > 3) throw new ApiError(400, `"${key}" can hold at most 3 photos`)

@@ -13,6 +13,7 @@ import { ApiRequestError, fetchAPI } from './http'
 import { DEMO_GUEST, DEMO_STAFF, isSupabaseConfigured, supabase, supabaseStaff, supabaseUrl, anonKey } from './supabase'
 import { theme } from './theme'
 import { toast } from './toast'
+import { hrefOn, site } from './tenant'
 import {
   isStaffRole, type MeResponse, type Profile, type ProfilePatch, type RegisterInput, type Role, type SessionUser, type UserSettings,
 } from './types'
@@ -129,12 +130,17 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
   let resolveReady!: () => void
   const readyPromise = new Promise<void>((r) => (resolveReady = r))
 
+  // admin.<root> is the Roomsville team's own address: only super admins (main admins) sign in there. Hotel staff
+  // are refused and signed straight out, so their session is never kept on that address.
+  const platformOnly = audience === 'staff' && site.kind === 'admin'
   const wrongAudience = (role: Role) => (audience === 'staff'
-    ? !isStaffRole(role)
+    ? !isStaffRole(role) || (platformOnly && role !== 'main_admin')
     : isStaffRole(role))
-  const wrongAudienceMessage = audience === 'staff'
-    ? 'This is a guest account. Staff sign in with a staff account; guests use the guest sign-in.'
-    : 'This is a staff account. Use the staff sign-in to open the dashboard.'
+  const wrongAudienceMessage = platformOnly
+    ? `This sign-in is for the Roomsville team only. Hotel staff sign in at ${hrefOn('app', '/admin/login').replace(/^https?:\/\//, '')}.`
+    : audience === 'staff'
+      ? 'This is a guest account. Staff sign in with a staff account; guests use the guest sign-in.'
+      : 'This is a staff account. Use the staff sign-in to open the dashboard.'
 
   /** Ask the API who this session belongs to. */
   async function loadUser(session: Session): Promise<SessionUser> {
@@ -182,6 +188,8 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
           // A stored session that no longer works: say why instead of silently showing a login page.
           set({ user: null, accessToken: null })
           if ((err as ApiRequestError).status === 401) await sb.auth.signOut({ scope: 'local' })
+          // A hotel staff session left on admin.<root> from before: hydrate() has signed it out; nothing to announce.
+          else if ((err as Error).message === wrongAudienceMessage && platformOnly) { /* signed out */ }
           else toast.error(`Couldn't restore your ${audience === 'staff' ? 'staff ' : ''}session: ${(err as Error).message}`)
         } finally {
           set({ ready: true })
@@ -204,7 +212,8 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
       })
     } else {
       store.remove('roomsville:session') // pre-Stage-4 single session
-      set({ ready: true, user: store.get<SessionUser>(sessionKey(audience)) })
+      const saved = store.get<SessionUser>(sessionKey(audience))
+      set({ ready: true, user: saved && !wrongAudience(saved.role) ? saved : null })
       resolveReady()
     }
   }

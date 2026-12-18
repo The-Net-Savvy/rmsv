@@ -650,3 +650,17 @@ Deno.test('hotel website: editing needs a staff session, and photos must be link
   res = await req(`/admin/hotels/${id}/site-content`)
   assertEquals(res.status, 401)
 })
+
+Deno.test('hotel brand colours: readable colours only, and the dark one falls back to the light one when it reads well', async () => {
+  const { hotelColourProblem, hotelColours } = await import('./index.ts')
+  assertEquals(hotelColourProblem('#1d4ed8'), null)
+  assertEquals(hotelColourProblem('#1D4ED8') !== null, true, 'upper case is refused (the server lower-cases first)')
+  assertEquals(hotelColourProblem('#fde047') !== null, true, 'too light for white button text')
+  assertEquals(hotelColourProblem('red') !== null, true)
+  assertEquals(hotelColourProblem('#0f172a') === null && hotelColourProblem('#0f172a', true) !== null, true, 'navy: fine in light mode only')
+  // Navy in light mode; dark mode keeps Roomsville's colour (null) unless a dark one is chosen.
+  assertEquals(hotelColours({ brand_color: '#0f172a' }), { brand_color: '#0f172a', brand_color_dark: null })
+  assertEquals(hotelColours({ brand_color: '#2563eb' }), { brand_color: '#2563eb', brand_color_dark: '#2563eb' })
+  assertEquals(hotelColours({ brand_color: '#0f172a', brand_color_dark: '#3b82f6' }), { brand_color: '#0f172a', brand_color_dark: '#3b82f6' })
+  assertEquals(hotelColours({ brand_color: '#fde047' }), { brand_color: null, brand_color_dark: null }, 'a stored bad colour is ignored')
+})

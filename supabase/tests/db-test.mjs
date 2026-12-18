@@ -1337,6 +1337,17 @@ sc = await attempt('authenticated', U.main, `update hotel_site_content set conte
 check('… photos must be https or a file uploaded for this hotel', !sc.ok && sc.code === '23514', sc.code)
 sc = await attempt('authenticated', U.main, `update hotel_site_content set content = jsonb_build_object('about_image', $1::text || '/site/0f8fad5b-d9cb-469f-a165-70867728950e.webp') where hotel_id = $1 returning hotel_id`, [valletta.id])
 check('… an uploaded photo path of this hotel is fine', sc.ok && sc.rows.length === 1, sc.message)
+// Hotel brand colours (20261218090000): readable #rrggbb only.
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"brand_color": "#1d4ed8", "brand_color_dark": "#3b82f6"}' where hotel_id = $1 returning hotel_id`, [valletta.id])
+check('… a readable brand colour (and a dark-mode one) is saved', sc.ok && sc.rows.length === 1, sc.message)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"brand_color": "#fde047"}' where hotel_id = $1`, [valletta.id])
+check('… a colour too light for white button text is refused (23514)', !sc.ok && sc.code === '23514', sc.code)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"brand_color_dark": "#0f172a"}' where hotel_id = $1`, [valletta.id])
+check('… a dark-mode colour that vanishes on dark cards is refused', !sc.ok && sc.code === '23514', sc.code)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"brand_color": "#1D4ED8"}' where hotel_id = $1`, [valletta.id])
+check('… colours are lower-case #rrggbb only', !sc.ok && sc.code === '23514', sc.code)
+sc = await attempt('authenticated', U.main, `update hotel_site_content set content = '{"brand_color": "red; background:url(x)"}' where hotel_id = $1`, [valletta.id])
+check('… anything that is not a colour is refused', !sc.ok && sc.code === '23514', sc.code)
 
 
 // --- Stage 13: notifications ----------------------------------------------------------------------

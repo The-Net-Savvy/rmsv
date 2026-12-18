@@ -149,6 +149,10 @@ plain text input). Never block a page because a key is missing.
   and staff filter reviews by room. Each hotel's site words and photos live in `hotel_site_content` (known keys only, `app.site_content_ok`;
   photos https or `{hotel}/site/<uuid>.<ext>`), edited by owners and managers on the hotel's Website card; empty fields keep the defaults.
   Saving deletes uploaded site photos nothing uses any more (removed by that save, or never saved and over a day old).
+  The Website card's Colours tab sets the hotel site's main colour (`brand_color`, optional `brand_color_dark` in
+  `hotel_site_content`): white text needs 3:1 on it, the dark one 3:1 on `#141a26` too (Postgres, server and
+  `hotelColourProblem` in `lib/site-content-api.ts` agree). `GET /site/:slug` sends them; `brandTokens.setHotel` applies them on
+  that address only. `admin.<root>` signs in super admins only: any other staff account is refused and signed straight out.
   Manage link (18.7): every booking email carries `{property site}/manage#k=<token>`; the token (64 hex) is made by
   `issue_booking_link` (service role, when the Edge Function sends the email) and stored only as a SHA-256 hash in
   `booking_links` (expires 30 days after check-out). The page keeps it out of the address bar and sends it in a request

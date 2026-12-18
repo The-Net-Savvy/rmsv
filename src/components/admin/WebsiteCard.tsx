@@ -1,18 +1,20 @@
 import { useRef, useState, type FormEvent } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { ExternalLink, Globe, ImagePlus, Link2, Trash2 } from 'lucide-react'
+import { CheckCircle2, ExternalLink, Globe, ImagePlus, Link2, Palette, Trash2, TriangleAlert } from 'lucide-react'
 import { Button, Card, ErrorNote, Field, Input, Skeleton, Textarea } from '../ui'
 import { originOf } from '../../lib/tenant'
 import { toast } from '../../lib/toast'
 import {
-  SITE_PHOTO_FIELDS, SITE_TEXT_FIELDS, SITE_TEXT_MAX, siteContentApi, siteContentKey, siteContentProblem, siteContentQuery,
+  SITE_PHOTO_FIELDS, SITE_TEXT_FIELDS, SITE_TEXT_MAX, hotelColourProblem, hotelColours, siteContentApi, siteContentKey, siteContentProblem, siteContentQuery,
   type HotelSiteContentState,
 } from '../../lib/site-content-api'
 import type { ContentHotelDetail, HotelSiteContent, HotelSiteContentKey } from '../../lib/types'
 import { cn } from '../../lib/utils'
 
-type Page = 'home' | 'about' | 'location'
-const PAGES: { id: Page; label: string }[] = [{ id: 'home', label: 'Home page' }, { id: 'about', label: 'About page' }, { id: 'location', label: 'Location' }]
+type Page = 'home' | 'about' | 'location' | 'colours'
+const PAGES: { id: Page; label: string }[] = [
+  { id: 'home', label: 'Home page' }, { id: 'about', label: 'About page' }, { id: 'location', label: 'Location' }, { id: 'colours', label: 'Colours' },
+]
 
 /** A photo field's value as a list (single photos are a list of one). */
 const asList = (v: unknown): string[] => (Array.isArray(v) ? v : v ? [String(v)] : [])
@@ -90,6 +92,7 @@ function WebsiteForm({ hotel, state, canEdit }: { hotel: ContentHotelDetail; sta
       </div>
 
       <fieldset disabled={!canEdit || save.isPending} className="min-w-0 space-y-5">
+        {page === 'colours' && <Colours content={content} onChange={(key, v) => set(key, v)} />}
         {photos.map((f) => (
           <PhotoField key={f.key} hotelId={hotel.id} label={f.label} many={!!f.many} value={asList(content[f.key])} previews={previews}
             onUploaded={(path, url) => setPreviews((m) => ({ ...m, [path]: url }))}
@@ -110,6 +113,58 @@ function WebsiteForm({ hotel, state, canEdit }: { hotel: ContentHotelDetail; sta
       {problem && <ErrorNote>{problem}</ErrorNote>}
       {canEdit && <div className="flex justify-end"><Button type="submit" loading={save.isPending}>Save website</Button></div>}
     </form>
+  )
+}
+
+/** The site's main colour (buttons, links, highlights): one for light mode and, optionally, one for dark mode. */
+function Colours({ content, onChange }: { content: HotelSiteContent; onChange: (key: 'brandColor' | 'brandColorDark', v: string) => void }) {
+  const used = hotelColours({ brandColor: content.brandColor?.toLowerCase(), brandColorDark: content.brandColorDark?.toLowerCase() })
+  return (
+    <div className="space-y-5">
+      <p className="text-sm text-muted">
+        Your site's buttons, links and highlights use this colour. Leave it empty to keep Roomsville's blue. Colours that
+        would make white button text hard to read are refused.
+      </p>
+      <div className="grid gap-5 md:grid-cols-2">
+        <ColourField label="Brand colour" hint="Used in light mode, and in dark mode too when it reads well there."
+          value={content.brandColor ?? ''} onChange={(v) => onChange('brandColor', v)} />
+        <ColourField label="Dark-mode colour (optional)" dark hint="A lighter shade for dark mode, if your brand colour is very dark."
+          value={content.brandColorDark ?? ''} onChange={(v) => onChange('brandColorDark', v)} />
+      </div>
+      {content.brandColor && !content.brandColorDark && used.brandColor && !used.brandColorDark && (
+        <p className="flex items-start gap-2 text-sm text-muted">
+          <TriangleAlert className="mt-0.5 size-4 shrink-0 text-warning" />
+          Your brand colour is too dark to stand out in dark mode, so dark mode keeps Roomsville's blue. Pick a dark-mode colour to change that.
+        </p>
+      )}
+    </div>
+  )
+}
+
+function ColourField({ label, hint, value, dark, onChange }: { label: string; hint: string; value: string; dark?: boolean; onChange: (v: string) => void }) {
+  const colour = value.trim().toLowerCase()
+  const problem = colour ? hotelColourProblem(colour, dark) : null
+  return (
+    <div className="space-y-2">
+      <p className="flex items-center gap-2 text-sm font-medium text-text"><Palette className="size-4 text-subtle" /> {label}</p>
+      <div className="flex items-center gap-2">
+        {/* The colour picker needs a full #rrggbb; an empty or half-typed value shows Roomsville's blue in it. */}
+        <input type="color" aria-label={`${label}: pick`} value={/^#[0-9a-f]{6}$/.test(colour) ? colour : '#3b82f6'}
+          onChange={(e) => onChange(e.target.value)} className="h-11 w-14 shrink-0 cursor-pointer rounded-xl border border-border bg-surface p-1" />
+        <Input aria-label={label} placeholder="#1d4ed8" maxLength={7} value={value} onChange={(e) => onChange(e.target.value)} className="font-mono" />
+        {value && <Button type="button" variant="outline" onClick={() => onChange('')}>Clear</Button>}
+      </div>
+      <p className="text-xs text-subtle">{hint}</p>
+      {colour && (problem
+        ? <p className="flex items-start gap-1.5 text-xs text-danger"><TriangleAlert className="mt-0.5 size-3.5 shrink-0" /> This colour {problem}.</p>
+        : (
+          <div className="flex items-center gap-3">
+            {/* The hotel's own colour, shown as its buttons will look. */}
+            <span className="rounded-xl px-4 py-2 text-sm font-semibold text-white" style={{ backgroundColor: colour }}>Book now</span>
+            <span className="flex items-center gap-1 text-xs text-success"><CheckCircle2 className="size-3.5" /> Easy to read</span>
+          </div>
+        ))}
+    </div>
   )
 }
 

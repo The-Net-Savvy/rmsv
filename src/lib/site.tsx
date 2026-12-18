@@ -47,6 +47,8 @@ export function BrandWebsiteProvider({ children }: { children: ReactNode }) {
   const { data, error } = useQuery(siteQuery())
   const property = usePropertySite()
   useEffect(() => { if (data?.brand) brandTokens.setSite(data.brand) }, [data?.brand])
+  // A hotel's own site uses its main colour (chosen on the dashboard's Website card) over Roomsville's.
+  useEffect(() => { brandTokens.setHotel(property?.brandColor ?? null, property?.brandColorDark ?? null) }, [property?.brandColor, property?.brandColorDark])
   // The tab shows the hotel's name on its own site (pages with a title of their own add it in front).
   useEffect(() => { if (property?.name) document.title = property.name }, [property?.name])
   // ...and its own icon: the hotel's logo, or its initial.

@@ -577,6 +577,9 @@ export interface SiteStatus {
   logoUrl?: string | null
   /** The organization's live properties, by name (this one included once it is live): Hotels (several) or Rooms (one). */
   properties?: PropertyLink[]
+  /** The hotel's own main colour on its site, light and dark mode; null = Roomsville's. */
+  brandColor?: string | null
+  brandColorDark?: string | null
 }
 export interface PropertyLink { slug: string; name: string; logoUrl: string | null }
 
@@ -697,6 +700,8 @@ export interface HotelSiteContent {
   aboutRoomsTitle?: string; aboutRoomsText?: string; aboutRoomsImage?: string
   aboutFacilitiesText?: string; aboutFacilitiesImage?: string
   supportLabel?: string; locationImage?: string
+  /** The site's main colour (#rrggbb): light mode, and an optional one for dark mode. */
+  brandColor?: string; brandColorDark?: string
 }
 export type HotelSiteContentKey = keyof HotelSiteContent
 

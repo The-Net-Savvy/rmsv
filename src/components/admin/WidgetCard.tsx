@@ -89,7 +89,7 @@ export function WidgetCard({ hotel }: { hotel: ContentHotelDetail }) {
             <textarea id={`code-${frameId}`} readOnly value={code} rows={4} onFocus={(e) => e.currentTarget.select()}
               className="w-full resize-none rounded-2xl border border-border bg-surface-2 p-3 font-mono text-xs text-text focus:outline-none focus:ring-2 focus:ring-focus" />
             <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-              <p className="text-xs text-subtle">Paste it where the form should appear. Your brand colours come from Brand &amp; content.</p>
+              <p className="text-xs text-subtle">Paste it where the form should appear. Its buttons use your site's colour (Website → Colours).</p>
               <Button size="sm" variant={copied ? 'outline' : 'primary'} onClick={copy}>
                 {copied ? <><Check className="size-4" /> Copied</> : <><Copy className="size-4" /> Copy code</>}
               </Button>
