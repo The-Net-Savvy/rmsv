@@ -26,6 +26,9 @@ export interface PropertySite {
   slug: string
   name: string
   logoUrl: string | null
+  /** The hotel's own main colour, light and dark mode (null: Roomsville's). */
+  brandColor: string | null
+  brandColorDark: string | null
   /** The organization's live properties, by name. */
   properties: PropertyLink[]
   /** More than one live property: the site has a Hotels page; otherwise its Rooms. */
@@ -34,11 +37,12 @@ export interface PropertySite {
   owns(slug: string): boolean
 }
 
-export function propertySiteFrom(slug: string, s: { name: string; logoUrl?: string | null; properties?: PropertyLink[] } | undefined): PropertySite {
+export function propertySiteFrom(slug: string, s: { name: string; logoUrl?: string | null; properties?: PropertyLink[]; brandColor?: string | null; brandColorDark?: string | null } | undefined): PropertySite {
   const properties = s?.properties ?? []
   const slugs = new Set([slug, ...properties.map((p) => p.slug)])
   return {
     slug, name: s?.name ?? '', logoUrl: s?.logoUrl ?? null, properties,
+    brandColor: s?.brandColor ?? null, brandColorDark: s?.brandColorDark ?? null,
     several: properties.length > 1,
     owns: (x) => slugs.has(x),
   }

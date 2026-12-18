@@ -7,6 +7,7 @@ import { latency, staffToken } from './api'
 import { downscale } from './content-api'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
+import { contrastRatio } from './theme-tokens'
 import type { HotelSiteContent, HotelSiteContentKey } from './types'
 
 /** Text fields, with the label the editor shows and how long they may be. */
@@ -49,7 +50,32 @@ export interface SiteContentApi {
   uploadPhoto(hotelId: string, file: File): Promise<SitePhoto>
 }
 
+/** Roomsville's default dark card colour: a hotel's dark-mode colour must stand out on it. */
+const DARK_SURFACE = '#141a26'
+/**
+ * Why a hotel brand colour can't be used, or null when it can. Mirrors hotelColourProblem() on the server and
+ * app.site_content_ok in Postgres: white button text needs 3:1 on it; the dark-mode one also 3:1 on dark cards.
+ */
+export function hotelColourProblem(colour: string, dark = false): string | null {
+  if (!/^#[0-9a-f]{6}$/.test(colour)) return 'must be a colour like #1d4ed8'
+  if (contrastRatio('#ffffff', colour) < 3) return 'is too light: white button text on it would be hard to read'
+  if (dark && contrastRatio(colour, DARK_SURFACE) < 3) return 'is too dark to stand out in dark mode'
+  return null
+}
+/** The colours a hotel's site uses: light mode, and dark mode (the light one when it reads well there). As the server. */
+export function hotelColours(c: HotelSiteContent): { brandColor: string | null; brandColorDark: string | null } {
+  const light = c.brandColor && !hotelColourProblem(c.brandColor) ? c.brandColor : null
+  const dark = c.brandColorDark && !hotelColourProblem(c.brandColorDark, true) ? c.brandColorDark
+    : light && !hotelColourProblem(light, true) ? light : null
+  return { brandColor: light, brandColorDark: dark }
+}
+
 export function siteContentProblem(content: HotelSiteContent): string | null {
+  for (const [key, label, dark] of [['brandColor', 'brand colour', false], ['brandColorDark', 'dark-mode colour', true]] as const) {
+    const v = content[key]?.trim().toLowerCase()
+    const problem = v ? hotelColourProblem(v, dark) : null
+    if (problem) return `The ${label} ${v} ${problem}`
+  }
   for (const f of SITE_TEXT_FIELDS) {
     const v = content[f.key]
     if (typeof v === 'string' && v.trim().length > SITE_TEXT_MAX) return `"${f.label}" can be at most ${SITE_TEXT_MAX} characters`
@@ -72,7 +98,7 @@ export function readDemoSiteContent(hotelId: string): HotelSiteContent {
   return readAll()[hotelId] ?? {}
 }
 const tidy = (c: HotelSiteContent): HotelSiteContent => Object.fromEntries(Object.entries(c)
-  .map(([k, v]) => [k, Array.isArray(v) ? v.filter(Boolean) : typeof v === 'string' ? v.trim() : v])
+  .map(([k, v]) => [k, Array.isArray(v) ? v.filter(Boolean) : typeof v === 'string' ? (k.startsWith('brandColor') ? v.trim().toLowerCase() : v.trim()) : v])
   .filter(([, v]) => (Array.isArray(v) ? v.length > 0 : !!v))) as HotelSiteContent
 
 const demoSiteContent: SiteContentApi = {
