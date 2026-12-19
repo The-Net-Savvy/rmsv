@@ -198,7 +198,7 @@ password_requirements = ""
 
 [auth.rate_limit]
 # Number of emails that can be sent per hour. Requires auth.email.smtp to be enabled.
-email_sent = 30
+email_sent = 2
 # Number of SMS messages that can be sent per hour. Requires auth.sms to be enabled.
 sms_sent = 30
 # Number of anonymous sign-ins that can be made per hour per IP address. Requires enable_anonymous_sign_ins = true.
@@ -240,14 +240,14 @@ otp_expiry = 3600
 # email_sent above, then `supabase stop` and `supabase start`. Comment it out again before `npm run api:test`:
 # the tests sign up made-up addresses, and bounces harm the sending domain. Hosted projects: docs/DEPLOYMENT.md 3.7.
 # Port 2587 because some networks block 465 and 587.
-[auth.email.smtp]
-enabled = true
-host = "smtp.resend.com"
-port = 2587
-user = "resend"
-pass = "env(RESEND_API_KEY)"
-admin_email = "no-reply@roomsville.com"
-sender_name = "Roomsville"
+# [auth.email.smtp]
+# enabled = true
+# host = "smtp.resend.com"
+# port = 2587
+# user = "resend"
+# pass = "env(RESEND_API_KEY)"
+# admin_email = "onboarding@resend.dev"
+# sender_name = "Roomsville"
 
 # Uncomment to customize email template
 # [auth.email.template.invite]
