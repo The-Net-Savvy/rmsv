@@ -242,7 +242,8 @@ plain text input). Never block a page because a key is missing.
 - Only `VITE_`-prefixed values reach the browser. Anything without the prefix
   (`PAYSTACK_SECRET_KEY`, `RESEND_API_KEY`, `SUPABASE_SERVICE_ROLE_KEY`) is server-only
   and is set with `supabase secrets set`. Never import a service-role key in `src/`.
-- Use Paystack **test** keys only. `PAYSTACK_ALLOW_UNVERIFIED_DEV` defaults to false.
+- Production takes real payments with a Paystack **live** key (owner approved, 2026-12-19; a Starter Business, so money lands
+  in the owner's account and hotels are paid by hand). Local and test projects use **test** keys only. `PAYSTACK_ALLOW_UNVERIFIED_DEV` defaults to false.
 - Experiments run against a separate test Supabase project. Never push migrations,
   functions or secrets to production without the owner's explicit approval.
 
