@@ -147,9 +147,13 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   const { data: room } = useQuery(roomTypeQuery(hold.roomType.id))
   const { data: payMode, isPending: modePending } = useQuery(paymentModeQuery())
   const onlineWorks = hold.paymentOptions.online && !!payMode
+  // In naira Paystack's window also offers a one-time account number to transfer to (confirmed automatically), so the
+  // hotel's manual bank transfer, which waits for the desk to confirm, is offered only where that isn't available.
+  const paystackTransfer = onlineWorks && payMode === 'paystack' && hold.currency === 'NGN'
+  const manualTransfer = hold.paymentOptions.payAtHotel && !paystackTransfer
   const [method, setMethod] = useState<PaymentMethod | null>(null)
   // Without a card the guest pays by bank transfer (the hotel's pay-later option): the booking waits for the hotel.
-  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : hold.paymentOptions.payAtHotel ? 'bank_transfer' : null)
+  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : manualTransfer ? 'bank_transfer' : null)
   const [simulated, setSimulated] = useState<PaymentStart | null>(null)
 
   // The form survives a reload (sessionStorage); a signed-in guest starts from their profile.
@@ -295,13 +299,15 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
           <h2 className="text-lg font-semibold text-strong">Payment</h2>
           <div role="radiogroup" aria-label="How you pay" className="grid gap-3">
             {hold.paymentOptions.online && (
-              <PayOption icon={CreditCard} title="Pay now by card" selected={chosen === 'online'} disabled={!onlineWorks || submitting}
+              <PayOption icon={CreditCard} title={paystackTransfer ? 'Pay now: card or bank transfer' : 'Pay now by card'} selected={chosen === 'online'} disabled={!onlineWorks || submitting}
                 onSelect={() => { setMethod('online'); setFailure(null) }}
                 text={modePending ? 'Checking online payment…'
                   : !payMode ? 'Online payment is not available on this site right now, so this option is off.'
-                  : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
+                  : paystackTransfer
+                    ? `Paid securely with Paystack in ${hold.currency}: use a card, or choose Bank Transfer to get an account number just for this payment and send it from your bank app. Your booking is confirmed as soon as the money arrives.`
+                    : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
             )}
-            {hold.paymentOptions.payAtHotel && (
+            {manualTransfer && (
               <PayOption icon={Landmark} title="Bank transfer" selected={chosen === 'bank_transfer'} disabled={submitting}
                 onSelect={() => { setMethod('bank_transfer'); setFailure(null) }}
                 text={`Transfer the total in ${hold.currency} to ${hold.hotel.name}'s account. Your rooms are reserved, and the hotel confirms the booking once the transfer arrives.`} />

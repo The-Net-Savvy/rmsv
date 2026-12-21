@@ -139,7 +139,8 @@ plain text input). Never block a page because a key is missing.
   Bank transfer: online checkout without a card is `payment_method = 'bank_transfer'` (the hotel's `accept_pay_at_hotel` switch), kept as
   pending (status 1, no `hold_expires_at`, `app.awaiting_transfer`) with a `booking_pending` notification; the desk's pending → confirmed
   sets `confirmed_at` (`confirm_pending_booking` trigger), which sends the confirmation email and notifications. The guest page polls while
-  pending and offers "Call to confirm" (`hotels.phone`). Bank details are a sample (`components/public/BankTransfer.tsx`) for now. Desk
+  pending and offers "Call to confirm" (`hotels.phone`). Bank details are a sample (`components/public/BankTransfer.tsx`) for now. In naira, Paystack checkout also offers Pay with Transfer (`paystackChannels`: a one-time
+  account number, confirmed by the same `charge.success` webhook; only cards are ever saved), so checkout hides the manual transfer there. Desk
   bookings stay `pay_at_hotel`. Hotels' social links are `hotels.*_url` (https only), edited on the Details card, shown in the site footer.
   Confirming a transfer makes it paid (`record_transfer_payment`: a `desk`/`transfer` ledger row for what is owed) and the confirmation
   email becomes a receipt; booking emails are sent under the hotel's name (`emailFromHotel`). Every desk move reaches the guest
