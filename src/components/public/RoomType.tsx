@@ -11,15 +11,15 @@ import { cn, money, nightsBetween } from '../../lib/utils'
 export const sleeps = (t: Pick<PublicRoomType, 'maxAdults' | 'maxChildren'>) =>
   `Sleeps ${t.maxAdults} adult${t.maxAdults === 1 ? '' : 's'}${t.maxChildren ? ` + ${t.maxChildren} child${t.maxChildren === 1 ? '' : 'ren'}` : ''}`
 
-/** "3 available for your stay" / "Sold out for your dates" / "Too small for your party" / no dates. */
+/** "3 rooms available for your stay" / "Sold out for your dates" / "Too small for your party" / no dates. */
 export function AvailabilityBadge({ type, stay, className }: { type: PublicRoomType; stay: Stay | null; className?: string }) {
   let tone = 'bg-surface-3 text-muted'
   let text = 'Add dates to see availability'
   if (stay && type.availableRooms !== undefined) {
     if (type.fitsParty === false) { tone = 'bg-warning-soft text-warning'; text = `Too small for ${Math.ceil(stay.adults / stay.rooms)} adults${stay.children ? ' and children' : ''} per room` }
     else if (type.availableRooms === 0) { tone = 'bg-danger-soft text-danger'; text = 'Sold out for your dates' }
-    else if (type.availableRooms < stay.rooms) { tone = 'bg-warning-soft text-warning'; text = `Only ${type.availableRooms} left, you need ${stay.rooms}` }
-    else { tone = 'bg-success-soft text-success'; text = `${type.availableRooms} available for your stay` }
+    else if (type.availableRooms < stay.rooms) { tone = 'bg-warning-soft text-warning'; text = `Only ${type.availableRooms} room${type.availableRooms === 1 ? '' : 's'} left, you need ${stay.rooms}` }
+    else { tone = 'bg-success-soft text-success'; text = `${type.availableRooms} room${type.availableRooms === 1 ? '' : 's'} available for your stay` }
   }
   return <span className={cn('inline-flex rounded-lg px-2.5 py-1 text-xs font-semibold', tone, className)}>{text}</span>
 }

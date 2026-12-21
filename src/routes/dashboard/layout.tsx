@@ -51,6 +51,8 @@ export function DashboardLayout() {
   const ownsOrg = !can.isSuperAdmin && (user?.organizations ?? []).some((o) => o.role === 'owner')
   const NAV_FOR_ME = NAV.filter((n) => (n.to !== '/dashboard/earnings' || can.canSeeEarnings) && (n.to !== '/dashboard/platform' || can.isSuperAdmin)
     && (n.to !== '/dashboard/demo' || ownsOrg)
+    // Brand & content is Roomsville's own site (the super admin's); hotels edit theirs on each hotel's Website card.
+    && (n.to !== '/dashboard/brand-content' || can.isSuperAdmin)
     // Website managers see only their hotels (each opens on its Website card).
     && (!can.websiteOnly || n.to === '/dashboard/hotels'))
   const MAIN_NAV = NAV_FOR_ME.slice(0, FIRST)

@@ -129,8 +129,16 @@ function nextDay(iso: string) {
 
 export interface Party { rooms: number; adults: number; children: number; childAges: number[] }
 
-export function GuestPicker({ party, onChange, className, align }: { party: Party; onChange: (p: Party) => void; className?: string; align?: 'left' | 'right' }) {
+/**
+ * Rooms, adults and children. `maxRooms` caps the rooms counter (a room page passes how many are free); `onDone` runs when the
+ * picker closes (Done, or a click outside), so a page can recalculate right away.
+ */
+export function GuestPicker({ party, onChange, onDone, maxRooms = 9, roomsHint, className, align }: {
+  party: Party; onChange: (p: Party) => void; onDone?: (p: Party) => void; maxRooms?: number; roomsHint?: string; className?: string; align?: 'left' | 'right'
+}) {
   const [open, setOpen] = useState(false)
+  const close = () => { if (open) { setOpen(false); onDone?.(party) } }
+  const roomCap = Math.max(1, Math.min(9, maxRooms))
   const missingAge = party.childAges.length !== party.children
 
   function setChildren(n: number) {
@@ -148,9 +156,9 @@ export function GuestPicker({ party, onChange, className, align }: { party: Part
           <span className="block truncate font-medium text-text">{guestsLabel(party)}</span>
         </span>
       </button>
-      <Popover open={open} onClose={() => setOpen(false)} align={align} className="w-[min(20rem,calc(100vw-2rem))]">
+      <Popover open={open} onClose={close} align={align} className="w-[min(20rem,calc(100vw-2rem))]">
         <div className="space-y-4">
-          <Counter label="Rooms" value={party.rooms} min={1} max={9} onChange={(rooms) => onChange({ ...party, rooms, adults: Math.max(party.adults, rooms) })} />
+          <Counter label="Rooms" hint={roomsHint} value={party.rooms} min={1} max={Math.max(roomCap, party.rooms)} onChange={(rooms) => onChange({ ...party, rooms, adults: Math.max(party.adults, rooms) })} />
           <Counter label="Adults" hint="18 and over" value={party.adults} min={party.rooms} max={36} onChange={(adults) => onChange({ ...party, adults })} />
           <Counter label="Children" hint="Under 18" value={party.children} min={0} max={12} onChange={setChildren} />
           {party.children > 0 && (
@@ -168,7 +176,7 @@ export function GuestPicker({ party, onChange, className, align }: { party: Part
               </div>
             </div>
           )}
-          <button type="button" onClick={() => setOpen(false)}
+          <button type="button" onClick={close}
             className="h-10 w-full rounded-2xl bg-primary text-sm font-semibold text-white hover:bg-primary-hover">Done</button>
           {missingAge && <p className="text-xs text-warning">Add each child's age before searching.</p>}
         </div>
