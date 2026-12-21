@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.16'
+export const VERSION = '0.18.17'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -1420,7 +1420,13 @@ app.post('/admin/billing/:orgId/payments', async (c) => {
   if (typeof body.months !== 'number' || !PLAN_MONTHS.includes(body.months)) throw new ApiError(400, '"months" must be 1, 3, 6 or 12')
   const { user, token } = await requireStaff(c)
   const mode = paymentMode()
-  if (!mode) throw new ApiError(503, 'Online payment is not set up on this server yet. Contact us to subscribe.')
+  if (!mode) {
+    // Tell a non-owner they can't pay before saying payment is off: billing_overview lists exactly the
+    // organizations the caller owns.
+    const mine = must(await clientFor(token).rpc('billing_overview'), 'billing') as unknown as { id: string }[] | null
+    if (!(mine ?? []).some((o) => o.id === orgId)) throw new ApiError(403, 'Only an owner of this organization can pay for its plan')
+    throw new ApiError(503, 'Online payment is not set up on this server yet. Contact us to subscribe.')
+  }
   const p = must(await clientFor(token).rpc('start_subscription_payment', {
     p_organization: orgId, p_plan: body.plan, p_months: body.months, p_provider: mode,
   }), 'subscription payment') as unknown as SubscriptionPayment

@@ -1701,6 +1701,40 @@ if (SERVICE_KEY) {
     const jobRows = await rest(`job_runs?token_hash=eq.${jobHash}&select=status,result,finished_at`).then((x) => x.json())
     check('18.14 … the run is recorded as done', jobRows?.[0]?.status === 'done' && !!jobRows[0].finished_at, JSON.stringify(jobRows))
     await rest(`job_runs?token_hash=eq.${jobHash}`, { method: 'DELETE' })
+    check('billing: the scheduled jobs also send renewal reminders', typeof jobRows?.[0]?.result?.subscriptions?.ending === 'number', JSON.stringify(jobRows?.[0]?.result?.subscriptions))
+    // --- Billing: owners pay for their plan ---
+    r = await call('/admin/billing')
+    check('billing GET /admin/billing needs a staff session → 401', isErr(r, 401), show(r))
+    r = await call('/admin/billing', { token: adminToken })
+    check('billing … the super admin owns nothing, so has nothing to pay', r.status === 200 && Array.isArray(r.json.organizations), show(r))
+    r = await call(`/admin/billing/${org1810}/payments`, { method: 'POST', token: adminToken, json: { plan: 'starter', months: 1 } })
+    check('billing … and cannot pay for an organization it does not own → 403', isErr(r, 403), show(r))
+    r = await call(`/admin/billing/${org1810}/payments`, { method: 'POST', token: t184, json: { plan: 'starter', months: 1, amount: 1 } })
+    check('billing … the client never sends an amount → 400', isErr(r, 400), show(r))
+    r = await call('/admin/billing', { token: t184 })
+    const bill184 = r.json?.organizations?.find((o) => o.id === org1810)
+    check('billing the owner sees their organization, its currency and plan prices', r.status === 200 && !!bill184 && 'prices' in bill184, show(r))
+    r = await call(`/admin/billing/${org1810}/payments`, { method: 'POST', token: t184, json: { plan: 'starter', months: 1 } })
+    if (bill184?.currency !== 'NGN' || !bill184?.prices) {
+      check('billing … a currency with no online price is told to talk to us → 409', isErr(r, 409, /talk to us/), show(r))
+    } else if (!payMode) {
+      check('billing … with no payment provider on this server → 503, talk to us', isErr(r, 503, /not set up/), show(r))
+    } else if (r.json?.provider === 'simulated') {
+      check('billing … starting a payment gives a reference priced by the server', r.status === 201 && /^RVS-/.test(r.json.reference) && Number(r.json.amount) === Number(bill184.prices.starter), show(r))
+      const ref = r.json.reference
+      r = await call(`/admin/billing/payments/${ref}/verify`, { method: 'POST', token: t184, json: { outcome: 'success' } })
+      check('billing … a successful (simulated) payment activates the plan', r.status === 200 && r.json.status === 'paid' && !!r.json.payment?.periodEnd, show(r))
+      r = await call('/admin/billing', { token: t184 })
+      const after = r.json?.organizations?.find((o) => o.id === org1810)
+      check('billing … the organization is active on Starter with a paid-until date and the payment listed',
+        after?.subscription === 'active' && after?.plan === 'starter' && !!after?.paidUntil && after?.payments?.some((p) => p.reference === ref && p.status === 'paid'), show(r))
+      r = await call('/me', { token: t184 })
+      check('billing … /me sends the paid time', r.json?.organizations?.some((o) => o.id === org1810 && o.paidUntil && o.locked === false), show(r))
+    } else {
+      check('billing … with Paystack, starting a payment gives a checkout code', r.status === 201 && /^RVS-/.test(r.json.reference) && !!r.json.accessCode, show(r))
+      r = await call(`/admin/billing/payments/${r.json.reference}/verify`, { method: 'POST', token: t184, json: {} })
+      check('billing … unpaid yet → 202 pending', r.status === 202, show(r))
+    }
     // --- Demo calls: the owner asks, the super admin schedules ---
     const demoBody = { organizationId: org1810, name: 'Ada Owner', phone: '+234 803 000 0000', preferredTimes: 'Weekdays after 2pm, Lagos time', notes: 'Payments' }
     r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })
