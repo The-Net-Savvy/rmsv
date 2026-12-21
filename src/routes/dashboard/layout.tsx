@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { hotelsQuery } from '../../lib/content-queries'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
-  Banknote, Brush, Ellipsis, Globe, PhoneCall, Settings, UsersRound,
+  Banknote, Brush, CreditCard, Ellipsis, Globe, PhoneCall, Settings, UsersRound,
 } from 'lucide-react'
 import { NotificationBell } from '../../components/NotificationBell'
 import { TrialBanner, TrialEnded, useTrialLocked } from '../../components/admin/TrialNotice'
@@ -15,6 +15,7 @@ import { resetDemoAdmin } from '../../lib/demo-admin'
 import { resetDemoCms } from '../../lib/cms-api'
 import { resetDemoOrganizations } from '../../lib/platform-api'
 import { resetDemoCallRequests } from '../../lib/demo-requests-api'
+import { resetDemoBilling } from '../../lib/billing-api'
 import { brandTokens, DEFAULT_BRAND } from '../../lib/theme-tokens'
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
@@ -36,6 +37,7 @@ const NAV = [
   { to: '/dashboard/notifications', label: 'Notifications', icon: Bell, exact: false },
   { to: '/dashboard/reference', label: 'Reference data', icon: ListChecks, exact: false },
   { to: '/dashboard/settings', label: 'Settings', icon: Settings, exact: false },
+  { to: '/dashboard/billing', label: 'Billing', icon: CreditCard, exact: false },
   { to: '/dashboard/demo', label: 'Book a demo', icon: PhoneCall, exact: false },
 ] as const
 
@@ -51,6 +53,8 @@ export function DashboardLayout() {
   const ownsOrg = !can.isSuperAdmin && (user?.organizations ?? []).some((o) => o.role === 'owner')
   const NAV_FOR_ME = NAV.filter((n) => (n.to !== '/dashboard/earnings' || can.canSeeEarnings) && (n.to !== '/dashboard/platform' || can.isSuperAdmin)
     && (n.to !== '/dashboard/demo' || ownsOrg)
+    // Billing is the owners' (the demo manager previews it in demo mode).
+    && (n.to !== '/dashboard/billing' || ownsOrg || (backendMode === 'local' && can.isSuperAdmin))
     // Brand & content is Roomsville's own site (the super admin's); hotels edit theirs on each hotel's Website card.
     && (n.to !== '/dashboard/brand-content' || can.isSuperAdmin)
     // Website managers see only their hotels (each opens on its Website card).
@@ -80,7 +84,7 @@ export function DashboardLayout() {
       resetDemoAdmin()
       resetDemoCms()
       resetDemoOrganizations()
-      resetDemoCallRequests()
+      resetDemoCallRequests(); resetDemoBilling()
       brandTokens.setSite(DEFAULT_BRAND)
       await qc.invalidateQueries()
       toast.info('Demo data reset', { description: 'Rooms, guests, bookings, hotel content, brand, pages and blog are back to the starting set.' })
@@ -167,7 +171,8 @@ export function DashboardLayout() {
       </header>
 
       <main className="mx-auto max-w-6xl px-4 pb-32 pt-2 sm:px-8 lg:pb-12">
-        {trialLocked ? <TrialEnded onSignOut={signOut} /> : <><TrialBanner /><Outlet /></>}
+        {/* Locked: only Billing stays open, so an owner can pay to reopen everything. */}
+        {trialLocked && !pathname.startsWith('/dashboard/billing') ? <TrialEnded onSignOut={signOut} /> : <><TrialBanner /><Outlet /></>}
       </main>
 
       {/* Mobile bottom bar — the first four sections plus "More" for the rest */}

@@ -1,7 +1,8 @@
 /**
  * Roomsville plans and prices for hotels, by country (marketing page). Prices are monthly, in the country's own
  * currency. Nigeria's prices are the approved ones; every other country's are PLACEHOLDERS until real prices are set.
- * Nothing charges anyone yet: there is no billing, and sign-up starts a free trial.
+ * Sign-up starts a free trial; owners then pay on Billing (/dashboard/billing). What is charged comes from Postgres
+ * (plan_prices, naira only for now); these figures are for the marketing page and must match it.
  */
 
 export const TRIAL_DAYS = 7

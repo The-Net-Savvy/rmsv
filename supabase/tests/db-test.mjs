@@ -2858,6 +2858,148 @@ check('18.10 the platform overview shows each organization\'s trial',
   w1810.ok && w1810.rows[0].o.organizations.some((o) => o.id === org1810 && o.subscription === 'trial' && o.trial_ends_at) && 'on_trial' in w1810.rows[0].o.totals,
   JSON.stringify(w1810.rows?.[0]?.o?.totals))
 
+// --- Subscription billing: owners pay for their plan ---------------------------------------------------------
+/** One org, one naira property, on a trial with 3 days left: the usual state of a new owner about to pay. */
+const billingSetup = async () => {
+  await db.query(`delete from hotels where organization_id = $1 and id <> $2`, [org1810, hotel184])
+  await db.query(`update hotels set currency = 'NGN' where id = $1`, [hotel184])
+  await db.query(`update organizations set subscription = 'trial', plan = null, paid_until = null, trial_ends_at = now() + interval '3 days' where id = $1`, [org1810])
+}
+/** Like `as`, but keeps what it wrote (the scenario's own savepoint still rolls it back afterwards). */
+async function asKeep(role, uid, fn) {
+  await db.exec('savepoint as_keep')
+  try {
+    await db.exec(`set local role ${role}`)
+    await db.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? ''])
+    const r = await fn(db)
+    await db.exec('reset role')
+    await db.query(`select set_config('request.jwt.claim.sub', '', true)`)
+    await db.exec('release savepoint as_keep')
+    return r
+  } catch (e) {
+    await db.exec('rollback to savepoint as_keep')
+    throw e
+  }
+}
+const payStart = (uid, plan = 'starter', months = 3, org = org1810) =>
+  asKeep('authenticated', uid, async (tx) => (await tx.query(`select start_subscription_payment($1, $2, $3, 'paystack') p`, [org, plan, months])).rows[0].p)
+const payConfirm = async (ref, subunit = null, currency = null) => {
+  await db.exec('set local role service_role')
+  try { return (await db.query(`select confirm_subscription_payment($1, $2, $3, 'trx_1') r`, [ref, subunit, currency])).rows[0].r } finally { await db.exec('reset role') }
+}
+let wBill = await trial1810(async () => {
+  await billingSetup()
+  const overview = await as('authenticated', owner184, async (tx) => (await tx.query(`select billing_overview() b`)).rows[0].b)
+  const started = await payStart(owner184)
+  return { overview, started }
+})
+check('billing: an owner sees their organization with its naira prices',
+  wBill.overview.some((o) => o.id === org1810 && o.currency === 'NGN' && Number(o.prices.starter) === 25000 && Number(o.prices.group) === 50000),
+  JSON.stringify(wBill.overview))
+check('billing: paying starts a pending payment priced by Postgres (3 months of Starter = ₦75,000)',
+  /^RVS-[0-9A-F]{20}$/.test(wBill.started.reference) && wBill.started.status === 'pending' && Number(wBill.started.amount) === 75000
+    && Number(wBill.started.amount_subunit) === 7500000 && !('started_by' in wBill.started), JSON.stringify(wBill.started))
+wBill = await trial1810(async () => { await billingSetup(); return payStart(U.main).then(() => 'started', (e) => e.code) })
+check("billing: only the organization's owners pay, not even the super admin (42501)", wBill === '42501', wBill)
+wBill = await attempt('authenticated', owner184, `insert into subscription_payments (organization_name, reference, plan, months, currency, monthly_amount, amount, amount_subunit, provider, payer_email)
+  values ('x', 'RVS-00000000000000000000', 'starter', 1, 'NGN', 1, 1, 100, 'paystack', 'a@b.co')`)
+check("billing: nobody writes a payment directly (42501)", !wBill.ok && wBill.code === '42501', wBill.code)
+for (const [label, args, code] of [['Enterprise', ['enterprise', 1], '22023'], ['2 months', ['starter', 2], '22023']]) {
+  wBill = await trial1810(async () => { await billingSetup(); return payStart(owner184, ...args).then(() => 'started', (e) => e.code) })
+  check(`billing: ${label} can't be paid online (${code})`, wBill === code, wBill)
+}
+wBill = await trial1810(async () => {
+  await billingSetup()
+  await db.query(`update hotels set currency = 'GHS' where id = $1`, [hotel184])
+  return payStart(owner184).then(() => 'started', (e) => e.code)
+})
+check('billing: a currency with no price is told to talk to us (RVG02)', wBill === 'RVG02', wBill)
+for (const role of ['authenticated']) {
+  wBill = await attempt(role, owner184, `select confirm_subscription_payment('RVS-00000000000000000000', null, null, null)`)
+  check(`billing: only the server confirms a payment (${role} → 42501)`, !wBill.ok && wBill.code === '42501', wBill.code)
+  wBill = await attempt(role, owner184, `select sweep_subscriptions(5)`)
+  check(`billing: only the server runs the renewal sweep (${role} → 42501)`, !wBill.ok && wBill.code === '42501', wBill.code)
+}
+
+wBill = await trial1810(async () => {
+  await billingSetup()
+  const trialEnd = (await one(`select trial_ends_at t from organizations where id = $1`, [org1810])).t
+  const p = await payStart(owner184)
+  const first = await payConfirm(p.reference, 7500000, 'NGN')
+  const again = await payConfirm(p.reference, 7500000, 'NGN')
+  const org = await one(`select subscription, plan, paid_until from organizations where id = $1`, [org1810])
+  const note = (await db.query(`select count(*)::int n from notifications where user_id = $1 and kind = 'subscription_active'`, [owner184])).rows[0].n
+  const mail = (await db.query(`select count(*)::int n from email_outbox where kind = 'subscription_paid' and organization_id = $1`, [org1810])).rows[0].n
+  const branch = await as('authenticated', owner184, (tx) => tx.query(add189(owner184, 'sunrise-second-billing'))).then(() => 'added', (e) => e.code)
+  return { trialEnd, first, again, org, note, mail, branch }
+})
+const months3 = (d) => { const x = new Date(d); x.setUTCMonth(x.getUTCMonth() + 3); return x.getTime() }
+check('billing: a verified payment activates the plan, keeping the unused trial days (paid until trial end + 3 months)',
+  wBill.first.outcome === 'paid' && wBill.org.subscription === 'active' && wBill.org.plan === 'starter'
+    && Math.abs(Date.parse(wBill.org.paid_until) - months3(wBill.trialEnd)) < 2 * 3600e3, JSON.stringify(wBill.org))
+check('billing: … confirming twice changes nothing', wBill.again.outcome === 'already_paid', wBill.again.outcome)
+check('billing: … the owners are told and the payer gets a receipt', wBill.note === 1 && wBill.mail === 1, JSON.stringify({ note: wBill.note, mail: wBill.mail }))
+check('billing: Starter covers 1 property: adding a second is refused (RVG01)', wBill.branch === 'RVG01', wBill.branch)
+
+wBill = await trial1810(async () => {
+  await billingSetup()
+  const p = await payStart(owner184)
+  const r = await payConfirm(p.reference, 100, 'NGN')
+  const org = await one(`select subscription from organizations where id = $1`, [org1810])
+  return { outcome: r.outcome, status: r.payment.status, sub: org.subscription }
+})
+check('billing: a payment for the wrong amount activates nothing and is marked failed',
+  wBill.outcome === 'mismatch' && wBill.status === 'failed' && wBill.sub === 'trial', JSON.stringify(wBill))
+
+wBill = await trial1810(async () => {
+  await billingSetup()
+  await db.query(`update organizations set subscription = 'active', plan = 'starter', paid_until = now() + interval '30 days' where id = $1`, [org1810])
+  const p = await payStart(owner184, 'group', 1)
+  await payConfirm(p.reference, Number(p.amount_subunit), 'NGN')
+  return one(`select plan, paid_until from organizations where id = $1`, [org1810])
+})
+const expectSwitch = (() => { const x = new Date(Date.now() + 15 * 864e5); x.setUTCMonth(x.getUTCMonth() + 1); return x.getTime() })()
+check('billing: switching Starter → Group converts the time left at the two prices (30 days → 15) and adds the month',
+  wBill.plan === 'group' && Math.abs(Date.parse(wBill.paid_until) - expectSwitch) < 2 * 3600e3, JSON.stringify(wBill))
+
+wBill = await trial1810(async () => {
+  await billingSetup()
+  await asKeep('authenticated', owner184, (tx) => tx.query(add189(owner184, 'sunrise-two-billing')))
+  return payStart(owner184, 'starter', 1).then(() => 'started', (e) => e.code)
+})
+check('billing: paying for Starter with 2 properties is refused (RVG01)', wBill === 'RVG01', wBill)
+
+wBill = await trial1810(async () => {
+  await billingSetup()
+  const state = async () => ({
+    site: (await db.query(`select site_status('sunrise-lekki') s`)).rows[0].s.locked,
+    manages: await as('authenticated', owner184, async (tx) => (await tx.query(`select app.manages_hotel($1) m`, [hotel184])).rows[0].m),
+  })
+  await db.query(`update organizations set subscription = 'active', plan = 'starter', paid_until = now() - interval '2 days' where id = $1`, [org1810])
+  const grace = await state()
+  await db.query(`update organizations set paid_until = now() - interval '8 days' where id = $1`, [org1810])
+  const after = await state()
+  const overview = await as('authenticated', owner184, async (tx) => (await tx.query(`select billing_overview() b`)).rows[0].b)
+  const canPay = await payStart(owner184, 'starter', 1).then(() => 'started', (e) => e.code)
+  return { grace, after, locked: overview.find((o) => o.id === org1810)?.locked, canPay }
+})
+check('billing: paid time over → 7 days of grace, still open', wBill.grace.site === false && wBill.grace.manages === true, JSON.stringify(wBill.grace))
+check('billing: … then locked like an ended trial', wBill.after.site === true && wBill.after.manages === false && wBill.locked === true, JSON.stringify(wBill))
+check('billing: … and a locked owner can still pay to reopen it', wBill.canPay === 'started', wBill.canPay)
+
+wBill = await trial1810(async () => {
+  await billingSetup()
+  await db.query(`update organizations set subscription = 'active', plan = 'starter', paid_until = now() + interval '1 day' where id = $1`, [org1810])
+  await db.exec('set local role service_role')
+  try {
+    const first = (await db.query('select sweep_subscriptions(50) s')).rows[0].s
+    const again = (await db.query('select sweep_subscriptions(50) s')).rows[0].s
+    return { first, again }
+  } finally { await db.exec('reset role') }
+})
+check('billing: the renewal sweep emails the owners before the paid time ends, once',
+  wBill.first.ending >= 1 && wBill.again.ending === 0, JSON.stringify(wBill))
+
 // --- Demo calls (after 18.10): owners ask, the super admin schedules -------------------------------------
 const askDemo = (org = org1810, phone = '+234 803 000 0000') =>
   `select request_demo('${org}', 'Ada Owner', '${phone}', 'Weekdays after 2pm, Lagos time', 'Payments and the widget') r`
@@ -3035,6 +3177,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'create_property',
   // Stage 18.10: the super admin marks an organization subscribed or extends its trial (checks app.is_super_admin itself)
   'admin_set_subscription',
+  // Billing: owners see and start paying for their subscription (each checks owner membership itself)
+  'billing_overview', 'start_subscription_payment',
   // Demo calls: owners ask or cancel (each checks app.owns_organization), the super admin schedules (checks app.is_super_admin)
   'request_demo', 'cancel_demo_request', 'admin_set_demo_request',
   // Stage 18.12: keep or remove a new property's sample data (checks app.edits_hotel itself)

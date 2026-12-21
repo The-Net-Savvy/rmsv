@@ -200,6 +200,13 @@ plain text input). Never block a page because a key is missing.
   10 minutes with a one-time token (`job_runs` keeps only its hash; `start_job_run` / `finish_job_run`, service role). No shared secret, and no
   migration ever schedules anything. New time-based work is a step in `runScheduledJobs`, safe to run twice. `/health` reports `jobs`: off | ok | late.
   `sweep_trials` removes nothing until two days after its warning was queued (`removal_warned_at`) and takes the longest-unchecked first.
+  Billing: owners pay on `/dashboard/billing` (Starter or Group, 1/3/6/12 months, Paystack). Prices are `plan_prices` (monthly, per
+  currency; naira only for now, other currencies get `RVG02` "talk to us"; keep `lib/plans.ts` in step); the client never sends an amount.
+  `start_subscription_payment` (owners by membership, so a locked owner can pay) → Paystack (`RVS-` reference, metadata `kind: subscription`)
+  → `confirm_subscription_payment` (service role, from verify or `charge.success`), which moves `organizations.paid_until` on, keeping unused
+  trial or paid time (a plan switch converts it at the two prices). `paid_until` null = no end date. Locked = `app.subscription_locked`:
+  an ended trial, or `paid_until` + `billing_grace_days` (7) passed; a paid organization is never removed. Plan limits (`app.plan_property_limit`:
+  Starter 1, Group 5) refuse extra properties and too-small plans (`RVG01`). `sweep_subscriptions` (scheduled jobs) sends the reminders.
 - Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
   `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
   `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,

@@ -19,7 +19,8 @@ const CATEGORIES = [
   { id: 'reviews', label: 'Reviews', kinds: ['review_pending', 'review_published', 'review_hidden'] },
   { id: 'enquiries', label: 'Enquiries', kinds: ['enquiry_received'] },
   { id: 'account', label: 'Properties & account', kinds: ['property_submitted', 'property_approved', 'property_suspended', 'property_reactivated',
-    'trial_ending', 'trial_ended', 'trial_removal_held', 'subscription_active', 'demo_requested', 'demo_confirmed', 'demo_cancelled'] },
+    'trial_ending', 'trial_ended', 'trial_removal_held', 'subscription_active', 'subscription_ending', 'subscription_ended', 'subscription_locked',
+    'demo_requested', 'demo_confirmed', 'demo_cancelled'] },
 ] as const satisfies readonly { id: string; label: string; kinds: readonly NotificationKind[] }[]
 type CategoryId = (typeof CATEGORIES)[number]['id'] | 'all'
 const categoryOf = (n: AppNotification): CategoryId =>
