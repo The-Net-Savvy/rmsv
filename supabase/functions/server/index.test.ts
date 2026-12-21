@@ -360,6 +360,37 @@ Deno.test('emails are branded: the hotel logo, name and colour with "Powered by 
   if (!emailLayout({ name: '<b>' }, [], null).includes('&lt;b&gt;')) throw new Error('names are escaped')
 })
 
+Deno.test('subscription billing: the lock rule, the receipt and input checks', async () => {
+  const { subscriptionLocked, renderSubscriptionEmail } = await import('./index.ts')
+  const now = Date.parse('2027-02-01T00:00:00Z')
+  if (!subscriptionLocked('trial', '2027-01-31T00:00:00Z', null, 7, now)) throw new Error('an ended trial is locked')
+  if (subscriptionLocked('active', null, '2027-01-28T00:00:00Z', 7, now)) throw new Error('paid time over, still in grace')
+  if (!subscriptionLocked('active', null, '2027-01-20T00:00:00Z', 7, now)) throw new Error('grace over: locked')
+  if (subscriptionLocked('active', null, null, 7, now)) throw new Error('no end date: never locked')
+  const receipt = renderSubscriptionEmail('subscription_paid', { organization: 'Lotus', plan: 'starter', months: 3, amount: 75000,
+    currency: 'NGN', reference: 'RVS-0123456789ABCDEF0123', paid_until: '2027-05-01T00:00:00Z' }, 'https://app.rooms.test')
+  if (!receipt.subject.includes('Starter') || !receipt.text.includes('RVS-0123456789ABCDEF0123') || !receipt.text.includes('1 May 2027')) {
+    throw new Error(`receipt: ${receipt.text}`)
+  }
+  if (!receipt.text.includes('https://app.rooms.test/dashboard/billing')) throw new Error('links to billing')
+  const paused = renderSubscriptionEmail('subscription_locked', { organization: 'Lotus', plan: 'group' }, 'https://app.rooms.test')
+  if (!paused.subject.includes('paused')) throw new Error('paused email')
+
+  const post = (path: string, body: unknown) => req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
+  let res = await post('/admin/billing/not-a-uuid/payments', { plan: 'starter', months: 1 })
+  assertEquals(res.status, 400)
+  res = await post('/admin/billing/00000000-0000-4000-8000-000000000001/payments', { plan: 'enterprise', months: 1 })
+  assertEquals(res.status, 400, 'enterprise is agreed by hand')
+  res = await post('/admin/billing/00000000-0000-4000-8000-000000000001/payments', { plan: 'starter', months: 2 })
+  assertEquals(res.status, 400, 'only 1, 3, 6 or 12 months')
+  res = await post('/admin/billing/00000000-0000-4000-8000-000000000001/payments', { plan: 'starter', months: 1, amount: 1 })
+  assertEquals(res.status, 400, 'the client never sends an amount')
+  res = await post('/admin/billing/payments/RVP-0123/verify', {})
+  assertEquals(res.status, 400)
+  res = await post('/admin/billing/00000000-0000-4000-8000-000000000001/payments', { plan: 'starter', months: 1 })
+  assertEquals(res.status, 401, 'signed-in staff only')
+})
+
 Deno.test('cancel, refund retry and the queue runner validate before any database call', async () => {
   const post = (path: string, body: unknown) => req(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })
   let res = await post('/bookings/RV-123/cancel', { email: 'a@b.co' })

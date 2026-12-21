@@ -268,6 +268,15 @@ Grants: **authenticated**: DELETE
 
 Grants: **authenticated**: SELECT
 
+## plan_prices
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin sets plan prices | ALL | authenticated |
+| anyone reads plan prices | SELECT | anon, authenticated |
+
+Grants: **anon**: DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE · **authenticated**: DELETE, INSERT, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE
+
 ## property_status_events
 
 | Policy | Command | Roles |
@@ -376,6 +385,14 @@ Grants: **anon**: SELECT · **authenticated**: SELECT
 | staff read their own settings; the main admin reads all | SELECT | authenticated |
 
 Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## subscription_payments
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| owners read their subscription payments | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
 
 ## users
 

@@ -256,7 +256,10 @@ function SubscriptionBar({ org }: { org: PlatformOrganization }) {
   const planName = PLANS.find((p) => p.id === org.plan)?.name
   const ends = org.trialEndsAt ? Date.parse(org.trialEndsAt) : null
   let badge: { tone: StatusTone; text: string }
-  if (org.subscription === 'active') badge = { tone: 'success', text: planName ? `Subscribed · ${planName}` : 'Subscribed' }
+  const paid = org.paidUntil ? Date.parse(org.paidUntil) : null
+  if (org.subscription === 'active' && org.locked) badge = { tone: 'danger', text: `${planName ?? 'Subscription'} ran out ${date(org.paidUntil!)} · paused` }
+  else if (org.subscription === 'active' && paid && paid <= Date.now()) badge = { tone: 'warning', text: `${planName ?? 'Subscription'} · payment due since ${date(org.paidUntil!)}` }
+  else if (org.subscription === 'active') badge = { tone: 'success', text: `${planName ? `Subscribed · ${planName}` : 'Subscribed'}${paid ? ` · paid until ${date(org.paidUntil!)}` : ''}` }
   else if (org.removalHeldAt) badge = { tone: 'danger', text: 'Trial ended · kept: guests booked or paid there' }
   else if (org.locked && ends) badge = { tone: 'danger', text: `Trial ended · removed ${date(new Date(ends + GRACE_DAYS * 86_400_000).toISOString())} unless subscribed` }
   else badge = { tone: 'warning', text: ends ? `Free trial · ends ${date(org.trialEndsAt!)}` : 'Free trial' }

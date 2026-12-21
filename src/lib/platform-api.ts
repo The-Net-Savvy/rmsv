@@ -32,15 +32,28 @@ export const SUSPEND_REASON_MAX = 500
 /* ---------------------------------------------------------------- demo organizations */
 
 const ORGS_KEY = 'roomsville:demo-organizations'
-interface DemoOrganization {
+export interface DemoOrganization {
   id: string; name: string; ownerName: string; ownerEmail: string; createdAt: string
   /** Stage 18.10. Missing on organizations recorded before the trial existed: those count as subscribed, as in Postgres. */
   subscription?: Subscription; trialEndsAt?: string | null; plan?: PlanName | null; subscribedAt?: string | null
+  /** Billing: end of the paid time (null = no end). */
+  paidUntil?: string | null
 }
 const writeOrgs = (orgs: DemoOrganization[]) => { try { localStorage.setItem(ORGS_KEY, JSON.stringify(orgs)) } catch { /* ignore */ } }
-const orgLocked = (o: DemoOrganization) => o.subscription === 'trial' && !!o.trialEndsAt && Date.parse(o.trialEndsAt) <= Date.now()
+/** Days a lapsed subscription keeps working (app_config billing_grace_days in Postgres). */
+export const BILLING_GRACE_DAYS = 7
+/** Same rule as app.subscription_locked: an ended trial, or paid time over for longer than the grace days. */
+export const orgLocked = (o: Pick<DemoOrganization, 'subscription' | 'trialEndsAt' | 'paidUntil'>) =>
+  o.subscription === 'trial' ? !!o.trialEndsAt && Date.parse(o.trialEndsAt) <= Date.now()
+    : (o.subscription ?? 'active') === 'active' && !!o.paidUntil && Date.parse(o.paidUntil) + BILLING_GRACE_DAYS * 86_400_000 <= Date.now()
 const readOrgs = (): DemoOrganization[] => {
   try { return JSON.parse(localStorage.getItem(ORGS_KEY) ?? '[]') as DemoOrganization[] } catch { return [] }
+}
+/** Billing (demo mode): the organizations signed up on this browser, and saving a change to one. */
+export const readDemoOrganizations = readOrgs
+export function saveDemoOrganization(next: DemoOrganization) {
+  const orgs = readOrgs()
+  writeOrgs(orgs.some((o) => o.id === next.id) ? orgs.map((o) => (o.id === next.id ? next : o)) : [...orgs, next])
 }
 
 /** Owner sign-up in demo mode: the organization behind the new pending property. */
@@ -111,7 +124,7 @@ function demoOverview(): PlatformOverview {
     members: org.id === DEMO_ORG.id ? 3 : org.ownerEmail ? 1 : 0,
     properties: properties.sort((a, b) => Number(awaiting(b)) - Number(awaiting(a)) || a.name.localeCompare(b.name)),
     subscription: org.subscription ?? 'active', plan: org.plan ?? null, trialEndsAt: org.trialEndsAt ?? null,
-    subscribedAt: org.subscribedAt ?? null, removalHeldAt: null, locked: orgLocked(org),
+    subscribedAt: org.subscribedAt ?? null, paidUntil: org.paidUntil ?? null, removalHeldAt: null, locked: orgLocked(org),
   })).sort((a, b) => Number(b.isDefault) - Number(a.isDefault) || b.createdAt.localeCompare(a.createdAt))
 
   const all = organizations.flatMap((o) => o.properties)

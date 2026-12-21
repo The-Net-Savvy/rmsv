@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.15'
+export const VERSION = '0.18.17'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -158,6 +158,11 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO10': return new ApiError(409, err.message ?? 'The free trial has ended: subscribe to continue')
     case 'RVO11': return new ApiError(409, err.message ?? 'Some sample rooms have bookings: keep them instead')
     case 'RVD01': return new ApiError(409, err.message ?? 'You already have a demo request open')
+    // Billing: over the plan's property limit, no online price in this currency, the platform's own organization.
+    case 'RVG01':
+    case 'RVG02':
+    case 'RVG03': return new ApiError(409, err.message ?? 'That plan can\'t be paid for online')
+    case 'RVG04': return new ApiError(429, err.message ?? 'Too many payment attempts: wait a while and try again')
     case 'RVD02': return new ApiError(409, err.message ?? 'That demo request has already moved on')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
@@ -326,7 +331,7 @@ app.get('/health', async (c) => {
 interface MemberHotel { hotel_id: string; organization_id: string; role: OrgRole }
 interface MyMembership {
   organization_id: string; role: OrgRole; all_properties: boolean
-  organization: { name: string; subscription?: string; trial_ends_at?: string | null; plan?: string | null } | null
+  organization: { name: string; subscription?: string; trial_ends_at?: string | null; plan?: string | null; paid_until?: string | null } | null
 }
 
 /**
@@ -354,6 +359,21 @@ async function memberHotels(db: SupabaseClient, userId: string, memberships?: My
 }
 const memberHotelIds = async (db: SupabaseClient, userId: string) => (await memberHotels(db, userId)).map((h) => h.hotel_id)
 
+/** Days a paid subscription keeps working after its paid time (app_config billing_grace_days). Service role: a setting. */
+let graceCache: { days: number; at: number } | null = null
+async function billingGraceDays(): Promise<number> {
+  if (graceCache && Date.now() - graceCache.at < 600_000) return graceCache.days
+  const row = await admin.from('app_config').select('value').eq('key', 'billing_grace_days').maybeSingle()
+  const days = Number((row.data as { value?: unknown } | null)?.value ?? 7)
+  graceCache = { days: Number.isFinite(days) ? days : 7, at: Date.now() }
+  return graceCache.days
+}
+/** Mirrors app.subscription_locked: an ended trial, or paid time over for longer than the grace days. */
+export function subscriptionLocked(subscription: string, trialEndsAt: string | null, paidUntil: string | null, graceDays: number, now = Date.now()) {
+  if (subscription === 'trial') return !!trialEndsAt && Date.parse(trialEndsAt) <= now
+  return subscription === 'active' && !!paidUntil && Date.parse(paidUntil) + graceDays * 86_400_000 <= now
+}
+
 /**
  * Who is signed in. Staff also get their organizations (with their role in each) and, unless they are a main
  * admin (every hotel, as owner), the hotels they work on and their role at each, so the dashboard shows only
@@ -368,19 +388,22 @@ app.get('/me', async (c) => {
     : role
       ? must(await db.from('admins').select('*').eq('id', user.id).single(), 'profile')
       : null
-  let organizations: { id: string; name: string; role: OrgRole; subscription: string; trial_ends_at: string | null; plan: string | null; locked: boolean }[] | null = null
+  let organizations: { id: string; name: string; role: OrgRole; subscription: string; trial_ends_at: string | null; plan: string | null
+    paid_until: string | null; locked: boolean }[] | null = null
   let hotels: MemberHotel[] | null = null
   if (role === 'main_admin' || role === 'hotel_admin') {
-    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name, subscription, trial_ends_at, plan)')
+    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name, subscription, trial_ends_at, plan, paid_until)')
       .eq('user_id', user.id), 'memberships') as unknown as MyMembership[]
-    // Stage 18.10: each organization's trial, and whether it has run out (Postgres locks it either way).
+    // Stage 18.10: each organization's trial or paid time, and whether it has run out (Postgres locks it either way,
+    // by the same rule: app.subscription_locked).
+    const grace = await billingGraceDays()
     organizations = mine.map((m) => {
       const o = m.organization
       const trialEnds = o?.trial_ends_at ?? null
       const subscription = o?.subscription ?? 'active'
       return {
         id: m.organization_id, name: o?.name ?? '', role: m.role, subscription, trial_ends_at: trialEnds, plan: o?.plan ?? null,
-        locked: subscription === 'trial' && !!trialEnds && new Date(trialEnds).getTime() <= Date.now(),
+        paid_until: o?.paid_until ?? null, locked: subscriptionLocked(subscription, trialEnds, o?.paid_until ?? null, grace),
       }
     }).sort((a, b) => a.name.localeCompare(b.name))
     if (role === 'hotel_admin') hotels = await memberHotels(db, user.id, mine)
@@ -1345,6 +1368,15 @@ app.post('/webhooks/paystack', async (c) => {
     return c.json({ received: true, ...(await refundEvent(event.event, event.data as RefundEventData)) })
   }
   const ref = event.data?.reference?.toUpperCase() ?? ''
+  if (event.event === 'charge.success' && SUB_REF.test(ref)) {
+    try {
+      const r = await confirmSubscription(ref, event.data?.amount ?? null, event.data?.currency ?? null, event.data?.id ? String(event.data.id) : null)
+      return c.json({ received: true, handled: true, outcome: r.outcome })
+    } catch (e) {
+      if (e instanceof ApiError && e.status === 404) return c.json({ received: true, handled: false })
+      throw e
+    }
+  }
   if (event.event !== 'charge.success' || !PAYMENT_REF.test(ref)) return c.json({ received: true, handled: false })
   try {
     const r = await confirmPaid(ref, event.data?.amount ?? null, event.data?.currency ?? null, event.data?.id ? String(event.data.id) : null,
@@ -1355,6 +1387,119 @@ app.post('/webhooks/paystack', async (c) => {
     if (e instanceof ApiError && e.status === 404) return c.json({ received: true, handled: false })
     throw e
   }
+})
+
+// --- subscription billing: owners pay for their plan --------------------------------------------------
+//
+// GET  /admin/billing                         → { organizations (billing_overview), onlinePayment }
+// POST /admin/billing/:orgId/payments         { plan, months } → Paystack's access code (or the simulated window)
+// POST /admin/billing/payments/:reference/verify { outcome? } → 200 paid | 202 pending | 402 declined
+// Prices come from Postgres (plan_prices); a payment is confirmed only after Paystack says so (verify or webhook).
+const SUB_REF = /^RVS-[0-9A-F]{20}$/
+const PLAN_MONTHS = [1, 3, 6, 12]
+
+interface SubscriptionPayment {
+  reference: string; organization_id: string | null; organization_name: string; plan: string; months: number; currency: string
+  amount: number; amount_subunit: number; status: 'pending' | 'paid' | 'failed'; provider: 'paystack' | 'simulated'
+  payer_email: string; period_end: string | null; failure_reason: string | null
+}
+interface SubscriptionConfirm { outcome: 'paid' | 'already_paid' | 'mismatch'; payment: SubscriptionPayment }
+
+app.get('/admin/billing', async (c) => {
+  const { token } = await requireStaff(c)
+  const organizations = must(await clientFor(token).rpc('billing_overview'), 'billing') as unknown as Row[]
+  return c.json(keysToCamel({ organizations, online_payment: paymentMode() }))
+})
+
+app.post('/admin/billing/:orgId/payments', async (c) => {
+  const orgId = c.req.param('orgId')
+  if (!UUID.test(orgId)) throw new ApiError(400, 'Organization id must be a UUID')
+  const body = await jsonBody(c)
+  onlyFields(body, ['plan', 'months'])
+  if (body.plan !== 'starter' && body.plan !== 'group') throw new ApiError(400, '"plan" must be starter or group')
+  if (typeof body.months !== 'number' || !PLAN_MONTHS.includes(body.months)) throw new ApiError(400, '"months" must be 1, 3, 6 or 12')
+  const { user, token } = await requireStaff(c)
+  const mode = paymentMode()
+  if (!mode) {
+    // Tell a non-owner they can't pay before saying payment is off: billing_overview lists exactly the
+    // organizations the caller owns.
+    const mine = must(await clientFor(token).rpc('billing_overview'), 'billing') as unknown as { id: string }[] | null
+    if (!(mine ?? []).some((o) => o.id === orgId)) throw new ApiError(403, 'Only an owner of this organization can pay for its plan')
+    throw new ApiError(503, 'Online payment is not set up on this server yet. Contact us to subscribe.')
+  }
+  const p = must(await clientFor(token).rpc('start_subscription_payment', {
+    p_organization: orgId, p_plan: body.plan, p_months: body.months, p_provider: mode,
+  }), 'subscription payment') as unknown as SubscriptionPayment
+  const email = p.payer_email || user.email || ''
+  let accessCode: string | null = null
+  if (mode === 'paystack') {
+    const init = await paystack<{ access_code: string }>('/transaction/initialize', {
+      method: 'POST',
+      body: JSON.stringify({
+        email, amount: p.amount_subunit, currency: p.currency, reference: p.reference,
+        metadata: { kind: 'subscription', organization_id: orgId, plan: p.plan, months: p.months },
+      }),
+    })
+    accessCode = init.access_code
+  }
+  return c.json(keysToCamel({
+    reference: p.reference, amount: p.amount, currency: p.currency, email, provider: p.provider, access_code: accessCode,
+    plan: p.plan, months: p.months,
+  }), 201)
+})
+
+/** Record a verified subscription payment. Service role: only this server, after Paystack confirms it, may. */
+async function confirmSubscription(reference: string, amountSubunit: number | null, currency: string | null, providerRef: string | null) {
+  const r = must(await admin.rpc('confirm_subscription_payment', {
+    p_reference: reference, p_amount_subunit: amountSubunit, p_currency: currency, p_provider_reference: providerRef,
+  }), 'subscription payment') as unknown as SubscriptionConfirm
+  if (r.outcome === 'paid') later(sendQueuedEmails())
+  return r
+}
+
+function subscriptionAnswer(c: Context, r: SubscriptionConfirm) {
+  if (r.outcome === 'mismatch') {
+    throw new ApiError(409, `Your payment didn't match the price, so the plan wasn't changed. Contact us and quote ${r.payment.reference}.`)
+  }
+  return c.json(keysToCamel({ status: 'paid', already_paid: r.outcome === 'already_paid', payment: r.payment }))
+}
+
+app.post('/admin/billing/payments/:reference/verify', async (c) => {
+  const reference = c.req.param('reference').toUpperCase()
+  if (!SUB_REF.test(reference)) throw new ApiError(400, 'Subscription payment references look like RVS- followed by 20 letters and digits')
+  const body = await jsonBody(c)
+  onlyFields(body, ['outcome'])
+  if (body.outcome !== undefined && !['success', 'failed', 'closed'].includes(body.outcome as string)) {
+    throw new ApiError(400, '"outcome" must be success, failed or closed')
+  }
+  const { token } = await requireStaff(c)
+  // Read as the caller: RLS shows a payment only to its organization's owners (and the super admin).
+  const mine = must(await clientFor(token).from('subscription_payments')
+    .select('reference, status, amount, amount_subunit, currency, provider').eq('reference', reference).maybeSingle(), 'subscription payment') as
+    { status: string; amount: number; amount_subunit: number; currency: string; provider: string } | null
+  if (!mine) throw new ApiError(404, 'Subscription payment not found')
+  if (mine.status === 'paid') return subscriptionAnswer(c, await confirmSubscription(reference, null, null, null))
+
+  if (mine.provider === 'simulated') {
+    if (paymentMode() !== 'simulated') throw new ApiError(409, 'This was a simulated test payment, and unverified payments are switched off on this server')
+    if (body.outcome === 'success') return subscriptionAnswer(c, await confirmSubscription(reference, Number(mine.amount_subunit), mine.currency, `sim_${reference}`))
+    if (body.outcome === 'failed') {
+      must(await admin.rpc('fail_subscription_payment', { p_reference: reference, p_reason: 'Declined (simulated)' }), 'subscription payment')
+      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged: try again.')
+    }
+    return c.json({ status: 'pending' }, 202)
+  }
+
+  if (!PAYSTACK_SECRET()) throw new ApiError(503, 'Online payment is not set up on this server yet. Contact us to subscribe.')
+  const trx = await paystack<{ id: number; status: string; amount: number; currency: string; gateway_response?: string }>(
+    `/transaction/verify/${encodeURIComponent(reference)}`)
+  if (trx.status === 'success') return subscriptionAnswer(c, await confirmSubscription(reference, trx.amount, trx.currency, String(trx.id)))
+  if (trx.status === 'failed' || trx.status === 'reversed') {
+    must(await admin.rpc('fail_subscription_payment', { p_reference: reference, p_reason: trx.gateway_response ?? trx.status }), 'subscription payment')
+    throw new ApiError(402, `The payment did not go through${trx.gateway_response ? ` (${trx.gateway_response})` : ''}. Nothing was charged: try again.`)
+  }
+  // abandoned / ongoing (a bank transfer still on its way): a later success arrives through the webhook.
+  return c.json({ status: 'pending' }, 202)
 })
 
 // --- cancellations, refunds and emails (Stage 10b) ----------------------------------------------
@@ -1666,6 +1811,44 @@ export function renderTrialEmail(kind: string, payload: Record<string, unknown>,
 }
 
 /**
+ * Subscription billing: the payer's receipt (subscription_paid) and the owners' renewal reminders (ending soon, run out,
+ * paused). Payloads come from confirm_subscription_payment and sweep_subscriptions.
+ */
+export function renderSubscriptionEmail(kind: string, payload: Record<string, unknown>, appUrl = APP_URL()) {
+  const org = String(payload.organization ?? 'your hotel')
+  const plan = String(payload.plan ?? '').replace(/^./, (x) => x.toUpperCase())
+  const day = (d: unknown) => new Date(String(d)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
+  let subject: string
+  let lines: string[]
+  let box: string[] = []
+  let action = 'Renew now'
+  if (kind === 'subscription_paid') {
+    const months = Number(payload.months ?? 1)
+    subject = `Receipt: Roomsville ${plan} plan for ${org}`
+    lines = ['Hello,', `Thank you: we've received your payment, and ${org} is on the ${plan} plan until ${day(payload.paid_until)}.`]
+    box = [`Plan: ${plan}, ${months} month${months === 1 ? '' : 's'}`, `Paid: ${fmtMoney(payload.amount, String(payload.currency ?? 'NGN'))}`,
+      `Reference: ${String(payload.reference ?? '')}`, `Paid until: ${day(payload.paid_until)}`]
+    action = 'See billing'
+  } else if (kind === 'subscription_ending') {
+    subject = `Your Roomsville subscription ends on ${day(payload.paid_until)}`
+    lines = ['Hello,', `The ${plan} plan for ${org} is paid until ${day(payload.paid_until)}.`,
+      'Renew before then to keep your booking site open and taking bookings.']
+  } else if (kind === 'subscription_ended') {
+    subject = 'Your Roomsville subscription has run out'
+    lines = ['Hello,', `The ${plan} plan for ${org} ran out on ${day(payload.paid_until)}.`,
+      `Everything still works until ${day(payload.locks_at)}. Renew before then, or your booking site will be paused.`]
+  } else {
+    subject = 'Your booking site is paused'
+    lines = ['Hello,', `The subscription for ${org} ran out, so its booking site is paused and isn't taking bookings.`,
+      'Your bookings and details are kept. Renew to open it again straight away.']
+  }
+  const link = `${appUrl}/dashboard/billing`
+  const text = [...lines, ...box, '', `${action}: ${link}`, '', '--', 'Roomsville'].join('\n')
+  const html = emailLayout({ name: 'Roomsville' }, [...lines.map(emailPara), ...(box.length ? [emailBox(box)] : [])], { href: link, label: action })
+  return { subject, text, html }
+}
+
+/**
  * Demo calls: the super admin confirmed a time (demo_confirmed) or cancelled the request (demo_cancelled). The payload
  * is what admin_set_demo_request stored: organization, name, phone, scheduled_at, meeting_link, message.
  */
@@ -1780,6 +1963,8 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
         mail = renderTrialEmail(row.kind, row.payload ?? {})
       } else if (row.kind.startsWith('demo_')) {
         mail = renderDemoEmail(row.kind, row.payload ?? {})
+      } else if (row.kind.startsWith('subscription_')) {
+        mail = renderSubscriptionEmail(row.kind, row.payload ?? {})
       } else {
         const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
         if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
@@ -1916,9 +2101,11 @@ async function runScheduledJobs() {
   const refunds = await step('refunds', () => processRefunds(50))
   const expiredHolds = await step('expired holds', () => sweepExpiredHolds(true))
   const trials = await step('trials', () => sweepTrials(true))
+  // Billing: renewal reminders (ending soon, run out, paused). Safe to run twice: each email and note is deduplicated.
+  const subscriptions = await step('subscriptions', async () => must(await admin.rpc('sweep_subscriptions', { p_limit: 50 }), 'subscriptions'))
   const pastStays = await step('past stays', () => completePastStays(true))
   const emails = await step('emails', () => sendQueuedEmails(50))
-  return { result: { refunds, expiredHolds, trials, pastStays, emails }, error: errors.length ? errors.join('; ') : null }
+  return { result: { refunds, expiredHolds, trials, subscriptions, pastStays, emails }, error: errors.length ? errors.join('; ') : null }
 }
 
 /**

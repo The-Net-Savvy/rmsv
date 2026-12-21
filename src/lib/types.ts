@@ -295,6 +295,8 @@ export interface StaffOrganization {
   subscription?: Subscription
   trialEndsAt?: string | null
   plan?: PlanName | null
+  /** Billing: the end of the paid time (null = no end, or not paid online). */
+  paidUntil?: string | null
   locked?: boolean
 }
 
@@ -523,6 +525,8 @@ export interface PlatformOrganization {
   plan: PlanName | null
   trialEndsAt: string | null
   subscribedAt: string | null
+  /** Billing: end of the paid time (null = no end date). */
+  paidUntil?: string | null
   removalHeldAt: string | null
   locked: boolean
 }
@@ -961,13 +965,14 @@ export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'bookin
   | 'property_submitted' | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
   | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'
+  | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
  * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
  * aren't switchable. */
 export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted' | 'booking_updated' | 'stay_completed'
   | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
-  | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'>
+  | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled' | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
 ]
@@ -1302,3 +1307,61 @@ export interface Enquiry {
 }
 export type EnquiryFilter = 'open' | 'all' | EnquiryStatus
 export interface EnquiryPage { items: Enquiry[]; total: number; page: number; pageSize: number; counts: Record<EnquiryStatus, number>; scope: 'all' | 'hotels' }
+
+/* ------------------------------------------------------------ subscription billing */
+
+export type PaidPlan = 'starter' | 'group'
+export interface SubscriptionPayment {
+  id: string
+  reference: string
+  organizationId: string | null
+  organizationName: string
+  plan: PaidPlan
+  months: number
+  currency: string
+  monthlyAmount: number
+  amount: number
+  status: 'pending' | 'paid' | 'failed'
+  provider: 'paystack' | 'simulated'
+  failureReason: string | null
+  payerEmail: string
+  periodStart: string | null
+  periodEnd: string | null
+  createdAt: string
+  paidAt: string | null
+}
+/** One organization on the Billing page (billing_overview). */
+export interface BillingOrganization {
+  id: string
+  name: string
+  subscription: Subscription
+  plan: PlanName | null
+  trialEndsAt: string | null
+  /** End of the paid time; null = no end date (or never paid). */
+  paidUntil: string | null
+  subscribedAt: string | null
+  /** When a lapsed subscription locks (paid until + grace days). */
+  graceEndsAt: string | null
+  locked: boolean
+  /** Its properties' currency; null when they differ. */
+  currency: string | null
+  properties: number
+  /** Monthly price per plan in that currency; null = online payment not offered there. */
+  prices: Partial<Record<PaidPlan, number>> | null
+  payments: SubscriptionPayment[]
+}
+export interface BillingOverview {
+  organizations: BillingOrganization[]
+  /** How this server takes payment; null = not set up. */
+  onlinePayment: 'paystack' | 'simulated' | null
+}
+export interface SubscriptionPaymentStart {
+  reference: string
+  amount: number
+  currency: string
+  email: string
+  provider: 'paystack' | 'simulated'
+  accessCode: string | null
+  plan: PaidPlan
+  months: number
+}
