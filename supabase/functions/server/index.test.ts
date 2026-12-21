@@ -338,13 +338,6 @@ Deno.test('emails: Resend with a key, logged without; templates name the booking
   assertEquals(back.subject, 'Refund of ₦277,500.00 for RV-1A2B3C4D')
 })
 
-Deno.test('Paystack checkout offers transfer to a one-time account in naira only', async () => {
-  const { paystackChannels } = await import('./index.ts')
-  assertEquals(paystackChannels('NGN'), ['card', 'bank_transfer'])
-  assertEquals(paystackChannels('GHS'), ['card'])
-  assertEquals(paystackChannels('USD'), ['card'])
-})
-
 Deno.test('emails are branded: the hotel logo, name and colour with "Powered by Roomsville"; Roomsville own emails carry its name', async () => {
   const { renderEmail, renderTrialEmail, emailLayout } = await import('./index.ts')
   const booking = {

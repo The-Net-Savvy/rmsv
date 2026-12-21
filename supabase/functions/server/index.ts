@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.14'
+export const VERSION = '0.18.15'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -1095,10 +1095,11 @@ app.post('/holds/:group/checkout', async (c) => {
 
 const PAYSTACK_API = 'https://api.paystack.co'
 /**
- * How guests may pay in Paystack's window: card everywhere, and in naira also "Pay with Transfer" (a one-time account
- * number for this payment; Paystack confirms it through the same webhook). Only cards are ever saved (save_payment_method).
+ * Paystack's window offers whatever the merchant has switched on in Paystack (Settings → Preferences): card, and in naira
+ * "Pay with Transfer" (a one-time account number, confirmed through the same webhook). We never name channels: naming
+ * one the account hasn't enabled makes Paystack refuse the whole payment ("No active channel"). Only reusable cards are
+ * ever saved (save_payment_method).
  */
-export const paystackChannels = (currency: string) => (currency === 'NGN' ? ['card', 'bank_transfer'] : ['card'])
 const PAYSTACK_SECRET = () => env('PAYSTACK_SECRET_KEY')
 const PAYMENT_REF = /^RVP-[0-9A-F]{20}$/
 
@@ -1220,7 +1221,7 @@ app.post('/holds/:group/payments', async (c) => {
       method: 'POST',
       body: JSON.stringify({
         email: p.email, amount: p.amount_subunit, currency: p.currency, reference: p.reference,
-        channels: paystackChannels(p.currency), metadata: { hold_group: group },
+        metadata: { hold_group: group },
       }),
     })
     accessCode = init.access_code
