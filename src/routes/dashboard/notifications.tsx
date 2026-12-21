@@ -1,22 +1,50 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Bell, CheckCheck } from 'lucide-react'
 import { NotificationItem } from '../../components/NotificationBell'
 import { BannerBar, BannerStats, PageBanner } from '../../components/PageBanner'
+import { ListPagination } from '../../components/shared'
 import { Button, Card, ErrorNote, Skeleton } from '../../components/ui'
 import { useNotifications } from '../../lib/notifications'
 import { NOTIFICATION_KIND_LABEL, notificationsApi, staffNotificationSettingsKey } from '../../lib/notifications-api'
 import { IMG } from '../../lib/seed'
 import { toast } from '../../lib/toast'
-import type { StaffNotificationKind, StaffNotificationRow, StaffNotificationSettings } from '../../lib/types'
+import type { AppNotification, NotificationKind, StaffNotificationKind, StaffNotificationRow, StaffNotificationSettings } from '../../lib/types'
 import { cn } from '../../lib/utils'
+
+/** The inbox's categories: every notification kind belongs to exactly one. */
+const CATEGORIES = [
+  { id: 'bookings', label: 'Bookings', kinds: ['booking_confirmed', 'booking_pending', 'booking_updated', 'stay_completed', 'booking_cancelled', 'hold_expired'] },
+  { id: 'payments', label: 'Payments & refunds', kinds: ['payment_failed', 'refund_processed', 'refund_failed'] },
+  { id: 'reviews', label: 'Reviews', kinds: ['review_pending', 'review_published', 'review_hidden'] },
+  { id: 'enquiries', label: 'Enquiries', kinds: ['enquiry_received'] },
+  { id: 'account', label: 'Properties & account', kinds: ['property_submitted', 'property_approved', 'property_suspended', 'property_reactivated',
+    'trial_ending', 'trial_ended', 'trial_removal_held', 'subscription_active', 'demo_requested', 'demo_confirmed', 'demo_cancelled'] },
+] as const satisfies readonly { id: string; label: string; kinds: readonly NotificationKind[] }[]
+type CategoryId = (typeof CATEGORIES)[number]['id'] | 'all'
+const categoryOf = (n: AppNotification): CategoryId =>
+  CATEGORIES.find((c) => (c.kinds as readonly NotificationKind[]).includes(n.kind))?.id ?? 'account'
+const PAGE_SIZE = 10
 
 /** Dashboard → Notifications: this staff member's inbox, and who gets notified about what. */
 export function StaffNotificationsPage() {
   const { items, unreadCount, loading, error, markRead, remove, open } = useNotifications()
   const [tab, setTab] = useState<'inbox' | 'settings'>('inbox')
   const [unreadOnly, setUnreadOnly] = useState(false)
-  const shown = unreadOnly ? items.filter((n) => !n.readAt) : items
+  const [category, setCategory] = useState<CategoryId>('all')
+  const [page, setPage] = useState(1)
+  const pool = unreadOnly ? items.filter((n) => !n.readAt) : items
+  // Counts per category (of what the Unread switch leaves), so empty categories can be skipped.
+  const counts = useMemo(() => {
+    const c = new Map<CategoryId, number>()
+    for (const n of pool) c.set(categoryOf(n), (c.get(categoryOf(n)) ?? 0) + 1)
+    return c
+  }, [pool])
+  const filtered = category === 'all' ? pool : pool.filter((n) => categoryOf(n) === category)
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE))
+  const current = Math.min(page, pages)
+  const shown = filtered.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE)
+  const pick = (c: CategoryId) => { setCategory(c); setPage(1) }
 
   return (
     <div>
@@ -46,7 +74,7 @@ export function StaffNotificationsPage() {
         {tab === 'inbox' && (
           <div className="flex items-center gap-2 px-2">
             <label className="inline-flex items-center gap-2 text-sm text-muted">
-              <input type="checkbox" checked={unreadOnly} onChange={(e) => setUnreadOnly(e.target.checked)} className="size-4 accent-primary" />
+              <input type="checkbox" checked={unreadOnly} onChange={(e) => { setUnreadOnly(e.target.checked); setPage(1) }} className="size-4 accent-primary" />
               Unread only
             </label>
             <Button size="sm" variant="ghost" disabled={!unreadCount} onClick={() => markRead()}><CheckCheck className="size-4" />Mark all read</Button>
@@ -54,19 +82,37 @@ export function StaffNotificationsPage() {
         )}
       </BannerBar>
 
-      <div className="mt-6">
+      {tab === 'inbox' && !loading && !error && items.length > 0 && (
+        <div role="tablist" aria-label="Notification categories" className="mt-6 flex flex-wrap gap-2">
+          {[{ id: 'all' as const, label: 'All', count: pool.length }, ...CATEGORIES.map((c) => ({ id: c.id, label: c.label, count: counts.get(c.id) ?? 0 }))]
+            .filter((c) => c.id === 'all' || c.count > 0 || category === c.id)
+            .map((c) => (
+              <button key={c.id} type="button" role="tab" aria-selected={category === c.id} onClick={() => pick(c.id)}
+                className={cn('inline-flex items-center gap-2 rounded-full border px-4 py-2 text-sm font-semibold transition',
+                  category === c.id ? 'border-primary bg-primary-soft text-primary' : 'border-border text-muted hover:bg-surface-2')}>
+                {c.label}
+                <span className={cn('rounded-full px-2 py-0.5 text-xs', category === c.id ? 'bg-primary text-white' : 'bg-surface-3 text-muted')}>{c.count}</span>
+              </button>
+            ))}
+        </div>
+      )}
+      <div className="mt-4">
         {tab === 'settings' ? <SettingsGrid /> : error ? <ErrorNote>{error.message}</ErrorNote>
           : loading ? <Skeleton className="h-64 rounded-3xl" />
           : shown.length === 0 ? (
             <Card className="p-10 text-center">
               <Bell className="mx-auto size-9 text-primary" />
-              <p className="mt-3 font-semibold text-strong">{unreadOnly ? 'Nothing unread' : 'No notifications yet'}</p>
+              <p className="mt-3 font-semibold text-strong">{category !== 'all' ? 'Nothing in this category' : unreadOnly ? 'Nothing unread' : 'No notifications yet'}</p>
               <p className="mt-1 text-sm text-muted">New bookings, cancellations, failed payments, refunds and reviews waiting for you appear here live.</p>
             </Card>
           ) : (
-            <Card className="space-y-1 p-2">
-              {shown.map((n) => <NotificationItem key={n.id} n={n} onOpen={() => open(n)} onRemove={() => remove(n.id)} />)}
-            </Card>
+            <div className="space-y-4">
+              <Card className="space-y-1 p-2">
+                {shown.map((n) => <NotificationItem key={n.id} n={n} onOpen={() => open(n)} onRemove={() => remove(n.id)} />)}
+              </Card>
+              <ListPagination page={current} pageSize={PAGE_SIZE} total={filtered.length} onPageChange={setPage} noun="notifications" />
+              {items.length >= 50 && <p className="text-center text-xs text-subtle">Showing your latest 50 notifications.</p>}
+            </div>
           )}
       </div>
     </div>

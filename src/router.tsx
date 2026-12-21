@@ -481,6 +481,8 @@ const brandContentRoute = createRoute({
     tab: BRAND_CONTENT_TABS.includes(s.tab as BrandContentTab) ? (s.tab as BrandContentTab) : undefined,
     edit: typeof s.edit === 'string' && /^[0-9a-f-]{36}$|^new$/i.test(s.edit) ? s.edit : undefined,
   }),
+  // Roomsville's own site content: the super admin's. Hotel staff edit their site on the hotel's Website card.
+  beforeLoad: () => { if (!permissionsFor(staffAuth.user).isSuperAdmin) throw redirect({ to: '/dashboard/hotels' }) },
   component: BrandContentPage,
 })
 /** The plan's address for the area; the dashboard lives under /dashboard. */

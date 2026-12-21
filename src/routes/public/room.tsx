@@ -75,6 +75,14 @@ export function RoomPage() {
     if (nextDates.checkIn && nextDates.checkOut) navigate({ search: staySearch({ ...s, checkIn: nextDates.checkIn, checkOut: nextDates.checkOut }), resetScroll: false })
   }
 
+  // The rooms counter stops at what is free: for the chosen nights (the calendar, or the applied stay), else every room of this type.
+  const freeForDates = useMemo(() => {
+    if (!dates.checkIn || !dates.checkOut) return null
+    const stayNights = nights.filter((n) => n.night >= dates.checkIn! && n.night < dates.checkOut!)
+    return stayNights.length ? Math.min(...stayNights.map((n) => n.availableRooms)) : null
+  }, [nights, dates.checkIn, dates.checkOut])
+  const maxRooms = freeForDates ?? (stay?.checkIn === dates.checkIn && stay?.checkOut === dates.checkOut ? room.availableRooms : undefined) ?? room.roomCount
+
   const rate = Number(room.basePrice)
   const bookable = !!stay && room.fitsParty !== false && (room.availableRooms ?? 0) >= stay.rooms
   const hotelSearch = staySearch(stay)
@@ -126,13 +134,13 @@ export function RoomPage() {
             <p><span className="text-2xl font-bold text-strong">{money(rate, room.hotel.currency)}</span><span className="text-muted"> / night</span></p>
             <DateRangeField checkIn={dates.checkIn} checkOut={dates.checkOut} isDisabled={(iso) => short.has(iso)}
               onChange={(d) => { setDates(d); if (d.checkIn && d.checkOut) apply(d) }} />
-            <GuestPicker party={party} onChange={(p) => { setParty(p); setProblem(null) }} />
+            {/* Done (or a click outside) recalculates the price at once: no separate "Update price" step. */}
+            <GuestPicker party={party} maxRooms={maxRooms}
+              roomsHint={dates.checkIn && dates.checkOut ? `${maxRooms} room${maxRooms === 1 ? '' : 's'} free for these dates` : `This hotel has ${maxRooms} room${maxRooms === 1 ? '' : 's'} of this type`} onChange={(p) => { setParty(p); setProblem(null) }}
+              onDone={(p) => { if (dates.checkIn && dates.checkOut) apply(dates, p) }} />
             {calendarFailed && <p className="text-xs text-warning">We couldn't load which nights are sold out; availability is still checked for the dates you pick.</p>}
             {!dates.checkIn && !calendarFailed && <p className="text-xs text-subtle">Greyed-out nights have no room of this type free.</p>}
             {heldOut && <p className="text-xs text-subtle">Some greyed-out nights are held for guests booking right now. They open up again if a hold runs out (within {holdMinutes ?? 15} minutes).</p>}
-            {(dates.checkIn && dates.checkOut) && (
-              <Button variant="outline" className="w-full" onClick={() => apply()}>Update price</Button>
-            )}
             {problem && <p role="alert" className="text-sm font-medium text-danger">{problem}</p>}
 
             {stay && (
