@@ -160,4 +160,5 @@ export const staffNotificationSettingsKey = ['staff', 'notification-settings'] a
 export const NOTIFICATION_KIND_LABEL: Record<StaffNotificationKind, string> = {
   booking_confirmed: 'New bookings', booking_pending: 'Bank transfers to confirm', booking_cancelled: 'Cancellations', payment_failed: 'Failed payments', hold_expired: 'Holds expired before payment',
   refund_processed: 'Refunds sent', refund_failed: 'Refunds failed', review_pending: 'Reviews to check', enquiry_received: 'Contact form enquiries',
+  calendar_clash: 'Double bookings with other sites', calendar_failed: 'Calendars that stop syncing',
 }

@@ -95,6 +95,24 @@ Grants: **authenticated**: SELECT
 
 Grants: **authenticated**: INSERT, SELECT, UPDATE
 
+## calendar_events
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff see dates booked elsewhere | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
+## calendar_feeds
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| owners and managers remove calendar feeds | DELETE | authenticated |
+| owners and managers add calendar feeds | INSERT | authenticated |
+| staff see their hotels' calendar feeds | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE
+
 ## cms_pages
 
 | Policy | Command | Roles |
@@ -322,6 +340,14 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT, UPDATE
 | staff see their hotels' room blocks | SELECT | authenticated |
 
 Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
+
+## room_calendar_links
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| owners and managers see their rooms' calendar links | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
 
 ## room_type_amenities
 

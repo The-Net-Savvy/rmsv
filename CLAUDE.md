@@ -207,6 +207,14 @@ plain text input). Never block a page because a key is missing.
   trial or paid time (a plan switch converts it at the two prices). `paid_until` null = no end date. Locked = `app.subscription_locked`:
   an ended trial, or `paid_until` + `billing_grace_days` (7) passed; a paid organization is never removed. Plan limits (`app.plan_property_limit`:
   Starter 1, Group 5) refuse extra properties and too-small plans (`RVG01`). `sweep_subscriptions` (scheduled jobs) sends the reminders.
+  Calendar sync (iCal): per physical room, on its dashboard page. In: `calendar_feeds` (max 5, `RVI01`; the URL is a key to the other
+  site, so it has no select grant) are read by the scheduled jobs (`claim_calendar_feeds` → `readCalendar` → `apply_calendar_import`), which
+  swaps that feed's `calendar_events`; `app.room_is_free` checks them. Never put imported dates in `room_blocks` (it refuses overlaps, and a
+  double booking must be recorded and told: `calendar_clash`), and a failed read never frees a date (`calendar_failed` after 3 hours).
+  Out: `GET /calendar/<token>.ics` (`room_calendar_links`, `room_calendar_export`): dates only, stays and blocks made here, never imported
+  dates (two sites echoing each other would keep a cancelled stay blocked) nor unpaid holds. Our own stays come back as "closed", which is
+  an echo unless they go past ours (`app.calendar_clashes`). Store no names from other calendars, and fetch only through `calendarUrl`
+  (public https names) with redirects checked one by one. Demo mode adds sample dates (`lib/calendar-sync-api.ts`).
 - Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
   `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
   `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,
@@ -317,5 +325,5 @@ Stages, in order (one per branch):
 17. Hardening review
 18. Multi-tenant SaaS, one branch per step: 18.1 tenancy schema · 18.2 tenant isolation · 18.3 roles ·
     18.4 owner self-signup · 18.5 setup wizard · 18.6 subdomain routing (plus single-tenant mode) ·
-    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls · 18.12 sample data · 18.13 booking widget · 18.14 scheduled jobs. The pre-SaaS product is frozen as tag
+    18.7 guest manage-booking link · 18.8 super-admin panel · 18.9 branches and marketing home · 18.10 free trial · 18.11 demo calls · 18.12 sample data · 18.13 booking widget · 18.14 scheduled jobs · calendar sync (iCal). The pre-SaaS product is frozen as tag
     `v1.0-standalone` / branch `standalone` for hotels hosted on their own.

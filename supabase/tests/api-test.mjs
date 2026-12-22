@@ -1735,6 +1735,30 @@ if (SERVICE_KEY) {
       r = await call(`/admin/billing/payments/${r.json.reference}/verify`, { method: 'POST', token: t184, json: {} })
       check('billing … unpaid yet → 202 pending', r.status === 202, show(r))
     }
+    // --- Calendar sync (iCal) ---
+    const icalRoom = (await call('/admin/rooms', { token: adminToken })).json.items[0].id
+    r = await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: t184 })
+    check("ical another organization's owner can't see a room's calendars → 404", isErr(r, 404), show(r))
+    r = await call(`/admin/rooms/${icalRoom}/calendar-link`, { method: 'POST', token: adminToken, json: {} })
+    const icalToken = r.json?.link?.token
+    check('ical POST calendar-link makes the room its link', r.status === 201 && /^[0-9a-f]{64}$/.test(icalToken), show(r).slice(0, 40))
+    const icalFile = await fetch(`${BASE}/calendar/${icalToken}.ics`)
+    const icalText = await icalFile.text()
+    check('ical the link opens without a session: a calendar of dates only', icalFile.status === 200 && icalFile.headers.get('content-type')?.startsWith('text/calendar')
+      && icalText.startsWith('BEGIN:VCALENDAR') && !/RV-|@(?!roomsville\.com)/.test(icalText), String(icalFile.status))
+    check('ical … a made-up one → 404', (await fetch(`${BASE}/calendar/${'0'.repeat(64)}.ics`)).status === 404)
+    for (const url of ['http://www.airbnb.com/1.ics', 'https://127.0.0.1/1.ics', 'https://example.com/']) {
+      r = await call(`/admin/rooms/${icalRoom}/calendar-feeds`, { method: 'POST', token: adminToken, json: { url } })
+      check(`ical ${url} can't be followed → 422`, isErr(r, 422), show(r))
+    }
+    r = await call(`/admin/rooms/${icalRoom}/calendar-feeds`, { method: 'POST', token: adminToken, json: { url: 'https://www.officeholidays.com/ics/nigeria', name: 'Apitest' } })
+    const icalFeed = r.json?.feeds?.find((f) => f.name === 'Apitest')
+    check('ical a real calendar is read and its dates close the room', r.status === 201 && !!icalFeed?.lastSyncedAt && r.json.events.some((e) => e.feedId === icalFeed.id), show(r))
+    r = await call(`/admin/calendar-feeds/${icalFeed?.id}/sync`, { method: 'POST', token: adminToken })
+    check('ical … read again by hand, then not twice in a minute → 429', r.status === 200 && isErr(await call(`/admin/calendar-feeds/${icalFeed?.id}/sync`, { method: 'POST', token: adminToken }), 429), show(r))
+    r = await call(`/admin/calendar-feeds/${icalFeed?.id}`, { method: 'DELETE', token: adminToken })
+    const icalAfter = await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: adminToken })
+    check('ical … and removing it takes its dates away', r.status === 200 && !icalAfter.json.events.some((e) => e.feedId === icalFeed?.id), show(r))
     // --- Demo calls: the owner asks, the super admin schedules ---
     const demoBody = { organizationId: org1810, name: 'Ada Owner', phone: '+234 803 000 0000', preferredTimes: 'Weekdays after 2pm, Lagos time', notes: 'Payments' }
     r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })

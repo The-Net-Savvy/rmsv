@@ -1518,6 +1518,113 @@ k14 = await attempt('authenticated', U.ekoAdmin, `insert into room_blocks (hotel
   [valletta.id, room14.id])
 check("… and a hotel admin can't block another hotel's room (42501)", !k14.ok && k14.code === '42501', k14.code)
 
+// --- Calendar sync (iCal): dates taken on Airbnb, Booking.com… ---------------------------------------------
+await db.exec('savepoint ical')
+{
+  const svc = async (sql, params = []) => { const r = await keep12('service_role', null, sql, params); if (!r.ok) throw new Error(r.message); return r.rows }
+  const iso = async (n) => (await one(`select (current_date + $1::int)::text d`, [n])).d
+  const ev = async (from, to, kind = 'reserved') => ({ starts_on: await iso(from), ends_on: await iso(to), kind })
+  const pull = async (feed, events, error = null) => (await svc(`select apply_calendar_import($1, $2::jsonb, $3) r`, [feed, events && JSON.stringify(events), error]))[0].r
+  const free = async (from, to) => (await one(`select app.room_is_free($1, current_date + $2::int, current_date + $3::int) f`, [room14.id, from, to])).f
+  const addFeed = (uid, url, name = 'Airbnb') => keep12('authenticated', uid, `insert into calendar_feeds (hotel_id, room_id, name, url) values ($1, $2, $3, $4) returning id`, [valletta.id, room14.id, name, url])
+  const notes = async (kind) => (await one(`select count(*)::int n from notifications where kind = $1 and user_id = $2`, [kind, U.main])).n
+
+  let f = await addFeed(U.ekoAdmin, 'https://www.airbnb.com/calendar/ical/1.ics?s=a')
+  check("ical: another hotel's staff can't add a calendar to the room (42501)", !f.ok && f.code === '42501', f.code)
+  f = await addFeed(U.main, 'http://www.airbnb.com/calendar/ical/1.ics')
+  check('ical: a calendar link must be https (23514)', !f.ok && f.code === '23514', f.code)
+  f = await addFeed(U.main, 'https://www.airbnb.com/calendar/ical/1.ics?s=a')
+  check('ical: staff who edit the hotel add one', f.ok, f.message)
+  const feed = f.rows[0].id
+  f = await addFeed(U.main, 'https://www.airbnb.com/calendar/ical/1.ics?s=a')
+  check('ical: … not the same link twice for a room (23505)', !f.ok && f.code === '23505', f.code)
+  f = await attempt('authenticated', U.main, `select url from calendar_feeds`)
+  check("ical: nobody reads the link back: it opens the other site's calendar (42501)", !f.ok && f.code === '42501', f.code)
+  f = await attempt('authenticated', U.main, `select apply_calendar_import($1, '[]'::jsonb)`, [feed])
+  check('ical: only the server imports (42501)', !f.ok && f.code === '42501', f.code)
+  f = await attempt('authenticated', U.main, `insert into calendar_events (feed_id, hotel_id, room_id, starts_on, ends_on, kind) values ($1, $2, $3, current_date, current_date + 1, 'reserved')`, [feed, valletta.id, room14.id])
+  check('ical: … and nobody writes dates by hand (42501)', !f.ok && f.code === '42501', f.code)
+
+  check('ical: the nights are free before the import', await free(1500, 1505))
+  let r = await pull(feed, [await ev(1500, 1503), await ev(-9, -5)])
+  check('ical: an import keeps upcoming dates only', r.events === 1 && r.clashes === 0, JSON.stringify(r))
+  check("ical: … which can't be booked here; the check-out day still can", !(await free(1502, 1504)) && await free(1503, 1505) && await free(1498, 1500))
+  let d = await desk14(U.main, 1501, 1502)
+  check('ical: … nor at the desk (RVB01)', !d.ok && d.code === 'RVB01', d.code)
+  await pull(feed, null, 'The calendar site took too long to answer')
+  check("ical: a feed that can't be read keeps its dates", !(await free(1500, 1503)))
+  check('ical: … and says nothing for the first 3 hours', await notes('calendar_failed') === 0)
+  await db.query(`update calendar_feeds set failing_since = now() - interval '4 hours' where id = $1`, [feed])
+  await pull(feed, null, 'The calendar site took too long to answer'); await pull(feed, null, 'Still down')
+  check('ical: … then tells staff once', await notes('calendar_failed') === 1)
+  await pull(feed, [await ev(1510, 1512)])
+  check('ical: the next good read replaces the dates and clears the error', await free(1500, 1503) && !(await free(1510, 1512))
+    && (await one(`select last_error e from calendar_feeds where id = $1`, [feed])).e === null)
+  await pull(feed, [])
+  check('ical: an empty calendar frees everything', await free(1510, 1512))
+
+  d = await desk14(U.main, 1520, 1523)
+  check('ical: a booking is made here', d.ok, d.message)
+  const booked = d.rows[0].b
+  r = await pull(feed, [await ev(1520, 1523, 'closed')])
+  check('ical: our own stay read back as closed dates is no double booking', r.clashes === 0 && await notes('calendar_clash') === 0, JSON.stringify(r))
+  r = await pull(feed, [await ev(1522, 1525, 'closed')])
+  check('ical: closed dates that go past our stay are', r.clashes === 1 && await notes('calendar_clash') === 1, JSON.stringify(r))
+  r = await pull(feed, [await ev(1520, 1523)])
+  await pull(feed, [await ev(1520, 1523)])
+  check('ical: a reservation over our booking is, and staff hear once', r.clashes === 1 && await notes('calendar_clash') === 2, `${JSON.stringify(r)} ${await notes('calendar_clash')}`)
+  let s = (await keep12('authenticated', U.main, `select room_calendar_sync($1) s`, [room14.id])).rows[0].s
+  check('ical: the card shows the clash with its booking, and the site but not the link', s.events.length === 1 && s.events[0].clash?.reference === booked.reference
+    && s.feeds[0].host === 'www.airbnb.com' && !JSON.stringify(s).includes('1.ics') && s.link === null, JSON.stringify(s))
+  f = await attempt('authenticated', U.ekoAdmin, `select room_calendar_sync($1)`, [room14.id])
+  check("ical: another hotel's staff can't see it (P0002)", !f.ok && f.code === 'P0002', f.code)
+  f = await attempt('authenticated', U.alice, `select id from calendar_events`)
+  check('ical: guests see no imported dates', f.ok && f.rows.length === 0, f.message)
+
+  // front desk sees the card but not the link, and changes nothing
+  await db.exec('savepoint ical_desk')
+  const org = (await one(`select organization_id o from hotels where id = $1`, [valletta.id])).o
+  await db.query(`delete from memberships where user_id = $1`, [U.ekoAdmin])
+  await db.query(`insert into memberships (user_id, organization_id, role, all_properties) values ($1, $2, 'front_desk', true)`, [U.ekoAdmin, org])
+  f = await attempt('authenticated', U.ekoAdmin, `select room_calendar_sync($1) s`, [room14.id])
+  check('ical: front desk sees the dates, without the link', f.ok && f.rows[0].s.events.length === 1 && f.rows[0].s.link === null, f.message)
+  f = await attempt('authenticated', U.ekoAdmin, `select room_calendar_link($1)`, [room14.id])
+  check("ical: … and can't share the calendar (42501)", !f.ok && f.code === '42501', f.code)
+  f = await attempt('authenticated', U.ekoAdmin, `delete from calendar_feeds where id = $1 returning id`, [feed])
+  check('ical: … nor remove a feed', f.ok && f.rows.length === 0, f.message)
+  await db.exec('rollback to savepoint ical_desk')
+
+  // export
+  const link = async (renew = false) => (await keep12('authenticated', U.main, `select room_calendar_link($1, $2) t`, [room14.id, renew])).rows[0].t
+  const token = await link()
+  check('ical: a room has one link, kept until it is replaced', /^[0-9a-f]{64}$/.test(token) && await link() === token)
+  const out = async (t) => (await svc(`select room_calendar_export($1) x`, [t]))[0].x
+  await keep12('authenticated', U.main, `insert into room_blocks (hotel_id, room_id, starts_on, ends_on, reason) values ($1, $2, current_date + 1540, current_date + 1542, 'Painting')`, [valletta.id, room14.id])
+  await pull(feed, [await ev(1550, 1552)])
+  const held = (await hold8(1560, 1561, 1, 1, [], 'ical-browser')).v
+  let x = await out(token)
+  const has = async (n) => { const day = await iso(n); return x.events.some((e) => e.starts_on === day) }
+  check('ical: the export has our stays and blocks', await has(1520) && await has(1540), JSON.stringify(x))
+  check('ical: … never dates imported from another site, nor unpaid holds', !(await has(1550)) && !(await has(1560)), `${!!held}`)
+  check('ical: … and no guest, reference or reason', !/walk|RV-|Painting|@/i.test(JSON.stringify(x.events)))
+  const next = await link(true)
+  check('ical: a new link stops the old one', next !== token && await out(token) === null && (await out(next))?.events.length === x.events.length)
+  f = await attempt('authenticated', U.main, `select room_calendar_export($1)`, [next])
+  check('ical: only the server reads the export (42501)', !f.ok && f.code === '42501', f.code)
+
+  // whose turn it is
+  await db.query(`update calendar_feeds set last_tried_at = now() - interval '20 minutes'`)
+  const claimed = await svc(`select * from claim_calendar_feeds()`)
+  check('ical: a due feed is claimed once', claimed.length === 1 && claimed[0].id === feed && (await svc(`select * from claim_calendar_feeds()`)).length === 0
+    && (await svc(`select * from claim_calendar_feeds(1, $1)`, [feed])).length === 0)
+  for (const n of [2, 3, 4, 5]) await addFeed(U.main, `https://example.com/${n}.ics`, `Site ${n}`)
+  f = await addFeed(U.main, 'https://example.com/6.ics')
+  check('ical: a room follows at most 5 calendars (RVI01)', !f.ok && f.code === 'RVI01', f.code)
+  await keep12('authenticated', U.main, `delete from calendar_feeds where id = $1`, [feed])
+  check('ical: removing a feed frees its dates', await free(1550, 1552))
+}
+await db.exec('rollback to savepoint ical')
+
 // status changes are logged
 k14 = await keep12('authenticated', U.main, `update bookings set checked_in_at = now() where id = $1 returning updated_by`, [b14?.id])
 log14 = (await db.query(`select * from booking_status_logs where booking_id = $1 order by id`, [b14?.id])).rows
@@ -3183,6 +3290,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'request_demo', 'cancel_demo_request', 'admin_set_demo_request',
   // Stage 18.12: keep or remove a new property's sample data (checks app.edits_hotel itself)
   'resolve_sample_data',
+  // Calendar sync: a room's link and card (each checks app.manages_hotel / app.edits_hotel itself)
+  'room_calendar_link', 'room_calendar_sync',
   // Stage 18.4: the signup form asks whether a property address is free (nothing private in the answer)
   'slug_available',
   // Stage 18.5: the setup wizard (each checks app.manages_hotel / app.edits_hotel itself)

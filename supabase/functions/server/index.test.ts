@@ -717,3 +717,61 @@ Deno.test('hotel brand colours: readable colours only, and the dark one falls ba
   assertEquals(hotelColours({ brand_color: '#0f172a', brand_color_dark: '#3b82f6' }), { brand_color: '#0f172a', brand_color_dark: '#3b82f6' })
   assertEquals(hotelColours({ brand_color: '#fde047' }), { brand_color: null, brand_color_dark: null }, 'a stored bad colour is ignored')
 })
+
+// --- Calendar sync (iCal) ---
+const { calendarSiteName, calendarUrl, parseCalendar, renderCalendar } = await import('./index.ts')
+const ics = (...events: string[]) => ['BEGIN:VCALENDAR', 'VERSION:2.0', ...events.flatMap((e) => ['BEGIN:VEVENT', ...e.split('|'), 'END:VEVENT']), 'END:VCALENDAR'].join('\r\n')
+const dates = (...events: string[]) => parseCalendar(ics(...events), '2027-01-10').map((e) => `${e.starts_on}/${e.ends_on}/${e.kind}`)
+const refused = (fn: () => unknown, like: RegExp) => {
+  try { fn() } catch (e) {
+    if (e instanceof Error && like.test(e.message)) return
+    throw e
+  }
+  throw new Error(`expected an error like ${like}`)
+}
+
+Deno.test('calendar sync: reads what Airbnb, Booking.com and others send', () => {
+  assertEquals(dates('DTSTART;VALUE=DATE:20270201|DTEND;VALUE=DATE:20270204|SUMMARY:Reserved|DESCRIPTION:Reservation URL: https://x\r\n .y/z'), ['2027-02-01/2027-02-04/reserved'])
+  assertEquals(dates('DTSTART;VALUE=DATE:20270201|DTEND;VALUE=DATE:20270204|SUMMARY:Airbnb (Not available)'), ['2027-02-01/2027-02-04/closed'])
+  assertEquals(dates('DTSTART;VALUE=DATE:20270201|DTEND;VALUE=DATE:20270204|SUMMARY:CLOSED - Not available'), ['2027-02-01/2027-02-04/closed'])
+  assertEquals(dates('DTSTART;TZID="Africa/Lagos:x":20270201T140000|DTEND;TZID=Africa/Lagos:20270203T110000'), ['2027-02-01/2027-02-03/reserved'], 'check-in and check-out times')
+  assertEquals(dates('DTSTART:20270131T230000Z|DTEND:20270202T230000Z'), ['2027-01-31/2027-02-03/reserved'], 'midnight in Lagos: never a night short')
+  assertEquals(dates('DTSTART;VALUE=DATE:20270201', 'DTSTART;VALUE=DATE:20270301|DURATION:P1W'), ['2027-02-01/2027-02-02/reserved', '2027-03-01/2027-03-08/reserved'])
+  assertEquals(dates('DTSTART;VALUE=DATE:20270101|DTEND;VALUE=DATE:20270110', 'DTSTART;VALUE=DATE:20270101|DTEND;VALUE=DATE:20270111'), ['2027-01-01/2027-01-11/reserved'], 'past stays are dropped')
+  assertEquals(dates('DTSTART;VALUE=DATE:20270201|STATUS:CANCELLED', 'DTSTART;VALUE=DATE:20270201|TRANSP:TRANSPARENT'), [], 'cancelled and free events')
+  assertEquals(dates('DTSTART;VALUE=DATE:20270201|BEGIN:VALARM|DURATION:P9D|STATUS:CANCELLED|END:VALARM|SUMMARY:Reserved'), ['2027-02-01/2027-02-02/reserved'], 'an alarm is not the event')
+  assertEquals(parseCalendar(ics(), '2027-01-10'), [], 'an empty calendar')
+})
+
+Deno.test('calendar sync: a broken file is an error, never "no bookings"', () => {
+  refused(() => parseCalendar('<!doctype html><html></html>'), /isn't a calendar/)
+  refused(() => parseCalendar(''), /isn't a calendar/)
+  refused(() => parseCalendar(ics('DTSTART;VALUE=DATE:20270201').slice(0, -20)), /incomplete/)
+  refused(() => dates('DTSTART;VALUE=DATE:20270231'), /no sense/)
+  refused(() => dates('DTSTART;VALUE=DATE:20270201|RRULE:FREQ=WEEKLY'), /repeating/)
+  refused(() => dates('SUMMARY:Reserved'), /start date/)
+})
+
+Deno.test('calendar sync: only public https addresses are read', () => {
+  assertEquals(calendarUrl(' webcal://www.airbnb.com/calendar/ical/1.ics?s=a#x ').href, 'https://www.airbnb.com/calendar/ical/1.ics?s=a')
+  for (const bad of ['http://airbnb.com/1.ics', 'https://127.0.0.1/a', 'https://2130706433/a', 'https://[::1]/a', 'https://169.254.169.254/latest', 'https://localhost/a',
+    'https://kong/a', 'https://db.internal/a', 'https://a.com:8443/a', 'https://u:p@a.com/a', 'file:///etc/passwd', 'airbnb',
+    'https://abc.supabase.co/functions/v1/server/calendar/x.ics']) refused(() => calendarUrl(bad), /./)
+  assertEquals(['www.airbnb.com.ng', 'admin.booking.com', 'www.notbooking.com'].map(calendarSiteName), ['Airbnb', 'Booking.com', 'notbooking.com'])
+})
+
+Deno.test('calendar sync: our own calendar is valid iCal, has dates only and reads back', () => {
+  const text = renderCalendar({ hotel: 'Hôtel, “Ẹ̀kó” Lagos; a very long name that needs folding over lines', room: '101', events: [
+    { id: 'a1', kind: 'reserved', starts_on: '2027-02-01', ends_on: '2027-02-04' }, { id: 'b2', kind: 'closed', starts_on: '2027-03-01', ends_on: '2027-03-02' }] },
+  new Date('2027-01-10T08:00:00.123Z'))
+  if (!text.includes('DTSTAMP:20270110T080000Z\r\n')) throw new Error(text)
+  for (const l of text.split('\r\n')) if (new TextEncoder().encode(l).length > 75) throw new Error(`line too long: ${l}`)
+  assertEquals(parseCalendar(text, '2027-01-10'), [{ starts_on: '2027-02-01', ends_on: '2027-02-04', kind: 'reserved' }, { starts_on: '2027-03-01', ends_on: '2027-03-02', kind: 'closed' }])
+})
+
+Deno.test('calendar sync: endpoints need staff, and a made-up link is a 404', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  assertEquals((await req(`/admin/rooms/${id}/calendar-sync`)).status, 401)
+  assertEquals((await req(`/admin/rooms/${id}/calendar-feeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401)
+  assertEquals((await req('/calendar/nope.ics')).status, 404)
+})

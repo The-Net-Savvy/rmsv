@@ -3,12 +3,13 @@
  * desk and room blocks; and (Stage 14b) the team and platform settings. Kept apart from api.ts /
  * hold.ts so both can use them without an import cycle.
  */
-import type { ActorKind, ContactSettings, DeskPaymentMethod, DeskStatus, OrgRole, RoomBlock, StaffMember, StaffMembership } from './types'
+import type { ActorKind, CalendarFeed, ContactSettings, DeskPaymentMethod, DeskStatus, OrgRole, OutsideDates, RoomBlock, StaffMember, StaffMembership } from './types'
 import { uid } from './utils'
 
 const LOG_KEY = 'roomsville:demo-status-log'
 const PAYMENTS_KEY = 'roomsville:demo-desk-payments'
 const BLOCKS_KEY = 'roomsville:demo-room-blocks'
+const CALENDARS_KEY = 'roomsville:demo-calendars'
 const STAFF_KEY = 'roomsville:demo-staff'
 const SETTINGS_KEY = 'roomsville:demo-settings'
 
@@ -43,6 +44,19 @@ export function writeDemoBlocks(rows: DemoBlock[]) { write(BLOCKS_KEY, rows) }
 /** Is any night of [from, to) blocked on this demo room? */
 export const demoRoomBlocked = (roomId: string, from: string, to: string) =>
   readDemoBlocks(roomId).some((b) => b.startsOn < to && from < b.endsOn)
+
+/** Calendar sync: each demo room's feeds, the dates they brought in, and its link for other sites. */
+export interface DemoCalendar {
+  roomId: string; token: string | null; linkedAt: string | null
+  feeds: (CalendarFeed & { url: string })[]; events: Omit<OutsideDates, 'clash'>[]
+}
+export const readDemoCalendars = () => read<DemoCalendar>(CALENDARS_KEY)
+export const demoCalendar = (roomId: string): DemoCalendar =>
+  readDemoCalendars().find((c) => c.roomId === roomId) ?? { roomId, token: null, linkedAt: null, feeds: [], events: [] }
+export function saveDemoCalendar(c: DemoCalendar) { write(CALENDARS_KEY, [...readDemoCalendars().filter((x) => x.roomId !== c.roomId), c]) }
+/** Is any night of [from, to) taken on another site? (`app.room_is_free` checks the same in Postgres.) */
+export const demoRoomTakenElsewhere = (roomId: string, from: string, to: string) =>
+  demoCalendar(roomId).events.some((e) => e.startsOn < to && from < e.endsOn)
 
 /* ---------------------------------------------------------------- team (Stage 14b) */
 
@@ -95,5 +109,5 @@ export function writeDemoSettings(v: DemoSettings) {
 /** "Reset demo data": the status log, desk payments, blocks, team and settings go back to the start. */
 export function resetDemoAdmin() {
   // 'roomsville:demo-config' holds the demo hold minutes (lib/demo-holds.ts), set on the Settings page.
-  try { for (const key of [LOG_KEY, PAYMENTS_KEY, BLOCKS_KEY, STAFF_KEY, SETTINGS_KEY, 'roomsville:demo-config']) localStorage.removeItem(key) } catch { /* storage unavailable */ }
+  try { for (const key of [LOG_KEY, PAYMENTS_KEY, BLOCKS_KEY, CALENDARS_KEY, STAFF_KEY, SETTINGS_KEY, 'roomsville:demo-config']) localStorage.removeItem(key) } catch { /* storage unavailable */ }
 }
