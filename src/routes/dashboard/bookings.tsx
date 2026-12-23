@@ -1,20 +1,24 @@
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { keepPreviousData, useQuery } from '@tanstack/react-query'
-import { Link } from '@tanstack/react-router'
+import { getRouteApi, Link } from '@tanstack/react-router'
 import { Plus, Search } from 'lucide-react'
 import { Avatar, Button, Card, ErrorNote, Img, Input, Modal, Select, StatusBadge } from '../../components/ui'
 import { BannerBar, BannerButton, BannerStats, PageBanner } from '../../components/PageBanner'
 import { BookingDetailSheet } from '../../components/admin/BookingDetailSheet'
+import { confirmByLabel, needsCall } from '../../components/admin/CallGuest'
 import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
 import { IMG } from '../../lib/seed'
 import { BOOKINGS_START, bookingSearchQuery } from '../../lib/queries'
 import { StatusChangeSelect } from '../../components/admin/StatusChange'
 import { useDebounced } from '../../lib/useDebounced'
-import { type BookingFilter, type BookingPage, type BookingStatus } from '../../lib/types'
+import { type BookingFilter, type BookingPage, type BookingWithRelations } from '../../lib/types'
 import { cn, fmtRange, money, moneyTotals, nightsBetween } from '../../lib/utils'
 import { ListPagination } from '../../components/shared'
 
+const routeApi = getRouteApi('/dashboard/bookings')
+
 const FILTERS: { value: BookingFilter; label: string; count: keyof BookingPage['counts'] }[] = [
+  { value: 'to_confirm', label: 'To confirm', count: 'toConfirm' },
   { value: 'upcoming', label: 'Upcoming', count: 'upcoming' },
   { value: 'in_house', label: 'In house', count: 'inHouse' },
   { value: 'past', label: 'Past', count: 'past' },
@@ -23,7 +27,8 @@ const FILTERS: { value: BookingFilter; label: string; count: keyof BookingPage['
 ]
 
 export function BookingsPage() {
-  const [narrowed, setNarrowed] = useState({ filter: BOOKINGS_START.filter as BookingFilter, hotelId: '', from: '', to: '' })
+  const { show } = routeApi.useSearch()
+  const [narrowed, setNarrowed] = useState({ filter: show ?? BOOKINGS_START.filter as BookingFilter, hotelId: '', from: '', to: '' })
   const { filter, hotelId, from, to } = narrowed
   const [search, setSearch] = useState('')
   const q = useDebounced(search.trim())
@@ -32,6 +37,8 @@ export function BookingsPage() {
   const [creating, setCreating] = useState(false)
   /** Any change of filter starts again at the first page. */
   const narrow = (patch: Partial<typeof narrowed>) => { setNarrowed((s) => ({ ...s, ...patch })); setPage(1) }
+  // A "call the guest" notification clicked while this page is already open.
+  useEffect(() => { if (show) { setNarrowed((s) => ({ ...s, filter: show })); setPage(1) } }, [show])
   // Hotel, text (reference, guest, email, room) and dates (stays that touch the range) narrow every tab.
   const { data, error, isFetching, isPlaceholderData, refetch } = useQuery({
     ...bookingSearchQuery({
@@ -40,7 +47,7 @@ export function BookingsPage() {
     }),
     placeholderData: keepPreviousData,
   })
-  const counts = data?.counts ?? { all: 0, upcoming: 0, inHouse: 0, past: 0, cancelled: 0 }
+  const counts = data?.counts ?? { all: 0, toConfirm: 0, upcoming: 0, inHouse: 0, past: 0, cancelled: 0 }
 
   return (
     <div>
@@ -66,7 +73,7 @@ export function BookingsPage() {
             className={cn('inline-flex shrink-0 items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-medium transition',
               filter === f.value ? 'bg-primary text-white shadow-[0_10px_20px_-10px_var(--color-primary)]' : 'bg-surface-2 text-muted hover:text-text')}>
             {f.label}
-            <span className={cn('rounded-md px-1.5 text-xs', filter === f.value ? 'bg-white/20' : 'bg-surface-3')}>{counts[f.count]}</span>
+            <span className={cn('rounded-md px-1.5 text-xs', filter === f.value ? 'bg-white/20' : f.value === 'to_confirm' && counts.toConfirm > 0 ? 'bg-warning-soft font-semibold text-warning' : 'bg-surface-3')}>{counts[f.count]}</span>
           </button>
         ))}
       </BannerBar>
@@ -132,8 +139,8 @@ export function BookingsPage() {
                       <span className="block text-xs text-subtle">{nightsBetween(b.checkIn, b.checkOut)} nights</span>
                     </td>
                     <td className="px-4 py-3.5 text-right font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</td>
-                    <td className="px-4 py-3.5"><StatusBadge status={b.status} /></td>
-                    <td className="px-6 py-3.5" onClick={(e) => e.stopPropagation()}><StatusSelect id={b.id} status={b.status} reference={b.reference} paymentMethod={b.paymentMethod} /></td>
+                    <td className="px-4 py-3.5"><StatusBadge status={b.status} /><CallBy b={b} /></td>
+                    <td className="px-6 py-3.5" onClick={(e) => e.stopPropagation()}><StatusChangeSelect booking={b} status={b.status} {...SELECT} /></td>
                   </tr>
                 ))}
               </tbody>
@@ -151,8 +158,8 @@ export function BookingsPage() {
                     <p className="font-semibold text-text">{money(Number(b.total), b.currency ?? 'USD')}</p>
                   </button>
                   <div className="flex items-center justify-between gap-3">
-                    <StatusBadge status={b.status} />
-                    <StatusSelect id={b.id} status={b.status} reference={b.reference} paymentMethod={b.paymentMethod} />
+                    <div><StatusBadge status={b.status} /><CallBy b={b} /></div>
+                    <StatusChangeSelect booking={b} status={b.status} {...SELECT} />
                   </div>
                 </li>
               ))}
@@ -170,6 +177,9 @@ export function BookingsPage() {
   )
 }
 
-function StatusSelect({ id, status, reference, paymentMethod }: { id: string; status: BookingStatus; reference?: string | null; paymentMethod?: string | null }) {
-  return <StatusChangeSelect booking={{ id, reference, paymentMethod }} status={status} wrapperClassName="w-40" className="h-9 rounded-xl text-xs" />
+const SELECT = { wrapperClassName: 'w-40', className: 'h-9 rounded-xl text-xs' }
+
+/** Under a waiting booking's status: how long there is to call the guest. */
+function CallBy({ b }: { b: BookingWithRelations }) {
+  return needsCall(b) ? <span className="mt-1 block text-xs font-medium text-warning">Call {confirmByLabel(b.confirmBy!)}</span> : null
 }

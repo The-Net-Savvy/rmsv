@@ -9,7 +9,7 @@ import {
   DEMO_NOTIFICATION_EVENT, demoStaffEvents, readDemoNotifications, readDemoStaff, writeDemoNotifications, writeDemoNotifySetting,
   type DemoNotification,
 } from './demo-notifications'
-import { demoSweepExpiredHolds } from './hold'
+import { demoReleaseUnconfirmed, demoSweepExpiredHolds } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured, supabase, supabaseStaff } from './supabase'
 import { keysToCamel } from './case'
@@ -58,6 +58,7 @@ const localNotifications: NotificationsApi = {
   async inbox(audience) {
     const user = signedIn(audience)
     demoSweepExpiredHolds()
+    demoReleaseUnconfirmed()
     const mine = readDemoNotifications().filter((n) => n.userId === user.id)
     return { items: mine.slice(0, 50).map(strip), unreadCount: mine.filter((n) => !n.readAt).length }
   },
@@ -158,7 +159,7 @@ export const notificationsKey = (audience: Audience, userId: string | undefined)
 export const staffNotificationSettingsKey = ['staff', 'notification-settings'] as const
 
 export const NOTIFICATION_KIND_LABEL: Record<StaffNotificationKind, string> = {
-  booking_confirmed: 'New bookings', booking_pending: 'Bank transfers to confirm', booking_cancelled: 'Cancellations', payment_failed: 'Failed payments', hold_expired: 'Holds expired before payment',
+  booking_confirmed: 'New bookings', booking_pending: 'Bookings to confirm (call the guest)', booking_cancelled: 'Cancellations', payment_failed: 'Failed payments', hold_expired: 'Holds expired before payment',
   refund_processed: 'Refunds sent', refund_failed: 'Refunds failed', review_pending: 'Reviews to check', enquiry_received: 'Contact form enquiries',
   calendar_clash: 'Double bookings with other sites', calendar_failed: 'Calendars that stop syncing',
 }

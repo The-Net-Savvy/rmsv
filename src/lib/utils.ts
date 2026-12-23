@@ -31,6 +31,30 @@ function formatMoney(n: number, currency: string, decimals: number) {
   return f.format(n)
 }
 /** Sums in several currencies can't be added: "$12,400 + ₦1,815,000" (USD first, then by code). */
+/** What a guest may reserve without paying: Postgres enforces the same (complete_checkout, RVQ01). */
+export const PAY_LATER = { rooms: 2, nights: 7, open: 2 } as const
+/** How long the hotel has to call: 24 hours, or 2 for a guest arriving today (app.confirm_deadline; dates in UTC). */
+export const confirmDeadline = (checkIn: string) =>
+  new Date(Date.now() + (checkIn <= new Date().toISOString().slice(0, 10) ? 2 : 24) * 3_600_000).toISOString()
+
+export const telHref = (phone: string) => `tel:${phone.replace(/[^+\d]/g, '')}`
+const DIAL_CODES: Record<string, string> = { NGN: '234', GHS: '233', KES: '254', ZAR: '27', GBP: '44' }
+/**
+ * A WhatsApp chat with this number. WhatsApp needs the country code: a number typed the local way (0803…) gets the one
+ * of the hotel's currency. null when we can't tell the country, so nobody messages a stranger.
+ */
+export function whatsappHref(phone: string, currency?: string | null): string | null {
+  const p = phone.trim()
+  const digits = p.replace(/\D/g, '')
+  const code = DIAL_CODES[currency ?? '']
+  const full = p.startsWith('+') ? digits
+    : digits.startsWith('00') ? digits.slice(2)
+    : digits.startsWith('0') && code ? code + digits.slice(1)
+    : code && digits.startsWith(code) && digits.length > 10 ? digits
+    : null
+  return full && full.length >= 8 && full.length <= 15 ? `https://wa.me/${full}` : null
+}
+
 export function moneyTotals(items: { amount: number; currency?: string | null }[]) {
   const sums = new Map<string, number>()
   for (const { amount, currency } of items) sums.set(currency || 'USD', (sums.get(currency || 'USD') ?? 0) + amount)

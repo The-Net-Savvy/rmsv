@@ -189,7 +189,7 @@ check('anon cannot read users', !r.ok && r.code === '42501', r.code)
 const newBooking = (uid, extra = '') => `insert into bookings (hotel_id, room_id, user_id, guest_name, guest_email, check_in, check_out, status_id)
   values ('${ekoRoom.hotel_id}', '${ekoRoom.id}', '${uid}', 'Alice Guest', 'alice@example.com', current_date + 30, current_date + 33, ${extra || 1}) returning reference`
 r = await attempt('authenticated', U.alice, newBooking(U.alice))
-check('guest can create own pending booking', r.ok && /^RV-[0-9A-F]{8}$/.test(r.rows[0]?.reference), r.message)
+check('guest cannot write a pending booking directly, only through checkout (42501)', !r.ok && r.code === '42501', r.code ?? 'inserted')
 r = await attempt('authenticated', U.alice, newBooking(U.alice, '2'))
 check('guest cannot create a confirmed booking directly', !r.ok && r.code === '42501', r.code)
 r = await attempt('authenticated', U.alice, newBooking(U.bob))
@@ -667,17 +667,21 @@ const anonCheckout = await attempt('anon', null, `select complete_checkout('${ho
 check('anon may call complete_checkout, but only for its own hold (P0002)', !anonCheckout.ok && anonCheckout.code === 'P0002', anonCheckout.code)
 c9 = await checkout9(hold9.hold_group, 'checkout-browser-1', guest9, extras9, 'Late arrival, around 22:00')
 const conf9 = c9.v
-check('guest checkout without a card books every held room by bank transfer: pending, unpaid', c9.ok && conf9.status === 'pending' && conf9.rooms === 2
-  && conf9.references.length === 2 && conf9.payment_method === 'bank_transfer' && conf9.payment_status === 'unpaid' && conf9.already_confirmed === false,
+check('guest checkout without paying requests every held room: pending, unpaid, to pay at the hotel', c9.ok && conf9.status === 'pending' && conf9.rooms === 2
+  && conf9.references.length === 2 && conf9.payment_method === 'pay_at_hotel' && !!conf9.confirm_by && conf9.cancellation.can_cancel === true && conf9.payment_status === 'unpaid' && conf9.already_confirmed === false,
   c9.message ?? JSON.stringify(conf9).slice(0, 200))
 const pend9 = (await db.query(`select status_id, hold_expires_at, confirmed_at from bookings where hold_group = $1`, [hold9.hold_group])).rows
 check('… it keeps its rooms with no expiry, not yet confirmed', pend9.every((r) => r.status_id === 1 && r.hold_expires_at === null && !r.confirmed_at)
   && await freeOn(500, 503) === avType.n - 2)
 await db.query(`select app.expire_holds()`).catch(() => {})
 check('… and the hold sweep leaves it alone', (await db.query(`select 1 from bookings where hold_group = $1 and status_id = 1`, [hold9.hold_group])).rows.length === 2)
+await db.query(`select release_unconfirmed_bookings()`)
+check('… and so does the release job, while its deadline is ahead', (await db.query(`select 1 from bookings where hold_group = $1 and status_id = 1`, [hold9.hold_group])).rows.length === 2)
 const note9 = (await db.query(`select recipient, title from notifications where kind = 'booking_pending' and booking_reference = any($1)`, [conf9.references])).rows
-check('… staff are told it is waiting for the transfer (booking_pending)', note9.some((n) => n.recipient === 'staff'), JSON.stringify(note9))
+check('… staff are told to call the guest (booking_pending)', note9.some((n) => n.recipient === 'staff' && n.title === 'Call to confirm'), JSON.stringify(note9))
 check('… and no confirmation email goes out yet', (await db.query(`select 1 from email_outbox where kind = 'booking_confirmed' and booking_reference = any($1)`, [conf9.references])).rows.length === 0)
+// An online booking made as a bank transfer, before pay-at-hotel requests: it still works as it did.
+await db.query(`update bookings set payment_method = 'bank_transfer', confirm_by = null where hold_group = $1`, [hold9.hold_group])
 await db.query(`update bookings set status_id = 2 where hold_group = $1`, [hold9.hold_group])
 check('the confirmation carries the guest (email lower-cased) and the request', conf9?.guest.email === 'grace@example.com'
   && conf9.guest.name === 'Grace Hopper' && conf9.special_requests === 'Late arrival, around 22:00')
@@ -765,6 +769,98 @@ e9 = await checkout9(c9.v.hold_group, 'checkout-browser-2', guest9)
 check('checkout of a released hold says so (RVH04)', !e9.ok && e9.code === 'RVH04', e9.code)
 f9 = await attempt('anon', null, `select find_booking('${c9.v.references[0]}', null)`)
 check('released holds are never found as bookings', !f9.ok && f9.code === 'P0002')
+
+// --- Reserve now, pay at the hotel: the hotel calls to confirm --------------------------------
+const req9 = async (from, to, rooms, client, guest, uid) => {
+  const h = await hold8(from, to, rooms, rooms, [], client, uid)
+  return h.ok ? { ...(await checkout9(h.v.hold_group, client, guest, [], null, uid)), group: h.v.hold_group } : h
+}
+const rowsOf = async (group) => (await db.query(`select id, reference, status_id, payment_status, confirmed_at, confirm_by, cancelled_by,
+  extract(epoch from confirm_by - now()) / 3600 as hours from bookings where hold_group = $1 order by reference`, [group])).rows
+const emails9 = async (ref) => (await db.query(`select kind, to_email, payload from email_outbox where booking_reference = $1`, [ref])).rows
+const noted9 = async (ref) => (await db.query(`select recipient, kind, title, body from notifications where booking_reference = $1`, [ref])).rows
+const ann = { name: 'Ann Caller', email: 'ann@requests.test', phone: '0803 123 4567' }
+
+const rq1 = await req9(600, 602, 2, 'request-browser-1', ann)
+let rr = await rowsOf(rq1.group)
+check('a request waits 24 hours for the hotel', rq1.ok && rr.length === 2 && rr.every((x) => Math.abs(Number(x.hours) - 24) < 0.01), rq1.message ?? JSON.stringify(rr))
+let em9 = [...(await emails9(rr[0].reference)), ...(await emails9(rr[1].reference))]
+check('… the guest gets a "received" email, and each of the hotel\'s people one to call them',
+  em9.filter((e) => e.kind === 'booking_received' && e.to_email === ann.email).length === 1
+  && em9.some((e) => e.kind === 'booking_to_confirm') && !em9.some((e) => e.kind === 'booking_to_confirm' && e.to_email === ann.email), JSON.stringify(em9))
+const log9 = async (id) => (await db.query(`select from_status, to_status from booking_status_logs where booking_id = $1 order by created_at, id`, [id])).rows
+check('… its history starts at pending', (await log9(rr[0].id)).length === 1 && (await log9(rr[0].id))[0].to_status === 'pending', JSON.stringify(await log9(rr[0].id)))
+const lk9 = await rpc8(`select issue_booking_link($1)`, [rq1.v.reference])
+const opened9 = await rpc8(`select booking_by_link($1)`, [lk9.v])
+check('… the email link opens it while it waits', opened9.ok && opened9.v.status === 'pending' && !!opened9.v.confirm_by, opened9.message ?? lk9.message)
+await rpc8(`update bookings set status_id = 2 where id = $1`, [rr[0].id])
+rr = await rowsOf(rq1.group)
+check('confirming one room confirms every room booked together, still unpaid', rr.every((x) => x.status_id === 2 && x.confirmed_at && x.payment_status === 'unpaid'), JSON.stringify(rr))
+em9 = await emails9(rr[0].reference).then(async (x) => [...x, ...(await emails9(rr[1].reference))])
+check('… with one confirmation email and no money recorded', em9.filter((e) => e.kind === 'booking_confirmed').length === 1
+  && (await db.query(`select 1 from payment_transactions where booking_reference = any($1)`, [rr.map((x) => x.reference)])).rows.length === 0, JSON.stringify(em9.map((e) => e.kind)))
+await rpc8(`update bookings set status_id = 1 where hold_group = $1`, [rq1.group])
+await db.query(`update bookings set confirm_by = now() - interval '1 hour' where hold_group = $1`, [rq1.group])
+await db.query(`select release_unconfirmed_bookings()`)
+check('… and one put back to pending after that is never released automatically', (await rowsOf(rq1.group)).every((x) => x.status_id === 1))
+await rpc8(`update bookings set status_id = 2 where hold_group = $1`, [rq1.group])
+
+const rq2 = await req9(610, 611, 1, 'request-browser-2', { ...ann, email: 'other@requests.test', phone: '+234 803 123 4567' })
+check('the same guest may have a second one', rq2.ok, rq2.message)
+let rq3 = await req9(612, 613, 1, 'request-browser-3', { ...ann, email: 'third@requests.test', phone: '+2348031234567' })
+check('… not a third: the same phone counts however it is typed (RVQ01)', !rq3.ok && rq3.code === 'RVQ01' && /2 unpaid bookings/.test(rq3.message), rq3.message)
+rq3 = await req9(612, 613, 1, 'request-browser-2', { name: 'Someone Else', email: 'else@requests.test', phone: '0909 000 0001' })
+check('… someone else on that browser still can (one so far)', rq3.ok, rq3.message)
+let rq4 = await req9(614, 615, 1, 'request-browser-2', { name: 'Fourth', email: 'fourth@requests.test', phone: '0909 000 0002' })
+check('… until that browser has two (RVQ01)', !rq4.ok && rq4.code === 'RVQ01', rq4.message)
+rq4 = await req9(620, 628, 1, 'request-browser-5', { name: 'Long Stay', email: 'long@requests.test', phone: '0909 000 0003' })
+check('8 nights without paying are refused, naming the limit (RVQ01)', !rq4.ok && rq4.code === 'RVQ01' && /7 nights/.test(rq4.message), rq4.message)
+{ // three rooms in one hold (this room type has only two, so the third joins from another night)
+  const two = await hold8(620, 621, 2, 2, [], 'request-browser-6')
+  const third = await hold8(630, 631, 1, 1, [], 'request-browser-8')
+  await db.query(`update bookings set hold_group = $1, client_id = 'request-browser-6' where hold_group = $2`, [two.v.hold_group, third.v.hold_group])
+  rq4 = await checkout9(two.v.hold_group, 'request-browser-6', { name: 'Big Group', email: 'big@requests.test', phone: '0909 000 0004' })
+  check('3 rooms without paying are refused, naming the limit (RVQ01)', !rq4.ok && rq4.code === 'RVQ01' && /2 rooms/.test(rq4.message), rq4.message)
+}
+
+check('a request survives the same browser holding and requesting other rooms', (await rowsOf(rq2.group))[0].status_id === 1)
+const toConfirm9 = (await attempt('authenticated', U.main, `select admin_bookings_page('to_confirm') as v`)).rows?.[0]?.v
+check('the desk\'s "To confirm" list has the waiting requests, not the confirmed ones or live holds', !!toConfirm9 && toConfirm9.counts.to_confirm === toConfirm9.total
+  && toConfirm9.ids.includes((await rowsOf(rq2.group))[0].id) && !(await rowsOf(rq1.group)).some((x) => toConfirm9.ids.includes(x.id)), JSON.stringify(toConfirm9?.counts))
+const free9 = await freeOn(610, 611)
+await db.query(`update bookings set confirm_by = now() - interval '1 minute' where hold_group = $1`, [rq2.group])
+const swept9 = await rpc8(`select release_unconfirmed_bookings()`)
+rr = await rowsOf(rq2.group)
+check('a request nobody confirmed in time is released and its room is back on sale', swept9.v === 1 && rr[0].status_id === 4 && rr[0].cancelled_by === 'system'
+  && await freeOn(610, 611) === free9 + 1, JSON.stringify(rr))
+let nt9 = await noted9(rq2.v.reference)
+em9 = (await emails9(rq2.v.reference)).filter((e) => e.kind === 'booking_cancelled')
+check('… the hotel and the guest are told', nt9.some((n) => n.recipient === 'staff' && n.title === 'Room released') && em9.length === 1
+  && em9[0].payload.cancelled_by === 'system' && em9[0].payload.unconfirmed === true, JSON.stringify([nt9, em9]))
+check('… and running the job again does nothing', (await rpc8(`select release_unconfirmed_bookings()`)).v === 0)
+f9 = await attempt('anon', null, `select find_booking('${rq2.v.reference}', 'other@requests.test') as v`)
+check('… the guest still finds it, as cancelled', f9.ok && f9.rows[0].v.status === 'cancelled' && f9.rows[0].v.confirm_by === null, f9.message)
+const desk9 = await attempt('authenticated', U.main, `select admin_bookings_page('cancelled', '${rq2.v.reference}') as v`)
+check('… and it stays in the desk\'s Cancelled list', desk9.ok && desk9.rows[0].v.total === 1, desk9.message)
+await rpc8(`update bookings set status_id = 1 where hold_group = $1`, [rq2.group])
+rr = await rowsOf(rq2.group)
+check('put back to pending by the desk, it gets a new deadline', rr[0].status_id === 1 && Number(rr[0].hours) > 23 && rr[0].cancelled_by === null, JSON.stringify(rr))
+await rpc8(`update bookings set status_id = 4 where hold_group = $1`, [rq2.group])
+await rpc8(`update bookings set status_id = 2 where hold_group = $1`, [rq2.group])
+rr = await rowsOf(rq2.group)
+check('released by the desk then reopened as confirmed, it is a confirmed booking', rr[0].status_id === 2 && !!rr[0].confirmed_at, JSON.stringify(rr))
+
+const today9 = await req9(0, 1, 1, 'request-browser-7', { name: 'Today Guest', email: 'today@requests.test', phone: '0909 000 0005' })
+rr = await rowsOf(today9.group)
+check('a guest arriving today gets 2 hours', today9.ok && Math.abs(Number(rr[0].hours) - 2) < 0.01, today9.message ?? JSON.stringify(rr))
+f9 = await attempt('authenticated', U.main, `select release_unconfirmed_bookings()`)
+check('only the server runs the release job (42501)', !f9.ok && f9.code === '42501', f9.code)
+c9 = await rpc8(`select create_hold($1, current_date + 640, current_date + 641, 1, 1, '{}', 'alice-browser-9')`, [avType.id], U.alice)
+c9 = await checkout9(c9.v.hold_group, 'alice-browser-9', { phone: '+356 7900 0001' }, [], null, U.alice)
+const mine9 = await rpc8(`select my_bookings()`, [], U.alice)
+check('a waiting request is in the guest\'s own bookings', mine9.ok && mine9.v.some((x) => x.reference === c9.v.reference && x.status === 'pending'), mine9.message ?? c9.message)
+const sent9 = await rpc8(`select my_emails()`, [], U.alice)
+check('… and their email list never shows the hotel\'s own email', sent9.ok && sent9.v.some((x) => x.kind === 'booking_received') && !sent9.v.some((x) => x.kind === 'booking_to_confirm'), sent9.message)
 await db.exec('rollback to savepoint checkout9')
 
 // --- Stage 10a: hotel currency, payment options, payments and the ledger ---------------------
@@ -1015,7 +1111,7 @@ check('a desk cancellation of a paid booking refunds it in full', x10.ok && f10.
 let h10b = (await hold8(930, 931, 1, 1, [], 'cancel-browser-5')).v
 let cc10 = await rpc8(`select complete_checkout($1, $2, $3, $4, $5)`, [h10b.hold_group, 'cancel-browser-5', g10b.name, g10b.email, g10b.phone])
 x10 = await cancel10(cc10.v.reference, g10b.email)
-check('the guest cancels a bank transfer still waiting for the hotel: nothing to refund, staff told', x10.ok && x10.rows[0].b.status === 'cancelled' && (await refunds10(h10b.hold_group)).length === 0
+check('the guest cancels a request still waiting for the hotel: nothing to refund, staff told', x10.ok && x10.rows[0].b.status === 'cancelled' && (await refunds10(h10b.hold_group)).length === 0
   && (await db.query(`select 1 from notifications where kind = 'booking_cancelled' and recipient = 'staff' and booking_reference = $1`, [cc10.v.reference])).rows.length > 0
   && !!(await one(`select cancelled_at from bookings where reference = $1`, [cc10.v.reference]))?.cancelled_at, x10.message)
 const again10 = await attempt('anon', null, `select find_booking('${cc10.v.reference}', '${g10b.email}') as v`)

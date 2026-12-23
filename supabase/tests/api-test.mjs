@@ -698,8 +698,8 @@ check('a short phone number → 400 naming the phone', isErr(r, 400, /phone/), s
 const extras9 = perStay ? [{ serviceId: perStay.id, quantity: 1 }] : []
 r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: CK, guest: guestBody, services: extras9, specialRequests: 'Quiet room please' } })
 const conf9 = r.json
-check('POST /holds/:group/checkout → 201, waiting for the bank transfer', r.status === 201 && conf9.status === 'pending' && conf9.rooms === 2
-  && conf9.paymentMethod === 'bank_transfer' && conf9.paymentStatus === 'unpaid' && conf9.alreadyConfirmed === false
+check('POST /holds/:group/checkout → 201, waiting for the hotel to call', r.status === 201 && conf9.status === 'pending' && conf9.rooms === 2
+  && conf9.paymentMethod === 'pay_at_hotel' && !!conf9.confirmBy && conf9.paymentStatus === 'unpaid' && conf9.alreadyConfirmed === false
   && conf9.guest.email === 'api.tester@example.com' && conf9.specialRequests === 'Quiet room please', show(r))
 const q9 = await call(`/quote?roomTypeId=${classic.id}&checkIn=${day(260)}&checkOut=${day(262)}&rooms=2&adults=2&children=1&ages=7${perStay ? `&services=${perStay.id}:1` : ''}`)
 check('the booked total matches the quote', Math.abs(Number(conf9.total) - Number(q9.json.total)) <= 0.02 && Number(conf9.servicesTotal) === Number(q9.json.servicesTotal),
@@ -889,10 +889,9 @@ if (SERVICE_KEY) {
   r = await call(`/holds/${r.json.holdGroup}/checkout`, { method: 'POST', json: { clientId: 'apitest-manage-1', guest: guestBody } })
   const m187 = r.json
   check('18.7 fixture: a guest books without an account', r.status === 201 || r.status === 200, show(r))
-  // Without a card the booking waits for its bank transfer: only the desk's confirmation sends the email with the link.
   const b187 = await (await rest(`bookings?reference=eq.${m187.reference}&select=id`)).json()
   r = await call(`/admin/bookings/${b187[0]?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'confirmed' } })
-  check('18.7 fixture: the desk confirms the transfer', r.status === 200, show(r))
+  check('18.7 fixture: the desk confirms the booking', r.status === 200, show(r))
   await call('/admin/outbox/run', { method: 'POST', token: adminToken, json: {} })
   const sent187 = await (await rest(`booking_links?booking_reference=eq.${m187.reference}&select=token_hash,expires_at`)).json()
   check('18.7 sending the confirmation email issued a manage link (stored as a hash)', Array.isArray(sent187) && sent187.length >= 1

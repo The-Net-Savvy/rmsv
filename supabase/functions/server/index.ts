@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.18'
+export const VERSION = '0.18.19'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -123,7 +123,9 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVP01':
     case 'RVP02':
     case 'RVP04': // Stage 14b: online payment switched off for the whole platform
-    case 'RVC01': return new ApiError(409, err.message ?? 'That payment option is not available')
+    case 'RVC01':
+    case 'RVQ01': // too many rooms, nights or unpaid bookings to reserve without paying
+      return new ApiError(409, err.message ?? 'That payment option is not available')
     // Cancellations (Stage 10b): already checked in, too late online, or reopening a refunded booking.
     case 'RVB01':
     case 'RVB02':
@@ -1092,8 +1094,8 @@ const MAX_TEXT = (v: unknown, field: string, max: number): string | null => {
 /**
  * Confirm a live hold: POST { clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }],
  * specialRequests }. Signed-in guests may leave guest fields out (their profile fills them; no address
- * needed). Bank transfer (for Pay now see /holds/:group/payments): the booking stays pending until the hotel
- * confirms it at the desk. 201 with the booking; a repeated submit gets 200 and the same booking with
+ * needed). Pay at the hotel (for Pay now see /holds/:group/payments): the booking stays pending until the hotel has
+ * called the guest and confirms it at the desk, or until confirmBy, when its rooms are released. 409 past the limits. 201 with the booking; a repeated submit gets 200 and the same booking with
  * alreadyConfirmed: true.
  */
 app.post('/holds/:group/checkout', async (c) => {
@@ -1146,7 +1148,7 @@ export function paymentMode(): 'paystack' | 'simulated' | null {
   if (env('PAYSTACK_ALLOW_UNVERIFIED_DEV') === 'true' && isLocalStack()) return 'simulated'
   return null
 }
-const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Bank transfer.'
+const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.'
 
 async function paystack<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response
@@ -1334,7 +1336,7 @@ app.post('/payments/:reference/verify', async (c) => {
     }
     if (body.outcome === 'failed') {
       must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: 'Declined (simulated)' }), 'payment')
-      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or pay by bank transfer.')
+      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or choose Pay at the hotel.')
     }
     return c.json({ status: 'pending' }, 202)
   }
@@ -1346,7 +1348,7 @@ app.post('/payments/:reference/verify', async (c) => {
   if (trx.status === 'failed' || trx.status === 'reversed') {
     must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: trx.gateway_response ?? trx.status }), 'payment')
     throw new ApiError(402, `The payment did not go through${trx.gateway_response ? ` (${trx.gateway_response})` : ''}. ` +
-      'Nothing was charged and your rooms are still held: try again or pay by bank transfer.')
+      'Nothing was charged and your rooms are still held: try again or choose Pay at the hotel.')
   }
   // abandoned / ongoing / pending: not paid (yet). A later success still arrives through the webhook.
   return c.json({ status: 'pending' }, 202)
@@ -1684,11 +1686,32 @@ const emailBox = (lines: string[]) => lines.length
 
 export interface EmailBooking {
   reference: string; references: string[]; status: string; payment_status: string; payment_method: string | null
-  hotel: { name: string; slug?: string; check_in_time: string | null }; room_type: { name: string }
+  hotel: { name: string; slug?: string; check_in_time: string | null; phone?: string | null }; room_type: { name: string }
   check_in: string; check_out: string; rooms: number; total: number; currency: string
-  guest: { name: string }; cancellation?: { free_until?: string; late_refund_percent?: number }
+  guest: { name: string; email?: string; phone?: string | null }; confirm_by?: string | null; special_requests?: string | null; cancellation?: { free_until?: string; late_refund_percent?: number }
   room_total?: number; child_fees?: number; services_total?: number; tax_total?: number
   services?: { name: string; total: number }[]
+}
+
+/** How long the hotel still has to call: "24 hours", "1 hour". */
+const hoursLeft = (until: string | null | undefined) => {
+  const h = until ? Math.max(1, Math.round((Date.parse(until) - Date.now()) / 3_600_000)) : 24
+  return `${h} hour${h === 1 ? '' : 's'}`
+}
+
+/** To the hotel's own people: a guest reserved without paying, so call them and confirm (or release) the booking. */
+export function renderCallGuestEmail(b: EmailBooking, appUrl = APP_URL()) {
+  const refs = b.references?.length ? b.references.join(', ') : b.reference
+  const subject = `Call ${b.guest.name} to confirm ${b.reference} at ${b.hotel.name}`
+  const lines = ['Hello,', `${b.guest.name} reserved a room at ${b.hotel.name} and will pay at the hotel. Call them to check they are coming, then confirm the booking.`]
+  const box = [`Call: ${b.guest.phone ?? 'no phone number'}`, `Reference: ${refs}`,
+    `${fmtDay(b.check_in)} to ${fmtDay(b.check_out)} · ${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}`,
+    `To pay at the hotel: ${fmtMoney(b.total, b.currency)}`, ...(b.special_requests ? [`Requests: ${b.special_requests}`] : [])]
+  const after = `If nobody confirms it within ${hoursLeft(b.confirm_by)}, the room goes back on sale.`
+  const link = `${appUrl}/dashboard/bookings?show=to_confirm`
+  const text = [...lines, '', ...box, '', after, '', `Open bookings: ${link}`, '', '--', 'Roomsville'].join('\n')
+  const html = emailLayout({ name: 'Roomsville' }, [...lines.map(emailPara), emailBox(box), emailPara(after)], { href: link, label: 'Open bookings' })
+  return { subject, text, html }
 }
 
 /** A paid booking's receipt: what was bought and how it was paid, from the hotel. */
@@ -1741,6 +1764,20 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
     lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, ...paid, free]
     details = [`Reference: ${refs}`, stay]
     if (b.payment_status === 'paid') receipt = paid
+  } else if (kind === 'booking_received') {
+    subject = `Room reserved: ${b.reference} at ${b.hotel.name}`
+    const phone = b.hotel.phone?.trim()
+    lines = [`Hi ${b.guest.name},`, `Your room at ${b.hotel.name} is reserved. The hotel will call you${b.guest.phone ? ` on ${b.guest.phone}` : ''} to confirm.`,
+      `Reference: ${refs}`, stay, `To pay at the hotel: ${fmtMoney(b.total, b.currency)}`,
+      `Please keep your phone close: if the hotel can't confirm within ${hoursLeft(b.confirm_by)}, the room is released.${phone ? ` You can also call them first on ${phone}.` : ''}`]
+    details = [`Reference: ${refs}`, stay, `To pay at the hotel: ${fmtMoney(b.total, b.currency)}`]
+  } else if (kind === 'booking_cancelled' && payload.unconfirmed === true && payload.cancelled_by !== 'guest') {
+    subject = `Booking not confirmed: ${b.reference} at ${b.hotel.name}`
+    lines = [`Hi ${b.guest.name},`, payload.cancelled_by === 'system'
+      ? `${b.hotel.name} couldn't confirm booking ${refs} in time, so the room was released.`
+      : `${b.hotel.name} couldn't confirm booking ${refs}, so the room was released.`,
+      stay, 'Nothing was charged. You are welcome to book again, or call the hotel.']
+    details = [`Reference: ${refs}`, stay]
   } else if (kind === 'booking_cancelled') {
     subject = `Booking cancelled: ${b.reference} at ${b.hotel.name}`
     const who = payload.cancelled_by === 'guest' ? 'as you asked' : 'by the hotel'
@@ -1898,6 +1935,17 @@ export async function sweepExpiredHolds(force = false): Promise<number> {
  * left with nothing (Auth Admin API; only this server can).
  */
 let lastTrialSweep = 0
+/**
+ * Pay-at-hotel requests nobody confirmed in time: their rooms go back on sale and both sides are told (triggers). At
+ * most once a minute per instance unless forced. Service role: the job is server-only.
+ */
+let lastRelease = 0
+export async function releaseUnconfirmed(force = false): Promise<number> {
+  if (!force && Date.now() - lastRelease < 60_000) return 0
+  lastRelease = Date.now()
+  return Number(must(await admin.rpc('release_unconfirmed_bookings', { p_limit: 100 }), 'unconfirmed bookings') ?? 0)
+}
+
 export interface TrialSweep { reminded: number; ended: number; warned: number; held: number; removed: number; removedHotels: number; removedAccounts: number }
 export async function sweepTrials(force = false): Promise<TrialSweep | null> {
   if (!force && Date.now() - lastTrialSweep < 600_000) return null
@@ -1951,6 +1999,7 @@ async function emailLook(slug: string | null | undefined): Promise<{ logoUrl: st
 export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logged: number; failed: number }> {
   await sweepExpiredHolds().catch((e) => console.error('Hold sweep failed', e))
   await sweepTrials().catch((e) => console.error('Trial sweep failed', e))
+  await releaseUnconfirmed().catch((e) => console.error('Unconfirmed bookings not released', e))
   // Service role: the outbox is server-only (guests and staff can read their own rows at most).
   const rows = must(await admin.rpc('claim_emails', { p_limit: limit }), 'emails') as unknown as OutboxRow[]
   const out = { sent: 0, logged: 0, failed: 0 }
@@ -1970,13 +2019,24 @@ export async function sendQueuedEmails(limit = 10): Promise<{ sent: number; logg
       } else {
         const booking = must(await admin.rpc('booking_for_email', { p_reference: row.booking_reference }), 'booking') as unknown as EmailBooking | null
         if (!booking) throw new Error(`Booking ${row.booking_reference} not found`)
+        if (row.kind === 'booking_to_confirm' && booking.status !== 'pending') {
+          // Already confirmed or released: there is nobody left to call.
+          must(await admin.rpc('finish_email', { p_id: row.id, p_status: 'logged', p_provider_id: null, p_error: 'Not sent: already settled' }), 'email')
+          out.logged++
+          continue
+        }
         // A fresh manage link for this email (Stage 18.7). Service role: links are issued only by this server.
-        const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
-        if (token.error) console.error('Manage link not issued', token.error.message)
-        mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null,
-          await emailLook(booking.hotel?.slug))
-        // Booking emails come from the hotel itself.
-        from = emailFromHotel(booking.hotel?.name)
+        // The hotel's own email gets none: the link opens the booking as the guest.
+        if (row.kind === 'booking_to_confirm') {
+          mail = renderCallGuestEmail(booking)
+        } else {
+          const token = await admin.rpc('issue_booking_link', { p_reference: row.booking_reference })
+          if (token.error) console.error('Manage link not issued', token.error.message)
+          mail = renderEmail(row.kind, booking, row.payload ?? {}, undefined, typeof token.data === 'string' ? token.data : null,
+            await emailLook(booking.hotel?.slug))
+          // Booking emails come from the hotel itself.
+          from = emailFromHotel(booking.hotel?.name)
+        }
       }
       const key = env('RESEND_API_KEY')
       if (!key) {
@@ -2073,8 +2133,9 @@ app.post('/admin/outbox/run', async (c) => {
   const refunds = await processRefunds(50)
   const expiredHolds = await sweepExpiredHolds(true)
   const trials = await sweepTrials(true)
+  const released = await releaseUnconfirmed(true)
   const emails = await sendQueuedEmails(50)
-  return c.json({ refunds, emails, expiredHolds, trials, emailMode: emailMode() })
+  return c.json({ refunds, emails, expiredHolds, trials, released, emailMode: emailMode() })
 })
 
 /** One run of everything that waits for time to pass. A step that fails is named and doesn't stop the others. */
@@ -2105,10 +2166,11 @@ async function runScheduledJobs() {
   const trials = await step('trials', () => sweepTrials(true))
   // Billing: renewal reminders (ending soon, run out, paused). Safe to run twice: each email and note is deduplicated.
   const subscriptions = await step('subscriptions', async () => must(await admin.rpc('sweep_subscriptions', { p_limit: 50 }), 'subscriptions'))
+  const released = await step('unconfirmed bookings', () => releaseUnconfirmed(true))
   const pastStays = await step('past stays', () => completePastStays(true))
   const calendars = await step('calendars', () => syncCalendars())
   const emails = await step('emails', () => sendQueuedEmails(50))
-  return { result: { refunds, expiredHolds, trials, subscriptions, pastStays, calendars, emails }, error: errors.length ? errors.join('; ') : null }
+  return { result: { refunds, expiredHolds, trials, subscriptions, released, pastStays, calendars, emails }, error: errors.length ? errors.join('; ') : null }
 }
 
 /**
@@ -2636,7 +2698,7 @@ const DESK_MOVES: Record<DeskStatus, DeskStatus[]> = {
 
 const BOOKING_SELECT = 'id, reference, hotel_id, room_id, user_id, guest_name, guest_email, guest_phone, check_in, check_out, ' +
   'adults, children, status_id, total, currency, notes, checked_in_at, checked_out_at, created_at, hold_group, hold_expires_at, ' +
-  'payment_status, payment_method, special_requests, confirmed_at, ' +
+  'payment_status, payment_method, special_requests, confirmed_at, confirm_by, ' +
   `user:users(id, full_name, email, phone, tier, created_at), room:rooms(${ADMIN_ROOM_SELECT})`
 
 interface RawBooking extends Row {
@@ -2677,7 +2739,7 @@ async function bookingsById(db: SupabaseClient, ids: string[]) {
 }
 const inOrder = (byId: Map<string, Row>, ids: string[]) => ids.map((id) => byId.get(id)).filter((b) => !!b)
 
-const BOOKING_FILTERS = ['upcoming', 'in_house', 'past', 'cancelled', 'all', 'scheduled'] as const
+const BOOKING_FILTERS = ['upcoming', 'in_house', 'past', 'cancelled', 'all', 'scheduled', 'to_confirm'] as const
 
 /** A list search's fields. Unlike readFields, an empty body is fine: it is the first page of everything. */
 function searchFields(body: Record<string, unknown>, allowed: readonly string[]) {
@@ -2780,7 +2842,7 @@ app.patch('/admin/bookings/:id', async (c) => {
     await processRefunds().catch((e) => console.error('Refunds failed', e))
     later(sendQueuedEmails())
   }
-  // Confirming a pending bank-transfer booking queues its confirmation email (trigger): send it now.
+  // Confirming a pending booking queues its confirmation email (trigger): send it now.
   if ((to === 'confirmed' || to === 'checked_in') && from === 'pending') later(sendQueuedEmails())
   return c.json(keysToCamel(shaped))
 })

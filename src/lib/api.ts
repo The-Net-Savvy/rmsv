@@ -7,7 +7,7 @@ import type {
   AdminBooking, AdminGuest, AdminRoom, Booking, BookingPage, BookingSearch, BookingStatus, BookingWithRelations, CurrencyAmount, DeskOverview,
   Guest, GuestPage, GuestSearch, NewBooking, NewGuest, NewRoom, Room, RoomCategory,
 } from './types'
-import { addDays, nightsBetween, overlaps, sumByCurrency, toISO, todayISO, uid } from './utils'
+import { addDays, confirmDeadline, nightsBetween, overlaps, sumByCurrency, toISO, todayISO, uid } from './utils'
 
 export interface Api {
   listRooms(): Promise<Room[]>
@@ -142,11 +142,13 @@ const localApi: Api = {
     return latency(guest)
   },
   async searchBookings({ filter = 'all', q = '', hotelId, roomId, from, to, page, pageSize }) {
+    await import('./hold').then((m) => m.demoReleaseUnconfirmed())
     const today = todayISO()
     const desk = demoDesk()
     const needle = q.trim().toLowerCase()
     const is = {
       all: () => true,
+      to_confirm: (b: Booking) => b.status === 'pending' && b.checkOut >= today,
       upcoming: (b: Booking) => (b.status === 'pending' || b.status === 'confirmed') && b.checkOut >= today,
       scheduled: (b: Booking) => b.status !== 'cancelled' && b.checkOut >= today,
       in_house: (b: Booking) => b.status === 'checked_in',
@@ -157,11 +159,11 @@ const localApi: Api = {
       && (!needle || [b.reference, b.guest.fullName, b.guest.email, b.room.name].some((v) => v?.toLowerCase().includes(needle)))
       && (!from || b.checkOut > from) && (!to || b.checkIn <= to))
     const count = (f: keyof typeof is) => hits.filter(is[f]).length
-    const soonestFirst = filter === 'upcoming' || filter === 'scheduled'
+    const soonestFirst = filter === 'upcoming' || filter === 'scheduled' || filter === 'to_confirm'
     return latency({
       ...pageOf(hits.filter(is[filter]).sort((a, b) => (soonestFirst ? a.checkIn.localeCompare(b.checkIn) : b.checkIn.localeCompare(a.checkIn))
         || b.createdAt.localeCompare(a.createdAt)), page, pageSize),
-      counts: { all: hits.length, upcoming: count('upcoming'), inHouse: count('in_house'), past: count('past'), cancelled: count('cancelled') },
+      counts: { all: hits.length, toConfirm: count('to_confirm'), upcoming: count('upcoming'), inHouse: count('in_house'), past: count('past'), cancelled: count('cancelled') },
       booked: amounts(hits.filter((b) => is.upcoming(b) || is.in_house(b))),
       hotels: [...new Set(desk.map(demoHotel))].sort().map((name) => ({ id: name, name })),
     })
@@ -208,13 +210,16 @@ const localApi: Api = {
     // As in the database: cancelling a paid online booking at the desk refunds it in full (simulated here).
     if (status === 'cancelled' && b.status !== 'cancelled' && b.paymentMethod === 'online' && b.paymentStatus === 'paid') b.paymentStatus = 'refunded'
     const cancelling = status === 'cancelled' && b.status !== 'cancelled'
-    const confirming = status === 'confirmed' && b.status === 'pending'
+    const confirming = (status === 'confirmed' || status === 'checked_in') && b.status === 'pending'
     const before = b.status
     logDemoStatus(b.id, b.status, status, 'staff', staffAuth.user?.name ?? 'Demo Manager')
-    b.status = status; save(db)
+    b.status = status
+    // A released request put back to pending waits again, with a new deadline (as stamp_cancellation does).
+    if (status === 'pending' && before === 'cancelled' && b.confirmBy) b.confirmBy = confirmDeadline(b.checkIn)
+    save(db)
     // Online bookings: the guest and staff are notified, as the bookings trigger does (Stage 13).
     if (cancelling && b.reference) await import('./hold').then((m) => m.demoDeskCancelled(b.reference!))
-    // A bank-transfer booking confirmed at the desk: the guest's page turns confirmed and they are told.
+    // A waiting booking confirmed at the desk: the guest's page turns confirmed and they are told.
     if (confirming && b.reference) await import('./hold').then((m) => m.demoDeskConfirmed(b.reference!))
     // Every other move: the guest sees the new status (Stage 18: desk changes reach the guest).
     else if (!cancelling && b.reference && before !== status) await import('./hold').then((m) => m.demoDeskStatusChanged(b.reference!, status))

@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BedDouble, DoorOpen, LogIn, LogOut, TrendingUp, type LucideIcon } from 'lucide-react'
+import { ArrowRight, BedDouble, DoorOpen, LogIn, LogOut, Phone, TrendingUp, type LucideIcon } from 'lucide-react'
 import { RoomRow } from '../../components/RoomCard'
 import { EarningsChart } from '../../components/admin/EarningsChart'
 import { LoadingSpinner } from '../../components/shared/LoadingSpinner'
@@ -10,7 +10,8 @@ import { BannerButtonInner, PageBanner, bannerButtonClass } from '../../componen
 import { IMG } from '../../lib/seed'
 import { useStaffAuth } from '../../lib/auth'
 import { useStaffPermissions } from '../../lib/permissions'
-import { deskOverviewQuery, roomsQuery } from '../../lib/queries'
+import { bookingSearchQuery, deskOverviewQuery, roomsQuery } from '../../lib/queries'
+import { confirmByLabel } from '../../components/admin/CallGuest'
 import { useStatusChange } from '../../components/admin/StatusChange'
 import type { BookingWithRelations } from '../../lib/types'
 import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
@@ -54,6 +55,8 @@ export function OverviewPage() {
         <Stat icon={DoorOpen} label="In house" value={desk.inHouse} hint={`${desk.departures} departing today`} tone="accent" />
         <Stat icon={TrendingUp} label="Revenue this month" value={moneyTotals(desk.month)} hint="by check-in date" tone="violet" />
       </div>
+
+      <ToConfirm />
 
       {/* Earnings are for owners and managers (Stage 18.3). */}
       {can.canSeeEarnings && <RevenueCard />}
@@ -130,6 +133,23 @@ export function OverviewPage() {
         </div>
       </div>
     </div>
+  )
+}
+
+/** Guests who reserved to pay at the hotel and are waiting for a call; nothing when there are none. */
+function ToConfirm() {
+  const { data } = useQuery(bookingSearchQuery({ filter: 'to_confirm', page: 1, pageSize: 8 }))
+  if (!data?.total) return null
+  const first = data.items.map((b) => b.confirmBy).filter((d): d is string => !!d).sort()[0]
+  return (
+    <Link to="/dashboard/bookings" search={{ show: 'to_confirm' }} className="flex items-center gap-4 rounded-3xl border border-warning bg-warning-soft p-5 transition hover:-translate-y-0.5">
+      <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-surface text-warning"><Phone className="size-5" /></span>
+      <span className="min-w-0 flex-1">
+        <span className="block font-semibold text-strong">{data.total} booking{data.total === 1 ? '' : 's'} to confirm</span>
+        <span className="block text-sm text-text">Call the guest{data.total === 1 ? '' : 's'}, then confirm or release the room{data.total === 1 ? '' : 's'}.{first && <> Next one {confirmByLabel(first)}.</>}</span>
+      </span>
+      <ArrowRight className="size-5 shrink-0 text-text" />
+    </Link>
   )
 }
 

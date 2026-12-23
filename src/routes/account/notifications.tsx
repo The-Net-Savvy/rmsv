@@ -13,6 +13,7 @@ import { cn, moneyExact } from '../../lib/utils'
 import { AccountHeading } from './layout'
 
 const KIND: Record<SentEmailKind, { title: string; icon: LucideIcon; tone: string }> = {
+  booking_received: { title: 'Room reserved', icon: CalendarCheck, tone: 'bg-warning-soft text-warning' },
   booking_confirmed: { title: 'Booking confirmed', icon: CalendarCheck, tone: 'bg-success-soft text-success' },
   booking_cancelled: { title: 'Booking cancelled', icon: CalendarX, tone: 'bg-danger-soft text-danger' },
   refund_processed: { title: 'Refund sent', icon: RotateCcw, tone: 'bg-primary-soft text-primary' },

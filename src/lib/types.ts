@@ -80,6 +80,8 @@ export interface Booking {
   currency?: string
   paymentStatus?: PaymentStatus
   paymentMethod?: PaymentMethod | null
+  /** Reserved online to pay at the hotel: the hotel confirms it by then, or its rooms are released. */
+  confirmBy?: string | null
   notes: string | null
   createdAt: string
   /** Human-friendly reference, e.g. RV-1A2B3C4D (Supabase mode). */
@@ -97,7 +99,8 @@ export interface BookingWithRelations extends Booking {
 
 /** An amount per currency; currencies are never added together (show with moneyTotals). */
 export interface CurrencyAmount { currency: string; amount: number }
-export type BookingFilter = 'upcoming' | 'in_house' | 'past' | 'cancelled' | 'all'
+/** `to_confirm`: reserved without paying (or an old bank transfer), waiting for the desk to call the guest. */
+export type BookingFilter = 'to_confirm' | 'upcoming' | 'in_house' | 'past' | 'cancelled' | 'all'
 export interface BookingSearch {
   /** `scheduled`: a room's stays from today on that aren't cancelled. */
   filter?: BookingFilter | 'scheduled'
@@ -115,7 +118,7 @@ export interface BookingPage {
   page: number
   pageSize: number
   /** How many match on every tab. */
-  counts: { all: number; upcoming: number; inHouse: number; past: number; cancelled: number }
+  counts: { all: number; toConfirm: number; upcoming: number; inHouse: number; past: number; cancelled: number }
   /** What the upcoming and in-house ones are worth. */
   booked: CurrencyAmount[]
   hotels: { id: string; name: string }[]
@@ -229,7 +232,7 @@ export interface Transaction {
   createdAt: string
 }
 
-export type SentEmailKind = 'booking_confirmed' | 'booking_cancelled' | 'refund_processed'
+export type SentEmailKind = 'booking_received' | 'booking_confirmed' | 'booking_cancelled' | 'refund_processed'
 export interface SentEmail {
   id: string
   kind: SentEmailKind
@@ -878,11 +881,14 @@ export interface BookingConfirmation {
   status: 'pending' | 'confirmed' | 'completed' | 'cancelled' | 'failed' | 'expired'
   paymentStatus: PaymentStatus
   paymentMethod: PaymentMethod | null
-  confirmedAt: string
+  /** null (or '' in demo mode) until the hotel confirms it. */
+  confirmedAt: string | null
+  /** While a pay-at-hotel request waits for the hotel's call: when its rooms are released if nobody confirms it. */
+  confirmBy?: string | null
   hotel: {
     id: string; slug: string; name: string; address: string; city: string; country: string; coverImage: string | null
     checkInTime: string | null; checkOutTime: string | null; cancellationPolicy: string
-    /** The hotel's phone, for "Call to confirm" while a bank transfer waits. */
+    /** The hotel's phone, shown while the booking waits for the hotel to confirm it. */
     phone?: string | null
   }
   roomType: { id: string; name: string }
@@ -904,7 +910,8 @@ export interface BookingConfirmation {
   /** true when this was a repeated submit of a booking that was already confirmed. */
   alreadyConfirmed?: boolean
   cancelledAt?: string | null
-  cancelledBy?: 'guest' | 'staff' | null
+  /** 'system': a request nobody confirmed in time. */
+  cancelledBy?: 'guest' | 'staff' | 'system' | null
   /** What cancelling now would mean, from the hotel's policy (times in UTC). */
   cancellation?: CancellationTerms
   refunds?: RefundLine[]
@@ -975,7 +982,7 @@ export type StaffNotificationKind = Exclude<NotificationKind, 'review_published'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
   | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled' | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
-  'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
+  'booking_pending', 'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
   'calendar_clash', 'calendar_failed',
 ]
 

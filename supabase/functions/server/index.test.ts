@@ -256,7 +256,7 @@ Deno.test('pay now validates the request, and says so when Paystack is not set u
   Deno.env.delete('PAYSTACK_ALLOW_UNVERIFIED_DEV')
   const res = await post(good)
   assertEquals(res.status, 503)
-  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Bank transfer.' })
+  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.' })
 })
 
 Deno.test('payment verify validates the reference and the outcome', async () => {
@@ -334,6 +334,17 @@ Deno.test('emails: Resend with a key, logged without; templates name the booking
   if (ok.html.includes('<script>') || !ok.html.includes('&lt;script&gt;')) throw new Error('html is escaped')
   const gone = renderEmail('booking_cancelled', booking, { cancelled_by: 'staff' })
   if (!gone.subject.startsWith('Booking cancelled: RV-1A2B3C4D') || !gone.text.includes('by the hotel')) throw new Error(gone.text)
+  // Reserve now, pay at the hotel: received, not confirmed in time, and the hotel's own email.
+  const waiting = { ...booking, status: 'pending', payment_status: 'unpaid', payment_method: 'pay_at_hotel', hotel: { ...booking.hotel, phone: '+234 1 000 0000' },
+    guest: { name: 'Ann', phone: '0803 123 4567' }, confirm_by: new Date(Date.now() + 2 * 3_600_000).toISOString() }
+  const got = renderEmail('booking_received', waiting, {}, 'https://rooms.test')
+  if (!got.subject.startsWith('Room reserved: RV-1A2B3C4D') || !got.text.includes('will call you on 0803 123 4567') || !got.text.includes('within 2 hours')
+    || !got.text.includes('+234 1 000 0000') || /confirmed/.test(got.subject)) throw new Error(got.text)
+  const late = renderEmail('booking_cancelled', { ...waiting, status: 'cancelled' }, { cancelled_by: 'system', unconfirmed: true })
+  if (!late.subject.startsWith('Booking not confirmed') || !late.text.includes('in time') || !late.text.includes('Nothing was charged')) throw new Error(late.text)
+  const { renderCallGuestEmail } = await import('./index.ts')
+  const desk = renderCallGuestEmail(waiting, 'https://app.rooms.test')
+  if (!desk.text.includes('Call: 0803 123 4567') || !desk.text.includes('https://app.rooms.test/dashboard/bookings') || desk.text.includes('/manage#k=')) throw new Error(desk.text)
   const back = renderEmail('refund_processed', booking, { amount: 277500, currency: 'NGN', refund_reference: 'RVR-0123456789ABCDEF0123' })
   assertEquals(back.subject, 'Refund of ₦277,500.00 for RV-1A2B3C4D')
 })

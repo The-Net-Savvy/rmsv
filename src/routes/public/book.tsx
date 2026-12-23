@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { CalendarDays, Clock, CreditCard, Hotel, Landmark, RotateCcw, ShieldCheck, Users } from 'lucide-react'
+import { CalendarDays, Clock, CreditCard, Hotel, RotateCcw, ShieldCheck, Users } from 'lucide-react'
 import { Button, Card, ErrorNote, Field, Input, Modal, Textarea } from '../../components/ui'
 import { Breadcrumb, LoadingSpinner } from '../../components/shared'
 import { ExtrasPicker, PriceSummary, type ChosenExtras } from '../../components/public/PriceSummary'
@@ -13,9 +13,8 @@ import { openPaystack } from '../../lib/paystack'
 import { holdQuery, paymentModeQuery, roomTypeQuery } from '../../lib/public-queries'
 import { nightsLabel, staySearch, type StaySearch } from '../../lib/search'
 import { toast } from '../../lib/toast'
-import { BankDetails } from '../../components/public/BankTransfer'
 import type { BookingConfirmation, CheckoutGuest, CheckoutRequest, Hold, PaymentMethod, PaymentOutcome, PaymentStart } from '../../lib/types'
-import { cn, fmtDate, moneyExact, nightsBetween } from '../../lib/utils'
+import { cn, fmtDate, moneyExact, nightsBetween, PAY_LATER } from '../../lib/utils'
 
 const routeApi = getRouteApi('/_public/book')
 
@@ -147,13 +146,15 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   const { data: room } = useQuery(roomTypeQuery(hold.roomType.id))
   const { data: payMode, isPending: modePending } = useQuery(paymentModeQuery())
   const onlineWorks = hold.paymentOptions.online && !!payMode
-  // In naira Paystack's window also offers a one-time account number to transfer to (confirmed automatically), so the
-  // hotel's manual bank transfer, which waits for the desk to confirm, is offered only where that isn't available.
+  // In naira Paystack's window also offers a one-time account number to transfer to (confirmed automatically).
   const paystackTransfer = onlineWorks && payMode === 'paystack' && hold.currency === 'NGN'
-  const manualTransfer = hold.paymentOptions.payAtHotel && !paystackTransfer
+  // Nothing is paid, so a reservation to pay at the hotel stays small (Postgres refuses more).
+  const nights = nightsBetween(hold.checkIn, hold.checkOut)
+  const tooMuch = hold.rooms > PAY_LATER.rooms ? `up to ${PAY_LATER.rooms} rooms` : nights > PAY_LATER.nights ? `stays of up to ${PAY_LATER.nights} nights` : null
+  const payLater = hold.paymentOptions.payAtHotel && !tooMuch
   const [method, setMethod] = useState<PaymentMethod | null>(null)
-  // Without a card the guest pays by bank transfer (the hotel's pay-later option): the booking waits for the hotel.
-  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : manualTransfer ? 'bank_transfer' : null)
+  // Pay at the hotel: the rooms are reserved, and the hotel calls the guest to confirm.
+  const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : payLater ? 'pay_at_hotel' : null)
   const [simulated, setSimulated] = useState<PaymentStart | null>(null)
 
   // The form survives a reload (sessionStorage); a signed-in guest starts from their profile.
@@ -169,7 +170,6 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
 
   useEffect(() => { saveDraft(group, { guest, extras, specialRequests: requests }) }, [group, guest, extras, requests])
 
-  const nights = nightsBetween(hold.checkIn, hold.checkOut)
   const stay = { checkIn: hold.checkIn, checkOut: hold.checkOut, rooms: hold.rooms, adults: hold.adults, children: hold.children, childAges: hold.childAges }
   const set = (k: keyof CheckoutGuest) => (e: { target: { value: string } }) => { setGuest((g) => ({ ...g, [k]: e.target.value })); setFailure(null) }
 
@@ -178,7 +178,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
     rememberBooking(group, booking.reference, booking.guest.email)
     const pending = booking.status === 'pending'
     if (alreadyConfirmed) toast.info(`${booking.reference} was already ${pending ? 'reserved' : 'confirmed'} (this was a repeat attempt), so nothing was booked twice`)
-    else if (pending) toast.success(`Reserved: ${booking.reference} at ${booking.hotel.name}. The hotel confirms it once your transfer arrives`)
+    else if (pending) toast.success(`Reserved: ${booking.reference} at ${booking.hotel.name}. The hotel will call you to confirm`)
     else toast.success(booking.paymentStatus === 'paid' ? `Paid and booked: ${booking.reference} at ${booking.hotel.name}` : `Booked: ${booking.reference} at ${booking.hotel.name}`)
     void qc.invalidateQueries({ queryKey: ['public'] })
     onBooked(booking.reference)
@@ -198,7 +198,9 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
     const problem = guestProblem(guest)
     if (problem) return setFailure({ kind: 'input', message: problem })
     if (requests.length > 1000) return setFailure({ kind: 'input', message: 'Special requests can be at most 1000 characters' })
-    if (!chosen) return setFailure({ kind: 'other', message: 'This hotel only takes online payment, and online payment is not available on this site right now.' })
+    if (!chosen) return setFailure({ kind: 'other', message: tooMuch && hold.paymentOptions.payAtHotel
+      ? `Paying at the hotel is for ${tooMuch}. Choose fewer, or call ${hold.hotel.name}.`
+      : 'This hotel only takes online payment, and online payment is not available on this site right now.' })
     setSubmitting(true)
     setFailure(null)
     const req: CheckoutRequest = {
@@ -207,7 +209,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
       specialRequests: requests.trim() || undefined,
     }
     try {
-      if (chosen === 'bank_transfer') {
+      if (chosen === 'pay_at_hotel') {
         const booking = await holdApi.checkout(group, req)
         return finish(booking, !!booking.alreadyConfirmed)
       }
@@ -230,7 +232,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
       onPaying(false)
       setSubmitting(false)
       setFailure({ kind: 'closed', message: outcome === 'closed'
-        ? 'The payment window was closed before paying. Nothing was charged and your rooms are still held: pay now or choose bank transfer.'
+        ? `The payment window was closed before paying. Nothing was charged and your rooms are still held: try again${payLater ? ' or choose Pay at the hotel' : ''}.`
         : 'Paystack has not confirmed this payment yet. If you were charged, the booking confirms itself within a few minutes; otherwise try again.' })
     } catch (err) {
       fail(err)
@@ -277,7 +279,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Full name"><Input value={guest.fullName} onChange={set('fullName')} autoComplete="name" required maxLength={120} /></Field>
-            <Field label="Phone" hint="The hotel calls this number if your plans change."><Input type="tel" value={guest.phone} onChange={set('phone')} autoComplete="tel" required maxLength={40} /></Field>
+            <Field label="Phone" hint={chosen === 'pay_at_hotel' ? 'The hotel calls this number to confirm your booking.' : 'The hotel calls this number if your plans change.'}><Input type="tel" value={guest.phone} onChange={set('phone')} autoComplete="tel" required maxLength={40} /></Field>
             <div className="sm:col-span-2">
               <Field label="Email" hint="Your confirmation goes here. Use it with your reference to open the booking again.">
                 <Input type="email" value={guest.email} onChange={set('email')} autoComplete="email" required maxLength={254} />
@@ -307,13 +309,14 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
                     ? `Paid securely with Paystack in ${hold.currency}: use a card, or choose Bank Transfer to get an account number just for this payment and send it from your bank app. Your booking is confirmed as soon as the money arrives.`
                     : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
             )}
-            {manualTransfer && (
-              <PayOption icon={Landmark} title="Bank transfer" selected={chosen === 'bank_transfer'} disabled={submitting}
-                onSelect={() => { setMethod('bank_transfer'); setFailure(null) }}
-                text={`Transfer the total in ${hold.currency} to ${hold.hotel.name}'s account. Your rooms are reserved, and the hotel confirms the booking once the transfer arrives.`} />
+            {hold.paymentOptions.payAtHotel && (
+              <PayOption icon={Hotel} title="Reserve now, pay at the hotel" selected={chosen === 'pay_at_hotel'} disabled={!payLater || submitting}
+                onSelect={() => { setMethod('pay_at_hotel'); setFailure(null) }}
+                text={tooMuch
+                  ? `Only for ${tooMuch}. For more, ${onlineWorks ? 'pay now or ' : ''}call ${hold.hotel.name}.`
+                  : `Nothing to pay today. ${hold.hotel.name} will call you to confirm, and you pay in ${hold.currency} when you arrive.`} />
             )}
           </div>
-          {chosen === 'bank_transfer' && <BankDetails hotelName={hold.hotel.name} />}
           {!hold.paymentOptions.online && <p className="text-xs text-subtle">{hold.hotel.name} doesn't take online payment{(['NGN', 'GHS', 'ZAR', 'KES', 'USD'].includes(hold.currency)) ? '' : ` (Paystack can't charge ${hold.currency})`}.</p>}
           {policy && <p className="text-sm text-muted"><span className="font-medium text-text">Cancellation: </span>{policy}</p>}
         </Card>
@@ -325,7 +328,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
           </div>
         )}
         <div className="flex flex-wrap gap-3">
-          <Button type="submit" size="lg" loading={submitting} disabled={releasing || !chosen}>{chosen === 'online' ? 'Pay now' : chosen === 'bank_transfer' ? `Reserve room${hold.rooms > 1 ? 's' : ''}` : 'Confirm booking'}</Button>
+          <Button type="submit" size="lg" loading={submitting} disabled={releasing || !chosen}>{chosen === 'online' ? 'Pay now' : chosen === 'pay_at_hotel' ? `Reserve room${hold.rooms > 1 ? 's' : ''}` : 'Confirm booking'}</Button>
           <Button type="button" size="lg" variant="outline" loading={releasing} disabled={submitting} onClick={() => void chooseOtherDates()}>Choose other dates</Button>
         </div>
       </div>
