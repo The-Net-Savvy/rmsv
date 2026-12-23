@@ -255,7 +255,18 @@ check('PATCH /admin/rooms/:id refuses unknown fields', isErr(r, 400, /Unknown fi
 r = await call(`/admin/rooms/${room.id}`, { method: 'PATCH', token: adminToken, json: { status: 'closed' } })
 check('PATCH /admin/rooms/:id with a bad status → 400', isErr(r, 400, /available, maintenance/), show(r))
 
+const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
+const rest = (path, init = {}) => fetch(`${API_URL}/rest/v1/${path}`, { ...init,
+  headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json', ...(init.headers ?? {}) } })
+
 // --- staff: bookings ---------------------------------------------------------------------------
+// Sample stays are checked out once their dates pass, so make a confirmed one when none is left. Its client id has the
+// test prefix, which the clean-ups below remove.
+if (!(await listAll('/admin/bookings/search', adminToken)).json.items?.some((b) => b.status === 'confirmed')) {
+  r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { roomId: room.id, checkIn: day(480), checkOut: day(482), adults: 1, guestName: 'Api Tester', guestEmail: 'api.tester@example.com' } })
+  check('fixture: a confirmed desk booking', r.status === 201, show(r))
+  await rest(`bookings?reference=eq.${r.json.reference}`, { method: 'PATCH', body: JSON.stringify({ client_id: 'apitest-confirmed' }) })
+}
 r = await listAll('/admin/bookings/search', guestToken)
 check('POST /admin/bookings/search as a guest → 403', isErr(r, 403), show(r))
 r = await listAll('/admin/bookings/search', adminToken)
@@ -461,7 +472,6 @@ r = await call(`/admin/amenities/${am.id}`, { method: 'DELETE', token: adminToke
 check('DELETE amenity → 204', r.status === 204, show(r))
 
 // --- Stage 6: public browsing ----------------------------------------------------------------
-const day = (n) => new Date(Date.now() + n * 864e5).toISOString().slice(0, 10)
 const stayQ = `checkIn=${day(100)}&checkOut=${day(103)}`
 r = await call(`/hotels?${stayQ}&adults=2`)
 check('GET /hotels with a stay → hotels with availableRooms', r.status === 200 && r.json.total >= 1 && r.json.items.every((h) => h.availableRooms >= 1), show(r))
@@ -579,8 +589,6 @@ await call(`/admin/hotels/${harbour.id}/settings`, { method: 'PATCH', token: adm
   infantFee: before7.infantFee, childFee: before7.childFee, teenFee: before7.teenFee, taxRate: before7.taxRate, taxLabel: before7.taxLabel } })
 // --- Stage 8: time-limited holds ----------------------------------------------------------------
 const C1 = 'apitest-browser-one', C2 = 'apitest-browser-two', C3 = 'apitest-browser-three'
-const rest = (path, init = {}) => fetch(`${API_URL}/rest/v1/${path}`, { ...init,
-  headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'content-type': 'application/json', ...(init.headers ?? {}) } })
 const harbourDetail = (from, to) => call(`/hotels/harbour-house-valletta?checkIn=${day(from)}&checkOut=${day(to)}`)
 const classic = (await harbourDetail(200, 202)).json.roomTypes.reduce((a, b) => (b.roomCount > a.roomCount ? b : a))
 const holdBody = (from, to, rooms, clientId, extra = {}) => ({ roomTypeId: classic.id, checkIn: day(from), checkOut: day(to), rooms, adults: rooms, clientId, ...extra })
@@ -690,8 +698,8 @@ check('a short phone number → 400 naming the phone', isErr(r, 400, /phone/), s
 const extras9 = perStay ? [{ serviceId: perStay.id, quantity: 1 }] : []
 r = await call(`/holds/${ck.holdGroup}/checkout`, { method: 'POST', json: { clientId: CK, guest: guestBody, services: extras9, specialRequests: 'Quiet room please' } })
 const conf9 = r.json
-check('POST /holds/:group/checkout → 201 confirmed, pay at the hotel', r.status === 201 && conf9.status === 'confirmed' && conf9.rooms === 2
-  && conf9.paymentMethod === 'pay_at_hotel' && conf9.paymentStatus === 'unpaid' && conf9.alreadyConfirmed === false
+check('POST /holds/:group/checkout → 201, waiting for the bank transfer', r.status === 201 && conf9.status === 'pending' && conf9.rooms === 2
+  && conf9.paymentMethod === 'bank_transfer' && conf9.paymentStatus === 'unpaid' && conf9.alreadyConfirmed === false
   && conf9.guest.email === 'api.tester@example.com' && conf9.specialRequests === 'Quiet room please', show(r))
 const q9 = await call(`/quote?roomTypeId=${classic.id}&checkIn=${day(260)}&checkOut=${day(262)}&rooms=2&adults=2&children=1&ages=7${perStay ? `&services=${perStay.id}:1` : ''}`)
 check('the booked total matches the quote', Math.abs(Number(conf9.total) - Number(q9.json.total)) <= 0.02 && Number(conf9.servicesTotal) === Number(q9.json.servicesTotal),
@@ -708,7 +716,7 @@ r = await call(`/holds/${ck.holdGroup}?clientId=${CK}`)
 check('a confirmed hold is no longer a live hold → 410', r.status === 410, show(r))
 r = await listAll('/admin/bookings/search', adminToken)
 const desk9 = r.json.items?.filter((b) => conf9.references.includes(b.reference)) ?? []
-check('the desk lists online bookings as confirmed with the guest', desk9.length === 2 && desk9.every((b) => b.status === 'confirmed' && b.guest.fullName === 'Api Tester'), show(r))
+check('the desk lists them as pending with the guest', desk9.length === 2 && desk9.every((b) => b.status === 'pending' && b.guest.fullName === 'Api Tester'), show(r))
 
 r = await call('/holds', { method: 'POST', token: guestToken, json: holdBody(270, 271, 1, 'apitest-guest-ck') })
 const gk = r.json
@@ -1747,6 +1755,7 @@ if (SERVICE_KEY) {
     check('ical an owner sees their own room\'s calendars', r.status === 200 && Array.isArray(r.json.feeds), show(r))
     r = await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: t184 })
     check("ical another organization's owner can't see a room's calendars → 404", isErr(r, 404), show(r))
+    const icalHadLink = !!(await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: adminToken })).json.link
     r = await call(`/admin/rooms/${icalRoom}/calendar-link`, { method: 'POST', token: adminToken, json: {} })
     const icalToken = r.json?.link?.token
     check('ical POST calendar-link makes the room its link', r.status === 201 && /^[0-9a-f]{64}$/.test(icalToken), show(r).slice(0, 40))
@@ -1772,6 +1781,7 @@ if (SERVICE_KEY) {
     r = await call(`/admin/calendar-feeds/${icalFeed?.id}`, { method: 'DELETE', token: adminToken })
     const icalAfter = await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: adminToken })
     check('ical … and removing it takes its dates away', r.status === 200 && !icalAfter.json.events.some((e) => e.feedId === icalFeed?.id), show(r))
+    if (!icalHadLink) await rest(`room_calendar_links?room_id=eq.${icalRoom}`, { method: 'DELETE' })
     // --- Demo calls: the owner asks, the super admin schedules ---
     const demoBody = { organizationId: org1810, name: 'Ada Owner', phone: '+234 803 000 0000', preferredTimes: 'Weekdays after 2pm, Lagos time', notes: 'Payments' }
     r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })
@@ -1850,7 +1860,8 @@ if (SERVICE_KEY) {
     // --- Stage 18.6: property addresses and single-tenant hosting ---
     r = await call('/site/harbour-house-valletta')
     check('18.6 GET /site: a live property opens its booking site', r.status === 200 && r.json.status === 'active' && r.json.name === 'Harbour House Valletta'
-      && Object.keys(r.json).sort().join() === 'locked,name,slug,status' && r.json.locked === false, show(r))
+      && Object.keys(r.json).sort().join() === 'brandColor,brandColorDark,locked,logoUrl,name,properties,slug,status' && r.json.locked === false
+      && r.json.properties.every((p) => Object.keys(p).sort().join() === 'logoUrl,name,slug'), show(r))
     r = await call(`/site/${slug184}`)
     check('18.6 … the new (submitted, not approved) property is "coming soon"', r.status === 200 && r.json.status === 'pending' && r.json.name === 'Apitest Sunrise Lekki', show(r))
     r = await call(`/site/apitest-nobody-${stamp184}`)
