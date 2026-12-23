@@ -881,6 +881,10 @@ if (SERVICE_KEY) {
   r = await call(`/holds/${r.json.holdGroup}/checkout`, { method: 'POST', json: { clientId: 'apitest-manage-1', guest: guestBody } })
   const m187 = r.json
   check('18.7 fixture: a guest books without an account', r.status === 201 || r.status === 200, show(r))
+  // Without a card the booking waits for its bank transfer: only the desk's confirmation sends the email with the link.
+  const b187 = await (await rest(`bookings?reference=eq.${m187.reference}&select=id`)).json()
+  r = await call(`/admin/bookings/${b187[0]?.id}`, { method: 'PATCH', token: adminToken, json: { status: 'confirmed' } })
+  check('18.7 fixture: the desk confirms the transfer', r.status === 200, show(r))
   await call('/admin/outbox/run', { method: 'POST', token: adminToken, json: {} })
   const sent187 = await (await rest(`booking_links?booking_reference=eq.${m187.reference}&select=token_hash,expires_at`)).json()
   check('18.7 sending the confirmation email issued a manage link (stored as a hash)', Array.isArray(sent187) && sent187.length >= 1
@@ -1189,7 +1193,7 @@ if (SERVICE_KEY) {
   r = await call('/admin/notification-settings', { token: adminToken })
   const self13 = r.json.staff?.find((a) => a.id === adminId13) ?? r.json.staff?.[0]
   check('GET /admin/notification-settings: the main admin sees the staff × event grid (all on by default)', r.status === 200 && r.json.canEdit === true
-    && r.json.kinds.length === 8 && r.json.kinds.includes('enquiry_received') && self13 && Object.values(self13.events).every((v) => v === true), show(r))
+    && r.json.kinds.length === 10 && r.json.kinds.includes('enquiry_received') && self13 && Object.values(self13.events).every((v) => v === true), show(r))
   r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'review_published', enabled: false } })
   check('… guest-only events cannot be set for staff → 400', isErr(r, 400, /"kind"/), show(r))
   r = await call('/admin/notification-settings', { method: 'PUT', token: adminToken, json: { adminId: self13.id, kind: 'booking_cancelled', enabled: false } })
@@ -1736,7 +1740,11 @@ if (SERVICE_KEY) {
       check('billing … unpaid yet → 202 pending', r.status === 202, show(r))
     }
     // --- Calendar sync (iCal) ---
-    const icalRoom = (await call('/admin/rooms', { token: adminToken })).json.items[0].id
+    // The owner also has a second property by now, so the other organization's room is taken from Harbour House by id.
+    const icalRoom = (await (await rest(`rooms?hotel_id=eq.${harbour.id}&select=id&order=room_number&limit=1`)).json())[0].id
+    const icalOwn = (await call('/admin/rooms', { token: t184 })).json.items?.[0]?.id
+    r = await call(`/admin/rooms/${icalOwn}/calendar-sync`, { token: t184 })
+    check('ical an owner sees their own room\'s calendars', r.status === 200 && Array.isArray(r.json.feeds), show(r))
     r = await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: t184 })
     check("ical another organization's owner can't see a room's calendars → 404", isErr(r, 404), show(r))
     r = await call(`/admin/rooms/${icalRoom}/calendar-link`, { method: 'POST', token: adminToken, json: {} })
@@ -1755,7 +1763,12 @@ if (SERVICE_KEY) {
     const icalFeed = r.json?.feeds?.find((f) => f.name === 'Apitest')
     check('ical a real calendar is read and its dates close the room', r.status === 201 && !!icalFeed?.lastSyncedAt && r.json.events.some((e) => e.feedId === icalFeed.id), show(r))
     r = await call(`/admin/calendar-feeds/${icalFeed?.id}/sync`, { method: 'POST', token: adminToken })
-    check('ical … read again by hand, then not twice in a minute → 429', r.status === 200 && isErr(await call(`/admin/calendar-feeds/${icalFeed?.id}/sync`, { method: 'POST', token: adminToken }), 429), show(r))
+    check('ical … just read, so not again within a minute → 429', isErr(r, 429), show(r))
+    await rest(`calendar_feeds?id=eq.${icalFeed?.id}`, { method: 'PATCH', body: JSON.stringify({ last_tried_at: new Date(Date.now() - 600_000).toISOString() }) })
+    r = await call(`/admin/calendar-feeds/${icalFeed?.id}/sync`, { method: 'POST', token: t184 })
+    check("ical … another organization's owner can't read it → 404", isErr(r, 404), show(r))
+    r = await call(`/admin/calendar-feeds/${icalFeed?.id}/sync`, { method: 'POST', token: adminToken })
+    check('ical … later, read by hand', r.status === 200 && r.json.feeds.some((f) => f.id === icalFeed?.id && !f.lastError), show(r))
     r = await call(`/admin/calendar-feeds/${icalFeed?.id}`, { method: 'DELETE', token: adminToken })
     const icalAfter = await call(`/admin/rooms/${icalRoom}/calendar-sync`, { token: adminToken })
     check('ical … and removing it takes its dates away', r.status === 200 && !icalAfter.json.events.some((e) => e.feedId === icalFeed?.id), show(r))
