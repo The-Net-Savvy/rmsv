@@ -966,6 +966,7 @@ export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'bookin
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
   | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'
   | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'
+  | 'calendar_clash' | 'calendar_failed'
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
  * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
  * aren't switchable. */
@@ -975,6 +976,7 @@ export type StaffNotificationKind = Exclude<NotificationKind, 'review_published'
   | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled' | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
+  'calendar_clash', 'calendar_failed',
 ]
 
 /** One in-app notification. Written only by the server (database triggers) or the demo backend. */
@@ -1067,9 +1069,22 @@ export interface DeskBookingInput {
   userId?: string | null
   specialRequests?: string | null
 }
-export type NightState = 'free' | 'booked' | 'held' | 'blocked' | 'maintenance' | 'off'
+export type NightState = 'free' | 'booked' | 'held' | 'blocked' | 'external' | 'maintenance' | 'off'
 export interface RoomNight { date: string; state: NightState; reference?: string; bookingId?: string; guestName?: string | null; blockId?: string; reason?: string }
 export interface RoomBlock { id: string; startsOn: string; endsOn: string; reason: string; createdAt: string }
+/** Calendar sync (iCal): nights taken on another site, as its calendar gives them. `endsOn` is the check-out day. */
+export interface OutsideDates {
+  id: string; feedId: string; startsOn: string; endsOn: string; kind: 'reserved' | 'closed'
+  /** One of our own bookings on the same nights: a possible double booking. */
+  clash: { bookingId: string; reference: string; checkIn: string; checkOut: string } | null
+}
+export interface CalendarFeed { id: string; name: string; host: string; lastSyncedAt: string | null; failingSince: string | null; lastError: string | null }
+export interface CalendarSync {
+  /** The room's own link for other sites; null until it is made, or for staff who can't share it. */
+  link: { token: string; createdAt: string; lastReadAt: string | null } | null
+  feeds: CalendarFeed[]
+  events: OutsideDates[]
+}
 export interface RoomCalendar { from: string; to: string; nights: RoomNight[]; blocks: RoomBlock[] }
 export interface RoomTypeInput {
   name: string

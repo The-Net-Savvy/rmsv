@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.17'
+export const VERSION = '0.18.18'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -162,6 +162,8 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVG01':
     case 'RVG02':
     case 'RVG03': return new ApiError(409, err.message ?? 'That plan can\'t be paid for online')
+    // Calendar sync: a room already follows 5 calendars.
+    case 'RVI01': return new ApiError(409, err.message ?? 'This room follows too many calendars')
     case 'RVG04': return new ApiError(429, err.message ?? 'Too many payment attempts: wait a while and try again')
     case 'RVD02': return new ApiError(409, err.message ?? 'That demo request has already moved on')
     case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
@@ -2104,8 +2106,9 @@ async function runScheduledJobs() {
   // Billing: renewal reminders (ending soon, run out, paused). Safe to run twice: each email and note is deduplicated.
   const subscriptions = await step('subscriptions', async () => must(await admin.rpc('sweep_subscriptions', { p_limit: 50 }), 'subscriptions'))
   const pastStays = await step('past stays', () => completePastStays(true))
+  const calendars = await step('calendars', () => syncCalendars())
   const emails = await step('emails', () => sendQueuedEmails(50))
-  return { result: { refunds, expiredHolds, trials, subscriptions, pastStays, emails }, error: errors.length ? errors.join('; ') : null }
+  return { result: { refunds, expiredHolds, trials, subscriptions, pastStays, calendars, emails }, error: errors.length ? errors.join('; ') : null }
 }
 
 /**
@@ -3207,22 +3210,26 @@ app.get('/admin/rooms/:id/calendar', async (c) => {
   const room = must(await db.from('rooms').select('id, status, reopens_on, is_active').eq('id', id).maybeSingle(), 'room') as
     { status: string; reopens_on: string | null; is_active: boolean } | null
   if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
-  const [bookings, blocks] = await Promise.all([
+  const [bookings, blocks, outside] = await Promise.all([
     db.from('bookings').select('id, reference, check_in, check_out, status_id, hold_expires_at, guest_name')
       .eq('room_id', id).in('status_id', [1, 2, 3]).lt('check_in', to).gt('check_out', from),
     db.from('room_blocks').select('id, starts_on, ends_on, reason, created_at').eq('room_id', id).order('starts_on'),
+    db.from('calendar_events').select('starts_on, ends_on, feed:calendar_feeds(name)').eq('room_id', id).lt('starts_on', to).gt('ends_on', from),
   ])
   const now = Date.now()
   const live = (must(bookings, 'bookings') as { id: string; reference: string; check_in: string; check_out: string; status_id: number; hold_expires_at: string | null; guest_name: string | null }[])
     .filter((b) => b.status_id !== 1 || !b.hold_expires_at || Date.parse(b.hold_expires_at) > now)
   const blockRows = must(blocks, 'room blocks') as { id: string; starts_on: string; ends_on: string; reason: string }[]
+  const outsideRows = must(outside, 'dates booked elsewhere') as unknown as { starts_on: string; ends_on: string; feed: { name: string } | null }[]
   const nights: Row[] = []
   for (let d = from; d < to; d = isoPlusDays(d, 1)) {
+    const o = outsideRows.find((x) => x.starts_on <= d && d < x.ends_on)
     const b = live.find((x) => x.check_in <= d && d < x.check_out)
     const k = blockRows.find((x) => x.starts_on <= d && d < x.ends_on)
     const closed = room.status === 'maintenance' && (!room.reopens_on || d < room.reopens_on)
     nights.push(b ? { date: d, state: b.status_id === 1 ? 'held' : 'booked', reference: b.reference, booking_id: b.id, guest_name: b.guest_name }
       : k ? { date: d, state: 'blocked', block_id: k.id, reason: k.reason }
+      : o ? { date: d, state: 'external', reason: o.feed?.name ?? '' }
       : closed ? { date: d, state: 'maintenance' }
       : { date: d, state: room.is_active ? 'free' : 'off' })
   }
@@ -3256,6 +3263,276 @@ app.delete('/admin/room-blocks/:id', async (c) => {
   return c.json(keysToCamel({ removed: id }))
 })
 
+// Calendar sync (iCal) ---------------------------------------------------------------------------
+// In: staff paste a room's .ics link from Airbnb, Booking.com…; the scheduled jobs read it and Postgres swaps the
+// dates (apply_calendar_import). Out: /calendar/<token>.ics gives the nights sold or blocked here, dates only.
+
+const CALENDAR_MAX_BYTES = 2_000_000
+const CALENDAR_MAX_EVENTS = 2000
+
+/** Why a calendar can't be used, in words staff can act on. */
+export class CalendarError extends Error {}
+export interface CalendarDates { starts_on: string; ends_on: string; kind: 'reserved' | 'closed' }
+
+/**
+ * The dates in an .ics file. Names and descriptions are dropped: only whether the site calls it a reservation or
+ * just closed. Anything unclear blocks more rather than less, and a cut-off file is an error, never "no bookings".
+ */
+export function parseCalendar(text: string, today = todayISO()): CalendarDates[] {
+  const lines = text.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n').replace(/\n[ \t]/g, '').split('\n').map((l) => l.trimEnd()).filter(Boolean)
+  if (lines[0]?.toUpperCase() !== 'BEGIN:VCALENDAR') throw new CalendarError("That link isn't a calendar: copy the one ending in .ics from the site's calendar export")
+  if (lines[lines.length - 1]!.toUpperCase() !== 'END:VCALENDAR') throw new CalendarError('The calendar came through incomplete')
+  const day = (v: string) => {
+    const m = /^(\d{4})(\d{2})(\d{2})(?:T(\d{2})\d{4}Z?)?$/.exec(v.trim())
+    const iso = m && `${m[1]}-${m[2]}-${m[3]}`
+    if (!m || !iso || Number.isNaN(Date.parse(`${iso}T00:00:00Z`)) || new Date(`${iso}T00:00:00Z`).toISOString().slice(0, 10) !== iso) {
+      throw new CalendarError('The calendar has a date that makes no sense')
+    }
+    return { iso, hour: m[4] === undefined ? null : Number(m[4]) }
+  }
+  const out: CalendarDates[] = []
+  const horizon = isoPlusDays(today, 730)
+  let ev: Record<string, string> | null = null
+  let nested = 0 // a VALARM inside an event has its own properties
+  for (const line of lines) {
+    const colon = /^([^:"]|"[^"]*")*:/.exec(line)?.[0].length
+    if (!colon) continue
+    const name = line.slice(0, colon - 1).split(';')[0]!.toUpperCase()
+    const value = line.slice(colon)
+    if (name === 'BEGIN') {
+      if (ev) nested++
+      else if (value.toUpperCase() === 'VEVENT') ev = {}
+      continue
+    }
+    if (name !== 'END') { if (ev && !nested) ev[name] ??= value; continue }
+    if (nested) { nested--; continue }
+    if (!ev) continue
+    const e: Record<string, string> = ev
+    ev = null
+    if (e.STATUS?.toUpperCase() === 'CANCELLED' || e.TRANSP?.toUpperCase() === 'TRANSPARENT') continue
+    if (e.RRULE || e.RDATE) throw new CalendarError("The calendar has repeating events, which can't be read: use a calendar with single bookings")
+    if (!e.DTSTART) throw new CalendarError('The calendar has an event without a start date')
+    const start = day(e.DTSTART)
+    let end = isoPlusDays(start.iso, 1)
+    const days = /^P(?:(\d{1,3})W)?(?:(\d{1,4})D)?/.exec(e.DURATION ?? '')
+    if (e.DTEND) {
+      const d = day(e.DTEND)
+      // A timed event ending in the evening takes that night too (late evening UTC is already the next day in Lagos).
+      end = d.hour !== null && d.hour >= 18 ? isoPlusDays(d.iso, 1) : d.iso
+    } else if (days) end = isoPlusDays(start.iso, Number(days[1] ?? 0) * 7 + Number(days[2] ?? 0))
+    if (end <= start.iso) end = isoPlusDays(start.iso, 1)
+    if (end <= today || start.iso >= horizon) continue
+    const closed = /not available|unavailable|closed|blocked/i.test(e.SUMMARY ?? '')
+    out.push({ starts_on: start.iso, ends_on: end > horizon ? horizon : end, kind: closed ? 'closed' : 'reserved' })
+    if (out.length > CALENDAR_MAX_EVENTS) throw new CalendarError('The calendar has too many events to be one room')
+  }
+  return out
+}
+
+const PRIVATE_IP = /^(0|10|127)\.|^169\.254\.|^172\.(1[6-9]|2\d|3[01])\.|^192\.168\.|^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\.|^::1?$|^f[cde]|^::ffff:/i
+
+/** The address to read: https on a public site by name. Never an IP, a port, a login or a private network. */
+export function calendarUrl(raw: string): URL {
+  let url: URL
+  try { url = new URL(raw.trim().replace(/^webcals?:\/\//i, 'https://')) } catch { throw new CalendarError('That is not a link: paste the whole address, starting with https://') }
+  if (url.protocol !== 'https:') throw new CalendarError('The calendar link must start with https://')
+  const host = url.hostname.toLowerCase()
+  if (url.username || url.password || url.port || !/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]([a-z0-9-]*[a-z0-9])$/.test(host)
+    || /\.(local|localhost|internal|intranet|lan|home|corp|test|invalid|arpa)$/.test(host)) {
+    throw new CalendarError("That address can't be read: use the calendar link from the booking site")
+  }
+  if (host === new URL(SUPABASE_URL).hostname || url.pathname.includes('/functions/v1/server/')) {
+    throw new CalendarError("That is this room's own Roomsville link: paste it on the other site, and that site's link here")
+  }
+  url.hash = ''
+  return url
+}
+
+/** Does the name lead to a private network? Where the runtime has no DNS lookup, the address rules above stand alone. */
+async function leadsInside(host: string): Promise<boolean> {
+  const look = async (type: 'A' | 'AAAA') => { try { return await Deno.resolveDns(host, type) } catch { return [] } }
+  return (await Promise.all([look('A'), look('AAAA')])).flat().some((ip) => PRIVATE_IP.test(ip))
+}
+
+/** Read a calendar link. Redirects are followed by hand so each address gets the same checks. */
+export async function readCalendar(raw: string): Promise<CalendarDates[]> {
+  const signal = AbortSignal.timeout(10_000)
+  try {
+    let url = calendarUrl(raw)
+    for (let hop = 0; hop < 4; hop++) {
+      if (await leadsInside(url.hostname)) throw new CalendarError("That address can't be read: use the calendar link from the booking site")
+      const res = await fetch(url, { redirect: 'manual', signal, headers: { Accept: 'text/calendar, text/plain;q=0.8, */*;q=0.5', 'User-Agent': 'Roomsville-Calendar/1.0' } })
+      if (res.status >= 300 && res.status < 400) {
+        const to = res.headers.get('location')
+        await res.body?.cancel()
+        if (!to) break
+        url = calendarUrl(new URL(to, url).href)
+        continue
+      }
+      if (!res.ok) {
+        await res.body?.cancel()
+        throw new CalendarError([400, 401, 403, 404, 410].includes(res.status)
+          ? `The other site no longer accepts this link (${res.status}): copy a new one from it`
+          : `The other site answered with an error (${res.status})`)
+      }
+      const chunks: Uint8Array[] = []
+      let size = 0
+      for await (const chunk of res.body ?? []) {
+        size += chunk.length
+        if (size > CALENDAR_MAX_BYTES) throw new CalendarError('The calendar is too big to be one room')
+        chunks.push(chunk)
+      }
+      return parseCalendar(await new Blob(chunks as BlobPart[]).text())
+    }
+    throw new CalendarError('The calendar link keeps redirecting')
+  } catch (e) {
+    if (e instanceof CalendarError) throw e
+    throw new CalendarError(signal.aborted ? 'The other site took too long to answer' : "The other site couldn't be reached")
+  }
+}
+
+interface CalendarImport { events: number | null; clashes: number }
+/** Save what a read found, or why it failed. Service role: only the server writes imported dates. */
+async function importCalendar(id: string, read: Promise<CalendarDates[]>): Promise<string | null> {
+  let events: CalendarDates[] | null = null
+  let error: string | null = null
+  try { events = await read } catch (e) {
+    if (!(e instanceof CalendarError)) throw e
+    error = e.message
+  }
+  must(await admin.rpc('apply_calendar_import', { p_feed: id, p_events: events, p_error: error }), 'calendar') as unknown as CalendarImport | null
+  return error
+}
+
+/** Read every feed whose turn it is, eight at a time. Service role: the job acts for no one. */
+async function syncCalendars(limit = 40) {
+  const feeds = must(await admin.rpc('claim_calendar_feeds', { p_limit: limit }), 'calendars') as unknown as { id: string; url: string }[]
+  let failed = 0
+  const queue = [...feeds]
+  await Promise.all(Array.from({ length: Math.min(8, queue.length) }, async () => {
+    for (let f = queue.shift(); f; f = queue.shift()) {
+      // One feed's trouble (even a database error) must not stop the rest.
+      const error = await importCalendar(f.id, readCalendar(f.url)).catch((e) => { console.error('Calendar import failed', e); return 'failed' })
+      if (error) failed++
+    }
+  }))
+  return { read: feeds.length, failed }
+}
+
+const CALENDAR_SITES: [RegExp, string][] = [
+  [/(^|\.)airbnb\./, 'Airbnb'], [/(^|\.)booking\.com$/, 'Booking.com'], [/(^|\.)(vrbo|homeaway)\./, 'Vrbo'], [/(^|\.)expedia\./, 'Expedia'],
+  [/(^|\.)agoda\./, 'Agoda'], [/(^|\.)tripadvisor\./, 'Tripadvisor'], [/(^|\.)google\.com$/, 'Google Calendar'],
+]
+export const calendarSiteName = (host: string) => CALENDAR_SITES.find(([re]) => re.test(host))?.[1] ?? host.replace(/^www\./, '').slice(0, 40)
+
+async function calendarSync(db: SupabaseClient, roomId: string) {
+  return keysToCamel(must(await db.rpc('room_calendar_sync', { p_room: roomId }), 'room') as Json)
+}
+function roomParam(c: Context) {
+  const id = c.req.param('id') ?? ''
+  if (!UUID.test(id)) throw new ApiError(400, 'Id must be a UUID')
+  return id
+}
+
+app.get('/admin/rooms/:id/calendar-sync', async (c) => {
+  const id = roomParam(c)
+  const { db } = await requireStaff(c)
+  return c.json(await calendarSync(db, id))
+})
+
+/** The room's own link for other sites: { renew: true } replaces it, and the old one stops working. */
+app.post('/admin/rooms/:id/calendar-link', async (c) => {
+  const id = roomParam(c)
+  const { db } = await requireEditor(c)
+  const body = await jsonBody(c)
+  onlyFields(body, ['renew'])
+  if (body.renew !== undefined && typeof body.renew !== 'boolean') throw new ApiError(400, '"renew" must be true or false')
+  must(await db.rpc('room_calendar_link', { p_room: id, p_renew: body.renew === true }), 'room')
+  return c.json(await calendarSync(db, id), 201)
+})
+
+app.post('/admin/rooms/:id/calendar-feeds', async (c) => {
+  const id = roomParam(c)
+  const { db, user, role } = await requireEditor(c)
+  const body = await readFields(c, { url: { kind: 'text', max: 2000, min: 1 }, name: { kind: 'text', max: 40, nullable: true } }, ['url'])
+  const room = must(await db.from('rooms').select('hotel_id').eq('id', id).maybeSingle(), 'room') as { hotel_id: string } | null
+  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  // Before reading anything: only someone who may add it gets the server to open a link.
+  await requireManagedHotel(db, user.id, role, room.hotel_id, { edit: true })
+  let url: URL, events: CalendarDates[]
+  try {
+    url = calendarUrl(body.url as string)
+    events = await readCalendar(url.href)
+  } catch (e) {
+    if (e instanceof CalendarError) throw new ApiError(422, e.message)
+    throw e
+  }
+  // As the caller (RLS). The link can't be selected back, so ask for the id only.
+  const res = await db.from('calendar_feeds').insert({ hotel_id: room.hotel_id, room_id: id, name: body.name || calendarSiteName(url.hostname), url: url.href })
+    .select('id').single()
+  if (res.error?.code === '23505') throw new ApiError(409, 'This room already follows that calendar')
+  await importCalendar((must(res, 'calendar') as { id: string }).id, Promise.resolve(events))
+  return c.json(await calendarSync(db, id), 201)
+})
+
+/** Read one feed now instead of waiting for the next run (at most once a minute). */
+app.post('/admin/calendar-feeds/:id/sync', async (c) => {
+  const id = roomParam(c)
+  const { db } = await requireEditor(c)
+  const feed = must(await db.from('calendar_feeds').select('room_id, hotel_id').eq('id', id).maybeSingle(), 'calendar') as { room_id: string } | null
+  if (!feed) throw new ApiError(404, 'Calendar not found (it may have been removed)')
+  const due = must(await admin.rpc('claim_calendar_feeds', { p_limit: 1, p_feed: id }), 'calendar') as unknown as { id: string; url: string }[]
+  if (!due.length) throw new ApiError(429, 'This calendar was read less than a minute ago: try again shortly')
+  await importCalendar(id, readCalendar(due[0]!.url))
+  return c.json(await calendarSync(db, feed.room_id))
+})
+
+app.delete('/admin/calendar-feeds/:id', async (c) => {
+  const id = roomParam(c)
+  const { db } = await requireEditor(c)
+  const gone = must(await db.from('calendar_feeds').delete().eq('id', id).select('id'), 'calendar') as { id: string }[]
+  if (!gone.length) throw new ApiError(404, 'Calendar not found (or it belongs to a hotel you do not manage)')
+  return c.json(keysToCamel({ removed: id }))
+})
+
+export interface CalendarExport { hotel: string; room: string; events: { id: string; kind: 'reserved' | 'closed'; starts_on: string; ends_on: string }[] }
+/** The .ics file other sites read: CRLF lines, at most 75 bytes each, dates only. */
+export function renderCalendar(x: CalendarExport, now = new Date()): string {
+  const text = (s: string) => s.replace(/[\\;,]/g, '\\$&').replace(/[\r\n]+/g, ' ')
+  const date = (iso: string) => iso.replaceAll('-', '')
+  const stamp = now.toISOString().replace(/[-:]|\.\d{3}/g, '')
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Roomsville//Calendar sync//EN', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+    `X-WR-CALNAME:${text(`${x.hotel} – room ${x.room}`)}`,
+    ...x.events.flatMap((e) => ['BEGIN:VEVENT', `UID:${e.id}@roomsville.com`, `DTSTAMP:${stamp}`, `DTSTART;VALUE=DATE:${date(e.starts_on)}`,
+      `DTEND;VALUE=DATE:${date(e.ends_on)}`, `SUMMARY:${e.kind === 'reserved' ? 'Reserved' : 'Not available'}`, 'END:VEVENT']),
+    'END:VCALENDAR']
+  const bytes = new TextEncoder()
+  const fold = (line: string) => {
+    let out = '', width = 0
+    for (const ch of line) {
+      const w = bytes.encode(ch).length
+      if (width + w > 74) { out += '\r\n '; width = 1 }
+      out += ch
+      width += w
+    }
+    return out
+  }
+  return lines.map(fold).join('\r\n') + '\r\n'
+}
+
+/**
+ * What Airbnb, Booking.com… read. No session: the token in the address is the key, as calendar sites need, and it
+ * opens dates only (no guest, price or reference). Service role: the caller has no account.
+ */
+app.get('/calendar/:file', async (c) => {
+  const token = /^([0-9a-f]{64})(?:\.ics)?$/.exec(c.req.param('file'))?.[1]
+  const data = token ? must(await admin.rpc('room_calendar_export', { p_token: token }), 'calendar') as unknown as CalendarExport | null : null
+  if (!data) throw new ApiError(404, 'This calendar link is not valid any more: copy the current one from the room in Roomsville')
+  return c.body(renderCalendar(data), 200, {
+    'Content-Type': 'text/calendar; charset=utf-8', 'Content-Disposition': 'inline; filename="roomsville.ics"', 'Cache-Control': 'no-store',
+  })
+})
+
 // Guests ----------------------------------------------------------------------------------------
 
 /** Staff correct a registered guest's name, phone and address (never the email: it is their login). */
@@ -3281,9 +3558,9 @@ app.patch('/admin/guests/:id', async (c) => {
 
 export const NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
   'refund_processed', 'refund_failed', 'review_pending', 'review_published', 'review_hidden', 'enquiry_received',
-  'property_submitted'] as const
+  'property_submitted', 'calendar_clash', 'calendar_failed'] as const
 export const STAFF_NOTIFICATION_KINDS = ['booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired',
-  'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received'] as const
+  'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received', 'calendar_clash', 'calendar_failed'] as const
 type StaffKind = typeof STAFF_NOTIFICATION_KINDS[number]
 
 const NOTIFICATION_SELECT = 'id, recipient, kind, hotel_id, booking_reference, title, body, link, source, metadata, read_at, created_at'

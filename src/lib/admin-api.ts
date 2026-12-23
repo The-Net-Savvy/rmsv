@@ -7,7 +7,7 @@ import { localDb, latency, staffToken, toRoom } from './api'
 import { staffAuth } from './auth'
 import { demoCatalog } from './content-api'
 import {
-  addDemoDeskPayment, demoRoomBlocked, logDemoStatus, readDemoBlocks, readDemoDeskPayments, readDemoLog, writeDemoBlocks,
+  addDemoDeskPayment, demoCalendar, demoRoomBlocked, demoRoomTakenElsewhere, logDemoStatus, readDemoBlocks, readDemoDeskPayments, readDemoLog, writeDemoBlocks,
 } from './demo-admin'
 import { demoRoomHeld } from './demo-holds'
 import { demoNotifyGuest, demoNotifyStaff, stayLabel } from './demo-notifications'
@@ -57,6 +57,9 @@ function demoNightState(room: Room, night: string, next: string): RoomNight {
   if (demoRoomHeld(room.id, night, next)) return { date: night, state: 'held' }
   const block = readDemoBlocks(room.id).find((k) => k.startsOn <= night && night < k.endsOn)
   if (block) return { date: night, state: 'blocked', blockId: block.id, reason: block.reason }
+  const cal = demoCalendar(room.id)
+  const outside = cal.events.find((e) => e.startsOn <= night && night < e.endsOn)
+  if (outside) return { date: night, state: 'external', reason: cal.feeds.find((f) => f.id === outside.feedId)?.name ?? '' }
   if (room.status === 'maintenance' && (!room.reopensOn || night < room.reopensOn)) return { date: night, state: 'maintenance' }
   return { date: night, state: room.isActive === false ? 'off' : 'free' }
 }
@@ -118,7 +121,7 @@ const localAdmin: AdminOpsApi = {
     }
     if (input.adults < 1 || input.adults > room.capacity) throw problem(400, `${label} takes 1 to ${room.capacity} adults`)
     const free = !db.bookings.some((b) => b.roomId === room.id && b.status !== 'cancelled' && overlaps(b.checkIn, b.checkOut, input.checkIn, input.checkOut))
-      && !demoRoomHeld(room.id, input.checkIn, input.checkOut) && !demoRoomBlocked(room.id, input.checkIn, input.checkOut)
+      && !demoRoomHeld(room.id, input.checkIn, input.checkOut) && !demoRoomBlocked(room.id, input.checkIn, input.checkOut) && !demoRoomTakenElsewhere(room.id, input.checkIn, input.checkOut)
     if (!free) throw problem(409, `${label} is not free for every night of that stay`)
     // The same price the public site quotes for this room (pricing.ts mirrors Postgres).
     const quote = await publicApi.quote({ roomTypeId: room.id, checkIn: input.checkIn, checkOut: input.checkOut, rooms: 1, adults: input.adults, childAges: input.childAges, services: [] })

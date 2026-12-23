@@ -12,6 +12,7 @@ import { Avatar, Button, Card, ConfirmModal, ErrorNote, FacilityIcon, Field, Img
 import { api } from '../../lib/api'
 import { roomQuery, roomStaysQuery, useUpdateRoom } from '../../lib/queries'
 import { roomCalendarQuery, useAddBlock, useRemoveBlock, useUpdateUnit } from '../../lib/admin-queries'
+import { CalendarSyncCard } from '../../components/admin/CalendarSyncCard'
 import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
 import { cn, fmtDate, fmtRange, fmtTime, money, toISO, todayISO, addDays } from '../../lib/utils'
 import { RoomFormModal } from './rooms'
@@ -176,6 +177,7 @@ export function RoomDetailPage() {
 
         {!canEdit && <ViewOnlyNote>Room status, details and blocked dates are changed by owners and managers.</ViewOnlyNote>}
         <fieldset disabled={!canEdit} className="min-w-0"><BlocksCard roomId={room.id} roomName={room.name} /></fieldset>
+        <CalendarSyncCard roomId={room.id} canEdit={canEdit} />
 
         <Card className="p-5 sm:p-6">
           <h2 className="text-lg font-medium text-text">Upcoming stays</h2>

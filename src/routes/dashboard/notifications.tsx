@@ -14,7 +14,8 @@ import { cn } from '../../lib/utils'
 
 /** The inbox's categories: every notification kind belongs to exactly one. */
 const CATEGORIES = [
-  { id: 'bookings', label: 'Bookings', kinds: ['booking_confirmed', 'booking_pending', 'booking_updated', 'stay_completed', 'booking_cancelled', 'hold_expired'] },
+  { id: 'bookings', label: 'Bookings', kinds: ['booking_confirmed', 'booking_pending', 'booking_updated', 'stay_completed', 'booking_cancelled', 'hold_expired',
+    'calendar_clash', 'calendar_failed'] },
   { id: 'payments', label: 'Payments & refunds', kinds: ['payment_failed', 'refund_processed', 'refund_failed'] },
   { id: 'reviews', label: 'Reviews', kinds: ['review_pending', 'review_published', 'review_hidden'] },
   { id: 'enquiries', label: 'Enquiries', kinds: ['enquiry_received'] },

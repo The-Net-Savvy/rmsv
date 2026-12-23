@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
-  Bell, CalendarCheck, CalendarX, CheckCheck, CircleAlert, Clock, Hotel, Mail, MessageSquareQuote, RotateCcw, Star, X, type LucideIcon,
+  Bell, CalendarCheck, CalendarSync, CalendarX, CheckCheck, CircleAlert, Clock, Hotel, Mail, MessageSquareQuote, RotateCcw, Star, X, type LucideIcon,
   BadgeCheck, CirclePause, CirclePlay, Hourglass, Lock, PhoneCall, PhoneOff, ShieldAlert,
 } from 'lucide-react'
 import { Popover } from './public/Popover'
@@ -34,6 +34,8 @@ export const NOTIFICATION_ICON: Record<NotificationKind, { icon: LucideIcon; ton
   subscription_ending: { icon: Hourglass, tone: 'bg-warning-soft text-warning' },
   subscription_ended: { icon: Hourglass, tone: 'bg-danger-soft text-danger' },
   subscription_locked: { icon: Lock, tone: 'bg-danger-soft text-danger' },
+  calendar_clash: { icon: CalendarX, tone: 'bg-danger-soft text-danger' },
+  calendar_failed: { icon: CalendarSync, tone: 'bg-warning-soft text-warning' },
   demo_requested: { icon: PhoneCall, tone: 'bg-primary-soft text-primary' },
   demo_confirmed: { icon: CalendarCheck, tone: 'bg-success-soft text-success' },
   demo_cancelled: { icon: PhoneOff, tone: 'bg-surface-3 text-muted' },

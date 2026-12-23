@@ -12,7 +12,7 @@ import type { BookingDetail, Guest, NightState, Room } from '../../lib/types'
 import { addDays, cn, fmtRange, money, nightsBetween, toISO, todayISO } from '../../lib/utils'
 
 const NIGHT_LABEL: Partial<Record<NightState, string>> = {
-  booked: 'Booked', held: 'Held by a guest', blocked: 'Blocked', maintenance: 'Maintenance', off: 'Switched off',
+  booked: 'Booked', held: 'Held by a guest', blocked: 'Blocked', external: 'Booked on another site', maintenance: 'Maintenance', off: 'Switched off',
 }
 
 /** The nights a room can't take, for the calendar on screen (six weeks from the first shown day). */
