@@ -247,7 +247,7 @@ export function MarketingPage() {
             No. Sign up once with your first property, then use Hotels → Add a property for each branch. They share one dashboard and team.
           </Faq>
           <Faq q="How do guests pay?">
-            Guests reserve online and pay at the hotel, and your desk records what was paid. Online card payments for new hotels are on the way.
+            Guests reserve online and pay at the hotel. You call them to confirm, and your desk records what was paid. Online card payments for new hotels are on the way.
           </Faq>
           <Faq q="Can my staff have their own logins?">
             Yes. Add them as managers or front desk, for every branch or only some. Owners stay in control of the team.

@@ -6,6 +6,7 @@ import { Avatar, Button, ErrorNote, Field, IconButton, Input, Select, StatusBadg
 import { ToneBadge } from '../shared'
 import { bookingDetailQuery, useRecordPayment } from '../../lib/admin-queries'
 import { PAYMENT_METHOD_LABEL } from '../../lib/admin-api'
+import { CallGuest, needsCall } from './CallGuest'
 import { StatusChangeSelect } from './StatusChange'
 import { toast } from '../../lib/toast'
 import { STATUS_LABEL, type BookingDetail, type DeskPaymentMethod, type DeskStatus } from '../../lib/types'
@@ -65,10 +66,12 @@ function Detail({ b }: { b: BookingDetail }) {
       <div className="flex flex-wrap items-center gap-2">
         <StatusBadge status={b.status} />
         <ToneBadge tone={b.paymentStatus === 'paid' ? 'success' : b.paymentStatus === 'refunded' ? 'neutral' : 'warning'}>
-          {b.paymentStatus === 'paid' ? 'Paid' : b.paymentStatus === 'refunded' ? 'Refunded' : 'To collect'}
+          {b.paymentStatus === 'paid' ? 'Paid' : b.paymentStatus === 'refunded' ? 'Refunded' : b.status === 'cancelled' ? 'Nothing paid' : 'To collect'}
         </ToneBadge>
         <ToneBadge tone="neutral" dot={false}>{b.paymentMethod === 'online' ? 'Paid online' : b.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Pay at the hotel'}</ToneBadge>
       </div>
+
+      {needsCall(b) && <CallGuest booking={b} className="mt-5" />}
 
       <div className="mt-5 flex items-center gap-3 rounded-2xl bg-surface-2 p-4">
         <Avatar name={b.guest.fullName} className="size-12" />

@@ -14,7 +14,7 @@ import { nightsLabel } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type BookingConfirmation, type ServicePricing } from '../../lib/types'
 import { toast } from '../../lib/toast'
 import { useDocumentTitle, useSite } from '../../lib/site'
-import { cn, fmtDate, fmtTime, moneyExact, nightsBetween } from '../../lib/utils'
+import { cn, fmtDate, fmtTime, moneyExact, nightsBetween, telHref } from '../../lib/utils'
 
 const confirmationRoute = getRouteApi('/_public/booking/$reference')
 const findRoute = getRouteApi('/_public/booking')
@@ -178,19 +178,25 @@ export function ManageBookingPage() {
   return <Confirmation booking={data!} email={null} manageToken={token} />
 }
 
-/** A bank-transfer booking waits (pending) for the hotel to see the money: look again every few seconds until then. */
-const awaitingTransfer = (b: BookingConfirmation | undefined) => b?.status === 'pending' && b.paymentMethod === 'bank_transfer'
-const whileWaiting = (q: { state: { data?: BookingConfirmation } }) => (awaitingTransfer(q.state.data) ? 5000 : false)
+/**
+ * Waiting (pending) for the hotel: to call a guest who pays there, or to see an older booking's bank transfer arrive.
+ * The page looks again by itself until then.
+ */
+const awaitingHotel = (b: BookingConfirmation | undefined) => b?.status === 'pending'
+const whileWaiting = (q: { state: { data?: BookingConfirmation } }) => (awaitingHotel(q.state.data) ? (q.state.data?.confirmBy ? 15_000 : 5000) : false)
 
 function Confirmation({ booking: b, email, manageToken }: { booking: BookingConfirmation; email: string | null; manageToken?: string }) {
   const nights = nightsBetween(b.checkIn, b.checkOut)
   const cancelled = b.status === 'cancelled'
-  const waiting = awaitingTransfer(b)
+  const waiting = awaitingHotel(b)
+  const transfer = waiting && b.paymentMethod === 'bank_transfer'
+  // Released before the hotel ever confirmed it (not cancelled by the guest).
+  const unconfirmed = cancelled && !b.confirmedAt && !!b.cancelledBy && b.cancelledBy !== 'guest'
   // The hotel confirmed it while this page was open.
   const wasWaiting = useRef(waiting)
   useEffect(() => {
     if (wasWaiting.current && b.status === 'confirmed') toast.success(`Your booking ${b.reference} is confirmed`)
-    wasWaiting.current = awaitingTransfer(b)
+    wasWaiting.current = awaitingHotel(b)
   }, [b])
   const phone = b.hotel.phone?.trim()
   return (
@@ -198,29 +204,33 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
       {waiting ? (
         <Card className="space-y-4 p-6 text-center sm:p-8">
           <span className="mx-auto grid size-14 place-items-center rounded-full bg-warning-soft text-warning"><Hourglass className="size-7 animate-pulse" /></span>
-          <h1 className="text-3xl font-extrabold tracking-tight text-strong">Your booking is being processed</h1>
+          <h1 className="text-3xl font-extrabold tracking-tight text-strong">{transfer ? 'Your booking is being processed' : b.rooms > 1 ? 'Your rooms are reserved' : 'Your room is reserved'}</h1>
           <p className="mx-auto max-w-xl text-muted">
-            Your room{b.rooms > 1 ? 's are' : ' is'} reserved. {b.hotel.name} confirms the booking within 5 minutes of your transfer arriving,
-            and this page updates by itself.
+            {transfer
+              ? <>Your room{b.rooms > 1 ? 's are' : ' is'} reserved. {b.hotel.name} confirms the booking within 5 minutes of your transfer arriving,
+                  and this page updates by itself.</>
+              : <>{b.hotel.name} will call you{b.guest.phone && <> on <span className="font-semibold text-text">{b.guest.phone}</span></>} to confirm. Please keep your phone close.</>}
           </p>
+          {b.confirmBy && <p className="text-sm text-muted">If the hotel can't confirm by <span className="font-semibold text-text">{fmtLocal(b.confirmBy)}</span>, the room{b.rooms > 1 ? 's are' : ' is'} released.</p>}
           <p className="text-sm text-muted">
             {b.references.length > 1 ? 'References' : 'Reference'}{' '}
             <span className="font-mono text-base font-bold text-strong">{b.references.join(', ')}</span>
             {!manageToken && <> · Keep it: with <span className="font-medium text-text">{b.guest.email}</span> it opens this booking again</>}
           </p>
-          <div className="mx-auto max-w-md space-y-3 border-t border-border pt-4">
-            <p className="text-sm text-text">Can't wait? Feel free to call {b.hotel.name} to confirm your transfer.</p>
+          {(transfer || phone) && <div className="mx-auto max-w-md space-y-3 border-t border-border pt-4">
+            <p className="text-sm text-text">Can't wait? {transfer ? `Feel free to call ${b.hotel.name} to confirm your transfer.` : `You can call ${b.hotel.name} first.`}</p>
             {phone
-              ? <a href={`tel:${phone.replace(/[^+\d]/g, '')}`} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white hover:bg-primary-hover">
+              ? <a href={telHref(phone)} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white hover:bg-primary-hover">
                   <Phone className="size-4" /> Call to confirm · {phone}
                 </a>
               : <p className="text-sm text-muted">The hotel's phone number is in your booking email.</p>}
-          </div>
+          </div>}
         </Card>
       ) : (
       <Card className="space-y-2 p-6 text-center sm:p-8">
         <CheckCircle2 className={cancelled ? 'mx-auto size-11 text-muted' : 'mx-auto size-11 text-success'} />
-        <h1 className="text-3xl font-extrabold tracking-tight text-strong">{cancelled ? 'This booking was cancelled' : b.status === 'completed' ? 'Thanks for staying' : 'Your booking is confirmed'}</h1>
+        <h1 className="text-3xl font-extrabold tracking-tight text-strong">{unconfirmed ? "This booking wasn't confirmed" : cancelled ? 'This booking was cancelled' : b.status === 'completed' ? 'Thanks for staying' : 'Your booking is confirmed'}</h1>
+        {unconfirmed && <p className="mx-auto max-w-xl text-muted">{b.hotel.name} couldn't confirm it{b.cancelledBy === 'system' ? ' in time' : ''}, so the room was released. Nothing was charged.{phone && <> You can call them on <a href={telHref(phone)} className="font-semibold text-primary">{phone}</a>.</>}</p>}
         <p className="text-muted">
           {b.references.length > 1 ? 'References' : 'Reference'}{' '}
           <span className="font-mono text-base font-bold text-strong">{b.references.join(', ')}</span>
@@ -306,7 +316,7 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
                     : 'Not paid yet.'}
               </p>
             </div>
-            {waiting && <BankDetails hotelName={b.hotel.name} amount={b.total} currency={b.currency} reference={b.reference} />}
+            {transfer && <BankDetails hotelName={b.hotel.name} amount={b.total} currency={b.currency} reference={b.reference} />}
             {(b.refunds ?? []).length > 0 && <Refunds booking={b} />}
           </Card>
         </aside>
@@ -315,6 +325,8 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
   )
 }
 
+/** In the guest's own time: when the hotel's call is due. */
+const fmtLocal = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' })
 const fmtMoment = (iso: string) => new Date(iso).toLocaleString('en-GB', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'UTC', timeZoneName: 'short' })
 
 /**
@@ -329,7 +341,7 @@ export function CancelCard({ booking: b, email, manageToken, inline, onCancelled
   const [busy, setBusy] = useState(false)
   const [problem, setProblem] = useState<string | null>(null)
   const t = b.cancellation
-  if (!t || b.status !== 'confirmed') return null
+  if (!t || (b.status !== 'confirmed' && b.status !== 'pending')) return null
   const paid = b.paymentMethod === 'online' && b.paymentStatus === 'paid'
   const free = t.refundPercentNow === 100
   const outcome = !paid
@@ -377,7 +389,7 @@ export function CancelCard({ booking: b, email, manageToken, inline, onCancelled
   return frame(
     <>
       {!inline && <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>}
-      <p className="text-sm text-muted">{windowText} {outcome}</p>
+      <p className="text-sm text-muted">{b.status === 'pending' ? 'Plans changed? Cancel so the hotel can offer the room to someone else.' : windowText} {outcome}</p>
       {problem && !open && <div role="alert"><ErrorNote>{problem}</ErrorNote></div>}
       <Button variant="outline" size={inline ? 'sm' : 'md'} onClick={() => { setProblem(null); setOpen(true) }}><XCircle className="size-4" /> Cancel booking</Button>
       <Modal open={open} onClose={() => !busy && setOpen(false)} title={`Cancel ${b.references.length > 1 ? `all ${b.references.length} rooms of ` : ''}${b.reference}?`}>

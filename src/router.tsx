@@ -375,6 +375,8 @@ const roomDetailRoute = createRoute({
 const bookingsRoute = createRoute({
   getParentRoute: () => dashboardRoute,
   path: '/bookings',
+  // ?show=to_confirm: opened from "call the guest" notifications and emails.
+  validateSearch: (s: Record<string, unknown>): { show?: 'to_confirm' } => (s.show === 'to_confirm' ? { show: 'to_confirm' } : {}),
   loader: ({ context: { queryClient: qc } }) => qc.ensureQueryData(bookingSearchQuery(BOOKINGS_START)),
   component: BookingsPage,
 })

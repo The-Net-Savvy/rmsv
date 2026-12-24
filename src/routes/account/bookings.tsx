@@ -25,12 +25,12 @@ export function paymentLabel(b: Pick<BookingConfirmation, 'paymentStatus' | 'pay
     return b.paymentMethod === 'bank_transfer' ? 'Paid by bank transfer' : b.paymentMethod === 'online' ? 'Paid online' : 'Paid at the hotel'
   }
   if (b.status === 'cancelled') return 'Nothing paid'
-  if (b.paymentMethod === 'pay_at_hotel' && b.status !== 'pending') return 'Pay at the hotel'
+  if (b.paymentMethod === 'pay_at_hotel') return 'Pay at the hotel'
   return 'Not paid yet'
 }
 
 /**
- * A stay that is still on (confirmed, or waiting for the hotel to confirm a transfer) and whose check-out day has
+ * A stay that is still on (confirmed, or waiting for the hotel to confirm it) and whose check-out day has
  * not passed. From the day after check-out it is past (the server also checks it out and thanks the guest).
  */
 export const isUpcoming = (b: BookingConfirmation) => (b.status === 'confirmed' || b.status === 'pending') && b.checkOut >= todayISO()
@@ -119,7 +119,8 @@ function BookingRow({ booking: b, review, onChanged }: { booking: BookingConfirm
               Details <ChevronRight className="size-4" />
             </Link>
           </div>
-          {b.status === 'confirmed' && b.cancellation && (
+          {b.status === 'pending' && b.confirmBy && <p className="text-sm text-muted">The hotel will call you to confirm{b.guest.phone ? ` on ${b.guest.phone}` : ''}.</p>}
+          {(b.status === 'confirmed' || b.status === 'pending') && b.cancellation && (
             <div className="rounded-2xl bg-surface-2 p-4">
               <CancelCard booking={b} email={null} inline onCancelled={onChanged} />
             </div>

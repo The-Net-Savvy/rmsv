@@ -136,11 +136,15 @@ plain text input). Never block a page because a key is missing.
   site there. Locally `{slug}.localhost` opens the property even with no root domain. A logo is a link or an uploaded
   file, never both (`hotels.logo_path` = `{hotel}/logo/<uuid>.<ext>` in `room-images`, `POST`/`DELETE /admin/hotels/:id/logo`);
   the server turns the path into an address (`logoAddress`) and never sends the path to the public site.
-  Bank transfer: online checkout without a card is `payment_method = 'bank_transfer'` (the hotel's `accept_pay_at_hotel` switch), kept as
-  pending (status 1, no `hold_expires_at`, `app.awaiting_transfer`) with a `booking_pending` notification; the desk's pending → confirmed
-  sets `confirmed_at` (`confirm_pending_booking` trigger), which sends the confirmation email and notifications. The guest page polls while
-  pending and offers "Call to confirm" (`hotels.phone`). Bank details are a sample (`components/public/BankTransfer.tsx`) for now. In naira, Paystack checkout can also offer Pay with Transfer (a one-time account number,
-  confirmed by the same `charge.success` webhook; only cards are ever saved), so checkout hides the manual transfer there. Never pass
+  Pay at the hotel: online checkout without a card is a request (`payment_method = 'pay_at_hotel'`, the hotel's `accept_pay_at_hotel` switch):
+  pending (status 1, no `hold_expires_at`, `confirm_by` set; `app.awaiting_hotel`) and it holds the room. Staff call the guest (To confirm tab,
+  `CallGuest.tsx`: Call, WhatsApp, Confirm, Release), and rooms booked together move together (`follow_request_group`). Confirming sets
+  `confirmed_at`, never paid. `release_unconfirmed_bookings` (service role, run with the queue and the jobs) cancels it at `confirm_by`
+  (24 hours, or 2 when arriving that day; UTC) with `cancelled_by = 'system'` and tells both sides. Limits, in `complete_checkout` (`RVQ01`, 409;
+  mirrored by `PAY_LATER` in `lib/utils.ts`): 2 rooms, 7 nights, 2 open unpaid bookings per hotel for the same email, phone, browser or account.
+  Emails: `booking_received` (guest) and `booking_to_confirm` (the hotel's staff). A pending row is a live hold only when `hold_expires_at` is set.
+  Manual bank transfer is no longer offered; older `bank_transfer` bookings can still be confirmed (`BankTransfer.tsx` is only for them). In naira, Paystack checkout can also offer Pay with Transfer (a one-time account number,
+  confirmed by the same `charge.success` webhook; only cards are ever saved). Never pass
   `channels` to Paystack: one the account hasn't enabled fails the whole payment; the merchant switches methods on in Paystack. Desk
   bookings stay `pay_at_hotel`. Hotels' social links are `hotels.*_url` (https only), edited on the Details card, shown in the site footer.
   Confirming a transfer makes it paid (`record_transfer_payment`: a `desk`/`transfer` ledger row for what is owed) and the confirmation

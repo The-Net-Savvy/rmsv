@@ -71,7 +71,6 @@ Grants: none for anon/authenticated
 | Policy | Command | Roles |
 | --- | --- | --- |
 | staff manage booking services | ALL | authenticated |
-| guests add services to own pending bookings | INSERT | authenticated |
 | booking services follow booking visibility | SELECT | authenticated |
 
 Grants: **authenticated**: DELETE, INSERT, SELECT, UPDATE
@@ -88,7 +87,6 @@ Grants: **authenticated**: SELECT
 
 | Policy | Command | Roles |
 | --- | --- | --- |
-| guests create own pending bookings | INSERT | authenticated |
 | staff create bookings for their hotels | INSERT | authenticated |
 | guests read own bookings; staff read their hotels' | SELECT | authenticated |
 | staff update their hotels' bookings | UPDATE | authenticated |

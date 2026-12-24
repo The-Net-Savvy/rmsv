@@ -26,7 +26,7 @@ import {
   SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
   type RoomPhoto, type ServiceInput, type ServicePricing,
 } from '../../lib/types'
-import { CURRENCIES, PAYSTACK_CURRENCIES, cn, money } from '../../lib/utils'
+import { CURRENCIES, PAY_LATER, PAYSTACK_CURRENCIES, cn, money } from '../../lib/utils'
 
 const routeApi = getRouteApi('/dashboard/hotels/$hotelId')
 
@@ -161,7 +161,7 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
           </Field>
           <Field label="Cover image URL"><Input type="url" placeholder="https://…" value={form.coverImage} onChange={(e) => set('coverImage')(e.target.value)} /></Field>
           <LogoField hotel={hotel} link={form.logoUrl} onLink={set('logoUrl')} />
-          <Field label="Phone" hint="Guests call it from your site, e.g. to confirm a bank transfer.">
+          <Field label="Phone" hint="Guests call it from your site, e.g. to confirm a booking.">
             <Input type="tel" maxLength={40} placeholder="+234 800 000 0000" value={form.phone} onChange={(e) => set('phone')(e.target.value)} />
           </Field>
         </div>
@@ -283,7 +283,7 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
         </fieldset>}
         {show('payments') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">How guests pay</legend>
-          <Switch label="Bank transfer" hint="Guests reserve now and pay by bank transfer; the booking stays pending until you confirm it under Bookings."
+          <Switch label="Pay at the hotel" hint={`Guests reserve now and pay you when they arrive. You call them, then confirm or release the booking under Bookings: within 24 hours, or 2 hours if they arrive that day, or the room goes back on sale. Up to ${PAY_LATER.rooms} rooms and ${PAY_LATER.nights} nights.`}
             checked={s.acceptPayAtHotel} onChange={(v) => setS({ ...s, acceptPayAtHotel: v })} />
           <Switch label="Pay online now (Paystack)"
             hint={paystackCurrency ? 'Card payment when booking; the booking is confirmed once Paystack says it is paid.' : `Paystack can't charge ${currency}, so guests can't pay online here even when this is on.`}

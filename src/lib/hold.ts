@@ -20,7 +20,7 @@ import type {
   BookingConfirmation, CancellationTerms, RefundLine, CheckoutRequest, Guest, Hold, HoldRequest, OnlinePaymentMode, PaymentMethod, PaymentOutcome, PaymentResult,
   PaymentStart, ReleasedHold, SentEmail, SentEmailKind, Transaction,
 } from './types'
-import { PAYSTACK_CURRENCIES, uid } from './utils'
+import { confirmDeadline, nightsBetween, PAY_LATER, PAYSTACK_CURRENCIES, todayISO, uid } from './utils'
 
 const CLIENT_KEY = 'roomsville:client-id'
 const LAST_HOLD_KEY = 'roomsville:hold'
@@ -64,7 +64,8 @@ export interface HoldApi {
   /** Release a hold. Safe to repeat: an already released hold releases nothing. */
   release(group: string): Promise<ReleasedHold[]>
   /**
-   * Pay at the hotel: confirm a live hold with the guest's details and extras.
+   * Pay at the hotel: reserve a live hold with the guest's details and extras. It waits (pending) for the hotel's call.
+   * 409 past the limits (PAY_LATER).
    * A repeated submit returns the same booking with alreadyConfirmed: true.
    */
   checkout(group: string, req: CheckoutRequest): Promise<BookingConfirmation>
@@ -230,7 +231,7 @@ function demoTerms(data: BookingConfirmation): CancellationTerms {
   const paid = data.paymentMethod === 'online' && data.paymentStatus === 'paid'
   return {
     checkInAt: checkInAt.toISOString(), freeUntil: freeUntil.toISOString(), freeCancellationHours: hours, lateRefundPercent: late,
-    canCancel: data.status === 'confirmed' && pct !== null, refundPercentNow: pct,
+    canCancel: (data.status === 'confirmed' || data.status === 'pending') && pct !== null, refundPercentNow: pct,
     refundAmountNow: paid && data.status === 'confirmed' ? Math.round(data.total * (pct ?? 0)) / 100 : 0,
   }
 }
@@ -297,17 +298,18 @@ async function demoPrepare(group: string, req: CheckoutRequest, allowEnded = fal
 }
 
 /**
- * The hold becomes desk bookings: confirmed when paid online; pending (rooms kept) for a bank transfer, until staff
- * confirm it at the desk (demoDeskConfirmed), as complete_checkout does.
+ * The hold becomes desk bookings: confirmed when paid online; pending (rooms kept) to pay at the hotel, until staff have
+ * called the guest and confirm it (demoDeskConfirmed) or confirmBy passes, as complete_checkout does.
  */
 function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare>>, method: PaymentMethod): BookingConfirmation {
   const { rows, hold, room, user, name, email, phone, requests, price } = prep
   const settings = room.hotel.settings
   const paid = method === 'online'
-  const transfer = method === 'bank_transfer'
+  const request = method === 'pay_at_hotel'
+  const confirmBy = request ? confirmDeadline(hold.checkIn) : null
   const data: BookingConfirmation = {
-    reference: hold.references[0]!, references: hold.references, status: transfer ? 'pending' : 'confirmed', paymentStatus: paid ? 'paid' : 'unpaid', paymentMethod: method,
-    confirmedAt: transfer ? '' : new Date().toISOString(),
+    reference: hold.references[0]!, references: hold.references, status: request ? 'pending' : 'confirmed', paymentStatus: paid ? 'paid' : 'unpaid', paymentMethod: method,
+    confirmedAt: request ? null : new Date().toISOString(), confirmBy,
     hotel: {
       id: room.hotel.id, slug: room.hotel.slug, name: room.hotel.name, address: '', city: room.hotel.city, country: room.hotel.country,
       coverImage: room.hotel.coverImage, checkInTime: settings?.checkInTime ?? null, checkOutTime: settings?.checkOutTime ?? null,
@@ -330,53 +332,85 @@ function demoFinalize(group: string, prep: Awaited<ReturnType<typeof demoPrepare
   }
   for (const r of rows) {
     const bookingId = uid()
-    logDemoStatus(bookingId, null, transfer ? 'pending' : 'confirmed', 'guest', null)
+    logDemoStatus(bookingId, null, request ? 'pending' : 'confirmed', 'guest', null)
     db.bookings.push({
-      id: bookingId, reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: transfer ? 'pending' : 'confirmed',
-      total: price.total / rows.length, currency: price.currency, paymentStatus: data.paymentStatus, paymentMethod: method,
-      notes: [paid ? 'Paid online' : 'Booked online, bank transfer: confirm when it arrives', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
+      id: bookingId, reference: r.reference, roomId: r.roomId, guestId: guest.id, checkIn: r.checkIn, checkOut: r.checkOut, status: request ? 'pending' : 'confirmed',
+      total: price.total / rows.length, currency: price.currency, paymentStatus: data.paymentStatus, paymentMethod: method, confirmBy,
+      notes: [paid ? 'Paid online' : 'Booked online, pay at the hotel', requests].filter(Boolean).join(' · '), createdAt: new Date().toISOString(),
     })
   }
   localDb.save(db)
   writeDemoHolds(readDemoHolds().map((h) => (h.group === group ? { ...h, released: true } : h)))
   writeDemoConfirmations([...readDemoConfirmations(), { group, userId: user?.id ?? null, data }])
   const stay = stayLabel(data.checkIn, data.checkOut)
-  if (transfer) {
+  if (request) {
     const pending = { kind: 'booking_pending' as const, hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.pending', dedupeKey: `booking_pending:${group}` }
-    demoNotifyGuest(user?.id, { ...pending, title: 'Booking received', body: `${data.hotel.name}, ${stay} (${data.reference}): the hotel is confirming your bank transfer.`, link: `/booking/${data.reference}`, suppressToast: true })
-    demoNotifyStaff({ ...pending, title: 'Bank transfer to confirm', link: '/dashboard/bookings',
-      body: `${name} booked ${rows.length} room${rows.length === 1 ? '' : 's'} at ${data.hotel.name}, ${stay} (${data.reference}). Confirm the booking once the transfer arrives.` })
+    demoNotifyGuest(user?.id, { ...pending, title: 'Booking received', body: `${data.hotel.name}, ${stay} (${data.reference}): your room is reserved. The hotel will call you to confirm.`, link: `/booking/${data.reference}`, suppressToast: true })
+    demoNotifyStaff({ ...pending, title: 'Call to confirm', link: '/dashboard/bookings?show=to_confirm',
+      body: `${name} reserved ${rows.length} room${rows.length === 1 ? '' : 's'} at ${data.hotel.name}, ${stay} (${data.reference}), to pay at the hotel. Call ${phone}, then confirm or release the room.` })
+    logDemoEmail(email, `Room reserved: ${data.reference} at ${data.hotel.name}`, [
+      `Hi ${name},`, `Your room at ${data.hotel.name} is reserved. The hotel will call you on ${phone} to confirm.`, `Reference: ${data.references.join(', ')}`,
+      `To pay at the hotel: ${data.total} ${data.currency}.`,
+    ], { kind: 'booking_received', bookingReference: data.reference, hotel: emailHotel(data) })
     return { ...data, refunds: [], cancellation: demoTerms(data) }
   }
   const confirmed = { kind: 'booking_confirmed' as const, hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.confirmed', dedupeKey: `booking_confirmed:${group}` }
   // The checkout page already shows the confirmation: no toast for the guest.
   demoNotifyGuest(user?.id, { ...confirmed, title: 'Booking confirmed', body: `${data.hotel.name}, ${stay} (${data.reference}).`, link: `/booking/${data.reference}`, suppressToast: true })
   demoNotifyStaff({ ...confirmed, title: 'New booking', link: '/dashboard/bookings',
-    body: `${name} booked ${rows.length} room${rows.length === 1 ? '' : 's'} at ${data.hotel.name}, ${stay} (${data.reference}, ${paid ? 'paid online' : 'pay at the hotel'}).` })
+    body: `${name} booked ${rows.length} room${rows.length === 1 ? '' : 's'} at ${data.hotel.name}, ${stay} (${data.reference}, paid online).` })
   logDemoEmail(email, `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
     `Hi ${name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
-    paid ? `Paid online: ${data.total} ${data.currency}.` : `Total ${data.total} ${data.currency}, paid at the hotel.`,
+    `Paid online: ${data.total} ${data.currency}.`,
   ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
   return { ...data, refunds: [], cancellation: demoTerms(data) }
 }
 
-/** Staff confirmed a pending bank-transfer booking at the desk (demo): the guest's page and notifications follow. */
+/** The same limits as complete_checkout (RVQ01): nothing is paid, so a request stays small. */
+function demoPayLaterLimits(prep: Awaited<ReturnType<typeof demoPrepare>>) {
+  const { hold, email, phone, user } = prep
+  const hotel = hold.hotel.name
+  if (hold.rooms > PAY_LATER.rooms) throw new ApiRequestError(409, `You can reserve up to ${PAY_LATER.rooms} rooms without paying now. Choose fewer rooms, pay online, or call ${hotel}.`)
+  if (nightsBetween(hold.checkIn, hold.checkOut) > PAY_LATER.nights) {
+    throw new ApiRequestError(409, `You can reserve up to ${PAY_LATER.nights} nights without paying now. Choose a shorter stay, pay online, or call ${hotel}.`)
+  }
+  const phoneKey = (p: string | null) => (p ?? '').replace(/\D/g, '').slice(-10)
+  const mine = new Set(readDemoHolds().filter(demoMine).map((h) => h.group))
+  const open = readDemoConfirmations().filter(({ group, userId, data: d }) => d.hotel.id === hold.hotel.id && d.paymentMethod === 'pay_at_hotel'
+    && (d.status === 'pending' || d.status === 'confirmed') && d.paymentStatus === 'unpaid' && d.checkOut > todayISO()
+    && (d.guest.email === email || phoneKey(d.guest.phone) === phoneKey(phone) || mine.has(group) || (!!user && userId === user.id)))
+  if (open.length >= PAY_LATER.open) throw new ApiRequestError(409, `You already have ${PAY_LATER.open} unpaid bookings at ${hotel}. Pay online for this one, or call the hotel.`)
+}
+
+/** Requests nobody confirmed in time (demo of release_unconfirmed_bookings): rooms released, both sides told. */
+export function demoReleaseUnconfirmed() {
+  for (const c of readDemoConfirmations()) {
+    if (c.data.status === 'pending' && c.data.confirmBy && Date.parse(c.data.confirmBy) <= Date.now()) demoDeskCancelled(c.data.reference, 'system')
+  }
+}
+
+/** Staff confirmed a waiting booking at the desk (demo): the guest's page, notifications and every room booked with it follow. */
 export function demoDeskConfirmed(reference: string) {
   const found = readDemoConfirmations().find((c) => c.data.references.includes(reference) && c.data.status === 'pending')
   if (!found) return
-  // The hotel confirms a transfer once the money arrived: it is paid (as app.confirm_pending_booking).
-  const data: BookingConfirmation = { ...found.data, status: 'confirmed', paymentStatus: 'paid', confirmedAt: new Date().toISOString() }
+  // An old bank transfer is confirmed once the money arrived, so it is paid; a request is paid at the hotel.
+  const transfer = found.data.paymentMethod === 'bank_transfer'
+  const data: BookingConfirmation = { ...found.data, status: 'confirmed', paymentStatus: transfer ? 'paid' : found.data.paymentStatus, confirmBy: null, confirmedAt: new Date().toISOString() }
   writeDemoConfirmations(readDemoConfirmations().map((c) => (c.group === found.group ? { ...c, data } : c)))
   const db = localDb.load()
-  for (const b of db.bookings) if (b.reference && data.references.includes(b.reference)) b.paymentStatus = 'paid'
+  for (const b of db.bookings) {
+    if (!b.reference || !data.references.includes(b.reference)) continue
+    if (transfer) b.paymentStatus = 'paid'
+    if (b.status === 'pending') { logDemoStatus(b.id, 'pending', 'confirmed', 'staff', staffAuth.user?.name ?? 'Demo Manager'); b.status = 'confirmed' }
+  }
   localDb.save(db)
   const stay = stayLabel(data.checkIn, data.checkOut)
   demoNotifyGuest(found.userId ?? undefined, { kind: 'booking_confirmed', hotelId: data.hotel.id, bookingReference: data.reference, source: 'db:bookings.confirmed',
     dedupeKey: `booking_confirmed:${found.group}`, title: 'Booking confirmed',
-    body: `${data.hotel.name}, ${stay} (${data.reference}). Your transfer was received: your receipt is in your email.`, link: `/booking/${data.reference}` })
-  logDemoEmail(data.guest.email, `Booking confirmed and paid: ${data.reference} at ${data.hotel.name} (receipt)`, [
+    body: `${data.hotel.name}, ${stay} (${data.reference}).${transfer ? ' Your transfer was received: your receipt is in your email.' : ' You pay at the hotel.'}`, link: `/booking/${data.reference}` })
+  logDemoEmail(data.guest.email, transfer ? `Booking confirmed and paid: ${data.reference} at ${data.hotel.name} (receipt)` : `Booking confirmed: ${data.reference} at ${data.hotel.name}`, [
     `Hi ${data.guest.name},`, `Your stay at ${data.hotel.name} is confirmed.`, `Reference: ${data.references.join(', ')}`,
-    `Receipt from ${data.hotel.name}`, `Total paid: ${data.total} ${data.currency} (bank transfer)`,
+    ...(transfer ? [`Receipt from ${data.hotel.name}`, `Total paid: ${data.total} ${data.currency} (bank transfer)`] : [`Total ${data.total} ${data.currency}, paid at the hotel.`]),
   ], { kind: 'booking_confirmed', bookingReference: data.reference, hotel: emailHotel(data) })
 }
 
@@ -386,6 +420,12 @@ export function demoDeskStatusChanged(reference: string, status: string) {
   const found = readDemoConfirmations().find((c) => c.data.references.includes(reference))
   if (!found) return
   const d = found.data
+  // A released request the desk reopened: the guest's page follows.
+  if (d.status === 'cancelled' && !d.refunds?.length && (status === 'pending' || status === 'confirmed')) {
+    const data: BookingConfirmation = { ...d, status, cancelledAt: null, cancelledBy: null, confirmBy: status === 'pending' ? confirmDeadline(d.checkIn) : null,
+      confirmedAt: status === 'confirmed' ? d.confirmedAt || new Date().toISOString() : d.confirmedAt }
+    writeDemoConfirmations(readDemoConfirmations().map((c) => (c.group === found.group ? { ...c, data } : c)))
+  }
   const stay = stayLabel(d.checkIn, d.checkOut)
   const base = { hotelId: d.hotel.id, bookingReference: d.reference }
   if (status === 'checked_out') {
@@ -441,7 +481,7 @@ async function demoGuestCancel(found: DemoConfirmation, ref: string): Promise<Bo
   const paymentStatus = paid && pct > 0 ? (pct === 100 ? 'refunded' : 'partially_refunded') : now.paymentStatus
   for (const b of desk) { b.status = 'cancelled'; b.paymentStatus = paymentStatus }
   localDb.save(db)
-  const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus, cancelledAt: new Date().toISOString(), cancelledBy: 'guest', refunds }
+  const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus, cancelledAt: new Date().toISOString(), cancelledBy: 'guest', confirmBy: null, refunds }
   writeDemoConfirmations(readDemoConfirmations().map((c) => (c.group === found.group ? { ...c, data } : c)))
   logDemoEmail(now.guest.email, `Booking cancelled: ${ref} at ${now.hotel.name}`, [
     `Hi ${now.guest.name},`, `Booking ${now.references.join(', ')} at ${now.hotel.name} was cancelled as you asked.`,
@@ -518,7 +558,8 @@ const localHolds: HoldApi = {
     if (!demoPaymentOptions(prep.hold.hotel.id).payAtHotel) {
       throw new ApiRequestError(409, `${prep.hold.hotel.name} takes online payment only: choose Pay now`)
     }
-    return demoFinalize(group, prep, 'bank_transfer')
+    demoPayLaterLimits(prep)
+    return demoFinalize(group, prep, 'pay_at_hotel')
   },
 
   // The main admin can switch Pay now off for the whole platform (Settings).
@@ -527,14 +568,14 @@ const localHolds: HoldApi = {
   async startPayment(group, req) {
     const done = demoDone(group)
     if (done) return { alreadyConfirmed: true, booking: done.data }
-    if (readDemoSettings().onlinePayments === 'off') throw new ApiRequestError(409, 'Online payment is switched off for now: choose bank transfer')
+    if (readDemoSettings().onlinePayments === 'off') throw new ApiRequestError(409, 'Online payment is switched off for now: choose Pay at the hotel')
     const prep = await demoPrepare(group, req)
     const { hotel } = prep.hold
     if (!demoPaymentOptions(hotel.id).online) {
       const currency = hotel.currency ?? 'USD'
       throw new ApiRequestError(409, (PAYSTACK_CURRENCIES as readonly string[]).includes(currency)
-        ? `${hotel.name} isn't taking online payment right now: choose Bank transfer`
-        : `${hotel.name} can't be paid online in ${currency}: choose Bank transfer`)
+        ? `${hotel.name} isn't taking online payment right now: choose Pay at the hotel`
+        : `${hotel.name} can't be paid online in ${currency}: choose Pay at the hotel`)
     }
     const payments = readDemoPayments()
     const open = payments.find((p) => p.group === group && p.status === 'initialized')
@@ -601,7 +642,8 @@ const localHolds: HoldApi = {
     const found = readDemoConfirmations().find((c) => c.data.references.includes(ref)
       && ((email && c.data.guest.email === email.trim().toLowerCase()) || (!!user && c.userId === user.id)))
     if (!found) throw new ApiRequestError(404, 'No booking matches that reference and email')
-    return latency(demoView(found))
+    demoReleaseUnconfirmed()
+    return latency(demoView(readDemoConfirmations().find((c) => c.group === found.group) ?? found))
   },
 
   async cancelBooking(reference, email) {
@@ -649,10 +691,10 @@ export function demoMyTransactions(userId: string): Transaction[] {
   for (const c of readDemoConfirmations().filter((x) => x.userId === userId && x.data.paymentMethod === 'online')) {
     const pay = payments.find((p) => p.group === c.group && p.status === 'success')
     const base = { currency: c.data.currency, provider: 'simulated' as const, paymentReference: pay?.reference ?? '', hotel: emailHotel(c.data) }
-    rows.push({ ...base, id: `pay-${c.group}`, kind: 'payment', amount: c.data.total, bookingReference: c.data.reference, refundReference: null, createdAt: c.data.confirmedAt })
+    rows.push({ ...base, id: `pay-${c.group}`, kind: 'payment', amount: c.data.total, bookingReference: c.data.reference, refundReference: null, createdAt: c.data.confirmedAt ?? '' })
     for (const r of c.data.refunds ?? []) {
       if (r.status !== 'processed') continue
-      rows.push({ ...base, id: r.reference, kind: 'refund', amount: -r.amount, bookingReference: r.bookingReference, refundReference: r.reference, createdAt: r.processedAt ?? c.data.cancelledAt ?? c.data.confirmedAt })
+      rows.push({ ...base, id: r.reference, kind: 'refund', amount: -r.amount, bookingReference: r.bookingReference, refundReference: r.reference, createdAt: r.processedAt ?? c.data.cancelledAt ?? c.data.confirmedAt ?? '' })
     }
   }
   return rows.sort((a, b) => b.createdAt.localeCompare(a.createdAt))
@@ -673,11 +715,18 @@ export function demoMyEmails(userId: string): SentEmail[] {
 }
 
 /** Cancelled (by the guest or at the desk): the guest and staff hear about it, and about each refund. */
-function demoCancelledNotices(c: DemoConfirmation, by: 'guest' | 'staff') {
+function demoCancelledNotices(c: DemoConfirmation, by: 'guest' | 'staff' | 'system') {
   const d = c.data
   const stay = stayLabel(d.checkIn, d.checkOut)
   const base = { kind: 'booking_cancelled' as const, hotelId: d.hotel.id, bookingReference: d.reference, title: 'Booking cancelled',
     source: 'db:bookings.cancelled', dedupeKey: `booking_cancelled:${c.group}:${d.cancelledAt ?? ''}` }
+  if (by === 'system') {
+    demoNotifyGuest(c.userId, { ...base, title: 'Booking not confirmed', source: 'job:requests.released', link: `/booking/${d.reference}`,
+      body: `${d.hotel.name}, ${stay} (${d.reference}) wasn't confirmed in time, so the room was released. Nothing was charged.` })
+    demoNotifyStaff({ ...base, title: 'Room released', source: 'job:requests.released', link: '/dashboard/bookings',
+      body: `${d.reference} (${d.guest.name}) at ${d.hotel.name}, ${stay}, wasn't confirmed in time: the room is back on sale.` })
+    return
+  }
   const refunded = (d.refunds ?? []).filter((r) => r.status === 'processed')
   demoNotifyGuest(c.userId, { ...base, link: `/booking/${d.reference}`,
     body: `${d.hotel.name}, ${stay} (${d.reference}) was cancelled by ${by === 'guest' ? 'you' : 'the hotel'}.${refunded.length ? ' A refund is on its way.' : ''}` })
@@ -696,7 +745,7 @@ function demoCancelledNotices(c: DemoConfirmation, by: 'guest' | 'staff') {
  * The desk cancelled a demo booking (api.ts): mark the online confirmation cancelled with a full
  * refund when it was paid online, as the bookings trigger does, and send the notices.
  */
-export function demoDeskCancelled(reference: string) {
+export function demoDeskCancelled(reference: string, by: 'staff' | 'system' = 'staff') {
   const all = readDemoConfirmations()
   const found = all.find((c) => c.data.references.includes(reference))
   if (!found || found.data.status === 'cancelled') return
@@ -704,9 +753,22 @@ export function demoDeskCancelled(reference: string) {
   const refunds: RefundLine[] = paid ? [{ reference: `RVR-${Array.from({ length: 20 }, () => '0123456789ABCDEF'[Math.floor(Math.random() * 16)]).join('')}`,
     bookingReference: found.data.reference, amount: found.data.total, currency: found.data.currency, status: 'processed', processedAt: new Date().toISOString() }] : []
   const data: BookingConfirmation = { ...found.data, status: 'cancelled', paymentStatus: paid ? 'refunded' : found.data.paymentStatus,
-    cancelledAt: new Date().toISOString(), cancelledBy: 'staff', refunds: [...(found.data.refunds ?? []), ...refunds] }
+    confirmBy: null, cancelledAt: new Date().toISOString(), cancelledBy: by, refunds: [...(found.data.refunds ?? []), ...refunds] }
   writeDemoConfirmations(all.map((c) => (c === found ? { ...c, data } : c)))
-  demoCancelledNotices({ ...found, data }, 'staff')
+  // Rooms requested together are released together.
+  if (found.data.status === 'pending') {
+    const db = localDb.load()
+    for (const b of db.bookings) {
+      if (b.status !== 'pending' || !b.reference || !data.references.includes(b.reference)) continue
+      logDemoStatus(b.id, 'pending', 'cancelled', by, by === 'staff' ? staffAuth.user?.name ?? 'Demo Manager' : null)
+      b.status = 'cancelled'
+    }
+    localDb.save(db)
+    logDemoEmail(data.guest.email, `Booking not confirmed: ${data.reference} at ${data.hotel.name}`, [
+      `Hi ${data.guest.name},`, `${data.hotel.name} couldn't confirm booking ${data.references.join(', ')}${by === 'system' ? ' in time' : ''}, so the room was released.`, 'Nothing was charged.',
+    ], { kind: 'booking_cancelled', bookingReference: data.reference, hotel: emailHotel(data) })
+  }
+  demoCancelledNotices({ ...found, data }, by)
 }
 
 /** Holds that ran out after the guest opened Pay now (the demo twin of sweep_expired_holds). */
