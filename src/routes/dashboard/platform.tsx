@@ -8,6 +8,7 @@ import { Link } from '@tanstack/react-router'
 import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Hourglass, PhoneCall, Search, UsersRound } from 'lucide-react'
 import { Button, Card, Field, Input, Modal, Textarea } from '../../components/ui'
 import { PageBanner, BannerStats } from '../../components/PageBanner'
+import { PreviewsCard } from '../../components/admin/PreviewsCard'
 import { ToneBadge, type StatusTone } from '../../components/shared'
 import { awaiting, platformApi, SUSPEND_REASON_MAX } from '../../lib/platform-api'
 import { demoRequestsApi, type DemoRequestChange } from '../../lib/demo-requests-api'
@@ -82,6 +83,7 @@ export function PlatformPage() {
       </dl>
 
       <DemoRequests />
+      <PreviewsCard />
 
       <div className="flex flex-wrap items-center gap-3">
         <div role="tablist" aria-label="Show properties" className="flex flex-wrap gap-1 rounded-2xl bg-surface-2 p-1">

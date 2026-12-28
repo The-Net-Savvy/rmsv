@@ -219,6 +219,10 @@ plain text input). Never block a page because a key is missing.
   dates (two sites echoing each other would keep a cancelled stay blocked) nor unpaid holds. Our own stays come back as "closed", which is
   an echo unless they go past ours (`app.calendar_clashes`). Store no names from other calendars, and fetch only through `calendarUrl`
   (public https names) with redirects checked one by one. Demo mode adds sample dates (`lib/calendar-sync-api.ts`).
+  Hotel previews: private pages for hotels that haven't signed up (Platform → Hotel previews, super admin only), at `{root}/preview#<code>`
+  (`hotel_previews`: name, area, suggested address; 30 days; `create_hotel_preview`, `hotel_preview` → 404 removed, 410 expired `RVT01`). A preview is
+  never a property: it creates no hotel, account or trial and takes no booking. The page must always say Roomsville made it, that it isn't the
+  hotel's website and that rooms, prices and photos are examples; never use a hotel's own photos or logo there, and keep it noindex.
 - Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
   `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
   `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,

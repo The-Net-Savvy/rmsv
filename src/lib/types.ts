@@ -1387,3 +1387,13 @@ export interface SubscriptionPaymentStart {
   plan: PaidPlan
   months: number
 }
+
+/** A private page showing a hotel that hasn't signed up what its site could look like (super admin only). */
+export interface HotelPreview {
+  id: string; code: string; name: string; area: string; slug: string
+  /** Openings, at most one every 10 minutes. */
+  views: number; firstViewedAt: string | null; lastViewedAt: string | null
+  createdAt: string; expiresAt: string
+}
+/** What a preview link shows. `slug` is null once a hotel has taken the suggested address. */
+export interface HotelPreviewPage { name: string; area: string; slug: string | null; expiresAt: string }

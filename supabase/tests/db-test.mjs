@@ -3384,6 +3384,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'billing_overview', 'start_subscription_payment',
   // Demo calls: owners ask or cancel (each checks app.owns_organization), the super admin schedules (checks app.is_super_admin)
   'request_demo', 'cancel_demo_request', 'admin_set_demo_request',
+  // Hotel previews: the super admin makes them (checks app.is_super_admin itself), the link's random code opens one
+  'create_hotel_preview', 'hotel_preview',
   // Stage 18.12: keep or remove a new property's sample data (checks app.edits_hotel itself)
   'resolve_sample_data',
   // Calendar sync: a room's link and card (each checks app.manages_hotel / app.edits_hotel itself)
@@ -3409,6 +3411,61 @@ const exposed = callable.filter((f) => !GUEST_FUNCTIONS.includes(f))
 check('only guest-facing functions are executable by anon/authenticated (server-only ones are revoked)', exposed.length === 0, exposed.join(', '))
 const view = await one(`select reloptions from pg_class where relname = 'hotels_full'`)
 check('hotels_full is security_invoker', (view.reloptions ?? []).includes('security_invoker=true'), JSON.stringify(view))
+
+// --- hotel previews ------------------------------------------------------------------------------
+const makePreview = (slug = 'preview-palace', name = ' Preview Palace ') => `select * from create_hotel_preview('${name}', 'Ikeja', '${slug}')`
+for (const [who, role, uid] of [['anon', 'anon', null], ['hotel staff', 'authenticated', U.ekoAdmin]]) {
+  const r = await attempt(role, uid, makePreview())
+  check(`previews: ${who} can't make one (42501)`, !r.ok && r.code === '42501', r.code)
+}
+const pv = await as('authenticated', U.main, async (tx) => {
+  const before = (await tx.query('select (select count(*)::int from hotels) h, (select count(*)::int from organizations) o')).rows[0]
+  const row = (await tx.query(makePreview())).rows[0]
+  const after = (await tx.query('select (select count(*)::int from hotels) h, (select count(*)::int from organizations) o')).rows[0]
+  const listed = (await tx.query('select count(*)::int n from hotel_previews')).rows[0].n
+  const on = async (role, uid) => { await tx.exec(`reset role; set local role ${role}`); await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? '']) }
+  await on('authenticated', U.ekoAdmin)
+  const staffSee = (await tx.query('select count(*)::int n from hotel_previews')).rows[0].n
+  const staffDelete = (await tx.query('delete from hotel_previews returning id')).rows.length
+  await on('anon', null)
+  const open = async (code) => { await tx.exec('savepoint p'); try { return (await tx.query('select hotel_preview($1) p', [code])).rows[0].p } catch (e) { await tx.exec('rollback to savepoint p'); return e.code } }
+  const seen = await open(row.code)
+  await open(row.code)
+  const wrong = [await open('0'.repeat(16)), await open(null)]
+  await tx.exec('reset role')
+  const views = (await tx.query('select views from hotel_previews')).rows[0].views
+  await tx.exec("update hotel_previews set last_viewed_at = now() - interval '11 minutes'")
+  await open(row.code)
+  const later = (await tx.query('select views from hotel_previews')).rows[0].views
+  await tx.exec("update hotel_previews set slug = (select slug from hotels limit 1)")
+  const taken = await open(row.code)
+  await tx.exec("update hotel_previews set expires_at = now() - interval '1 second'")
+  const expired = await open(row.code)
+  await on('authenticated', U.main)
+  const removed = (await tx.query('delete from hotel_previews returning id')).rows.length
+  await on('anon', null)
+  return { before, after, row, listed, staffSee, staffDelete, seen, wrong, views, later, taken, expired, removed, gone: await open(row.code) }
+})
+check('previews: the super admin makes one (trimmed, 16-character code, 30 days)', pv.row.name === 'Preview Palace' && /^[0-9a-f]{16}$/.test(pv.row.code)
+  && Math.round((new Date(pv.row.expires_at) - new Date(pv.row.created_at)) / 86_400_000) === 30 && pv.listed === 1, JSON.stringify(pv.row))
+check('previews: no hotel or organization is created', JSON.stringify(pv.before) === JSON.stringify(pv.after), JSON.stringify([pv.before, pv.after]))
+check("previews: hotel staff can't see or remove them", pv.staffSee === 0 && pv.staffDelete === 0, JSON.stringify([pv.staffSee, pv.staffDelete]))
+check('previews: the link opens name, area and address, and nothing else', JSON.stringify(Object.keys(pv.seen).sort()) === '["area","expires_at","name","slug"]' && pv.seen.slug === 'preview-palace', JSON.stringify(pv.seen))
+check('previews: a wrong or missing code is P0002', pv.wrong.every((x) => x === 'P0002'), JSON.stringify(pv.wrong))
+check('previews: openings count once every 10 minutes', pv.views === 1 && pv.later === 2, JSON.stringify([pv.views, pv.later]))
+check('previews: an address a hotel has since taken is no longer offered', pv.taken.slug === null, JSON.stringify(pv.taken))
+check('previews: an expired link is RVT01, a removed one P0002', pv.expired === 'RVT01' && pv.removed === 1 && pv.gone === 'P0002', JSON.stringify([pv.expired, pv.removed, pv.gone]))
+const takenSlug = (await one('select slug from hotels limit 1')).slug
+for (const [what, sql, code] of [
+  ['a taken address', makePreview(takenSlug), 'RVO02'], ['a reserved address', makePreview('admin'), 'RVO01'],
+  ['a bad address', makePreview('Not ok!'), '22023'], ['a blank name', makePreview('blank-name', ' '), '22023'],
+  ['the same address twice', `select create_hotel_preview('One', 'Ikeja', 'twice-over'), create_hotel_preview('Two', 'Ikeja', 'twice-over')`, 'RVO02'],
+]) {
+  const r = await attempt('authenticated', U.main, sql)
+  check(`previews: ${what} is refused (${code})`, !r.ok && r.code === code, r.code)
+}
+const anonTable = await attempt('anon', null, 'select 1 from hotel_previews')
+check("previews: anon can't read the table (42501)", !anonTable.ok && anonTable.code === '42501', anonTable.code)
 
 // --- optional: write the policy table --------------------------------------------------
 if (process.argv.includes('--policies')) {

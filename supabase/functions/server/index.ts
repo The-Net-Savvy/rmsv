@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.19'
+export const VERSION = '0.18.21'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -2366,6 +2366,42 @@ app.post('/admin/demo-requests/:id/status', async (c) => {
   const res = await db.rpc('admin_set_demo_request', { p_id: id, p_action: body.action, p_scheduled_at: when,
     p_meeting_link: body.meetingLink ?? null, p_message: body.message ?? null })
   return c.json(keysToCamel(must(res, 'demo request')))
+})
+
+// --- Hotel previews ----------------------------------------------------------------------------------
+
+/** Private pages the super admin sends to hotels that haven't signed up. No hotel or account is created. */
+app.get('/admin/previews', async (c) => {
+  const { db } = await requireMainAdmin(c, 'see hotel previews')
+  const rows = must(await db.from('hotel_previews').select('*').order('created_at', { ascending: false }).limit(500), 'previews')
+  return c.json({ items: keysToCamel(rows) })
+})
+
+app.post('/admin/previews', async (c) => {
+  const { db } = await requireMainAdmin(c, 'make hotel previews')
+  const body = await readFields(c, {
+    name: { kind: 'text', min: 1, max: 120 }, area: { kind: 'text', min: 1, max: 80 }, slug: { kind: 'text', min: 1, max: 63 },
+  }, ['name', 'area', 'slug'])
+  const res = await db.rpc('create_hotel_preview', { p_name: body.name, p_area: body.area, p_slug: body.slug })
+  return c.json(keysToCamel(must(res, 'preview')), 201)
+})
+
+app.delete('/admin/previews/:id', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Preview id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'remove hotel previews')
+  const rows = must(await db.from('hotel_previews').delete().eq('id', id).select('id'), 'preview') as Row[]
+  if (!rows.length) throw new ApiError(404, 'Preview not found: it may already be removed')
+  return c.json({ id })
+})
+
+/** What a preview link shows. The code comes in the body, never the URL. 404 for no such preview, 410 once expired. */
+app.post('/previews/open', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['code'])
+  const code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : ''
+  if (!/^[0-9a-f]{16}$/.test(code)) throw new ApiError(400, "This preview link isn't complete: copy the whole link")
+  return c.json(keysToCamel(must(await clientFor().rpc('hotel_preview', { p_code: code }), 'preview')))
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
