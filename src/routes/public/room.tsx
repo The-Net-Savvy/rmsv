@@ -13,8 +13,7 @@ import { ApiRequestError } from '../../lib/http'
 import { DEFAULT_PARTY, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
 import { addDays, fmtDate, fmtTime, money, toISO } from '../../lib/utils'
 import { usePropertySite } from '../../lib/property-site'
-import { privateViewOf } from '../../lib/private-view'
-import { BookingOff, PrivateNotice } from '../../components/public/PrivateNotice'
+import { PrivateNotice } from '../../components/public/PrivateNotice'
 
 const routeApi = getRouteApi('/_public/rooms/$roomTypeId')
 const WINDOW = 120
@@ -135,7 +134,6 @@ export function RoomPage() {
         <aside>
           <Card className="sticky top-24 space-y-4 p-5">
             <p><span className="text-2xl font-bold text-strong">{money(rate, room.hotel.currency)}</span><span className="text-muted"> / night</span></p>
-            {privateViewOf(room.hotel.slug) ? <BookingOff /> : <>
             <DateRangeField checkIn={dates.checkIn} checkOut={dates.checkOut} isDisabled={(iso) => short.has(iso)}
               onChange={(d) => { setDates(d); if (d.checkIn && d.checkOut) apply(d) }} />
             {/* Done (or a click outside) recalculates the price at once: no separate "Update price" step. */}
@@ -159,7 +157,6 @@ export function RoomPage() {
               {bookable ? 'Reserve' : stay ? 'Not available for these dates' : 'Pick dates to see the price'}
             </Button>
             {bookable && <p className="text-center text-xs text-subtle">We hold {stay.rooms === 1 ? 'the room' : `${stay.rooms} rooms`} for {holdMinutes ?? 15} minutes while you book. Nothing is charged yet.</p>}
-            </>}
           </Card>
         </aside>
       </div>

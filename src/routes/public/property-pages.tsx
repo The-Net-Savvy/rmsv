@@ -65,7 +65,7 @@ export function PropertyRoomsPage() {
     <div className="pb-4">
       <PageHero title="Rooms" photo={photo}
         text={stay ? <>{fmtRange(stay.checkIn, stay.checkOut)} · {nightsLabel(nightsBetween(stay.checkIn, stay.checkOut))} · {guestsLabel(stay)}</> : `${hotel.roomTypes.length} room type${hotel.roomTypes.length === 1 ? '' : 's'} at ${hotel.name}. Pick your dates to see what is free.`} />
-      <div className={cn(wrap, 'relative z-10 -mt-8')}><StayPicker key={JSON.stringify(s)} slug={hotel.slug} search={search} /></div>
+      <div className={cn(wrap, 'relative z-10 -mt-8')}><StayPicker key={JSON.stringify(s)} search={search} /></div>
       <div className={cn(wrap, 'grid gap-8 pt-8 lg:grid-cols-[minmax(0,1fr)_340px]')}>
         <div className="min-w-0 space-y-4">
           {hotel.roomTypes.length === 0
