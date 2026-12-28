@@ -1783,6 +1783,19 @@ if (SERVICE_KEY) {
     if (!icalHadLink) await rest(`room_calendar_links?room_id=eq.${icalRoom}`, { method: 'DELETE' })
     // --- Demo calls: the owner asks, the super admin schedules ---
     const demoBody = { organizationId: org1810, name: 'Ada Owner', phone: '+234 803 000 0000', preferredTimes: 'Weekdays after 2pm, Lagos time', notes: 'Payments' }
+    // Hotel previews: made and removed here, so nothing is left behind.
+    const previewBody = { name: 'Preview Test Hotel', area: 'Ikeja', slug: `preview-test-${Date.now().toString(36)}` }
+    r = await call('/admin/previews', { method: 'POST', token: t184, json: previewBody })
+    check("previews POST /admin/previews: a hotel owner can't make one → 403", isErr(r, 403), show(r))
+    r = await call('/admin/previews', { method: 'POST', token: adminToken, json: previewBody })
+    const preview = r.body
+    check('previews POST /admin/previews: the super admin makes one → 201', r.status === 201 && /^[0-9a-f]{16}$/.test(preview?.code ?? ''), show(r))
+    r = await call('/previews/open', { method: 'POST', json: { code: preview?.code } })
+    check('previews POST /previews/open: anyone with the link sees it', r.status === 200 && r.body.name === previewBody.name && r.body.slug === previewBody.slug, show(r))
+    r = await call(`/admin/previews/${preview?.id}`, { method: 'DELETE', token: adminToken })
+    check('previews DELETE /admin/previews/:id → 200', r.status === 200, show(r))
+    r = await call('/previews/open', { method: 'POST', json: { code: preview?.code } })
+    check('previews … a removed link → 404', isErr(r, 404), show(r))
     r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })
     check('demo POST /admin/demo-requests needs a staff session → 401', isErr(r, 401), show(r))
     r = await call('/admin/demo-requests', { method: 'POST', token: t184, json: { ...demoBody, phone: '12' } })

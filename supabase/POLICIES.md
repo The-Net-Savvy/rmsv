@@ -156,6 +156,15 @@ Grants: **authenticated**: SELECT
 
 Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 
+## hotel_previews
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin removes previews | DELETE | authenticated |
+| the super admin sees previews | SELECT | authenticated |
+
+Grants: **authenticated**: DELETE, SELECT
+
 ## hotel_settings
 
 | Policy | Command | Roles |

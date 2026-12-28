@@ -14,6 +14,10 @@
       "headers": [{ "key": "Cache-Control", "value": "public, max-age=300" }]
     },
     {
+      "source": "/preview",
+      "headers": [{ "key": "X-Robots-Tag", "value": "noindex, nofollow" }]
+    },
+    {
       "source": "/((?!widget$|widget\\.js$).*)",
       "headers": [
         { "key": "Content-Security-Policy", "value": "frame-ancestors 'self'" },

@@ -21,6 +21,8 @@ import { BookPage } from './routes/public/book'
 import { BookingConfirmationPage, FindBookingPage, ManageBookingPage } from './routes/public/booking'
 import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
 import { WidgetPage, parseWidgetSearch } from './routes/widget'
+import { PreviewPage } from './routes/preview'
+import { previewsQuery } from './lib/preview-api'
 import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
 import { RegisterPage } from './routes/auth/register'
@@ -526,7 +528,7 @@ const platformRoute = createRoute({
   beforeLoad: () => {
     if (staffAuth.user?.role !== 'main_admin') throw redirect({ to: '/dashboard' })
   },
-  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(platformQuery()), qc.ensureQueryData(demoRequestsQuery('open'))]),
+  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(platformQuery()), qc.ensureQueryData(demoRequestsQuery('open')), qc.ensureQueryData(previewsQuery())]),
   component: PlatformPage,
 })
 
@@ -544,7 +546,16 @@ const widgetRoute = createRoute({
   component: WidgetPage,
 })
 
+/** A private preview for a hotel that hasn't signed up, on Roomsville's own address only (its code is in the #fragment). */
+const previewRoute = createRoute({
+  getParentRoute: () => rootRoute,
+  path: '/preview',
+  beforeLoad: () => (site.kind === 'single' || site.kind === 'marketing' ? undefined : leaveFor('marketing', `/preview${window.location.hash}`)),
+  component: PreviewPage,
+})
+
 const routeTree = rootRoute.addChildren([
+  previewRoute,
   widgetRoute,
   publicRoute.addChildren([landingRoute, publicHotelsRoute, publicHotelRoute, publicRoomRoute, compareRoute, wishlistRoute, ...propertyRoutes, bookRoute, findBookingRoute, bookingRoute, manageBookingRoute,
     ...systemPageRoutes, customPageRoute, blogIndexRoute, blogPostRoute,
