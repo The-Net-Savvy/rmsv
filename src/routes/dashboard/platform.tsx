@@ -8,6 +8,7 @@ import { Link } from '@tanstack/react-router'
 import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Hourglass, PhoneCall, Search, UsersRound } from 'lucide-react'
 import { Button, Card, Field, Input, Modal, Textarea } from '../../components/ui'
 import { PageBanner, BannerStats } from '../../components/PageBanner'
+import { RegisterHotelCard } from '../../components/admin/RegisterHotelCard'
 import { PreviewsCard } from '../../components/admin/PreviewsCard'
 import { ToneBadge, type StatusTone } from '../../components/shared'
 import { awaiting, platformApi, SUSPEND_REASON_MAX } from '../../lib/platform-api'
@@ -83,6 +84,7 @@ export function PlatformPage() {
       </dl>
 
       <DemoRequests />
+      <RegisterHotelCard />
       <PreviewsCard />
 
       <div className="flex flex-wrap items-center gap-3">
@@ -226,7 +228,7 @@ function OrganizationCard({ org }: { org: PlatformOrganization & { total: number
             {org.isDefault && <ToneBadge tone="neutral" dot={false}>Original</ToneBadge>}
           </h2>
           <p className="mt-0.5 text-sm text-muted">
-            {org.owner ? <>Owner: {org.owner.name ? `${org.owner.name} · ` : ''}{org.owner.email}</> : 'No owner on record'}
+            {org.owner ? <>Owner: {org.owner.name ? `${org.owner.name} · ` : ''}{org.owner.email}</> : unowned(org) ? 'No owner yet: hand it over under Register a hotel' : 'No owner on record'}
           </p>
           {!org.isDefault && <SubscriptionBar org={org} />}
         </div>
@@ -241,6 +243,9 @@ function OrganizationCard({ org }: { org: PlatformOrganization & { total: number
     </Card>
   )
 }
+
+/** Registered by the super admin and not handed over yet: its trial has not started. */
+const unowned = (o: PlatformOrganization) => o.subscription === 'trial' && !o.trialEndsAt
 
 /** Stage 18.10: the organization's trial or plan, and the super admin's two moves (mark subscribed, extend the trial). */
 function SubscriptionBar({ org }: { org: PlatformOrganization }) {
@@ -264,12 +269,13 @@ function SubscriptionBar({ org }: { org: PlatformOrganization }) {
   else if (org.subscription === 'active') badge = { tone: 'success', text: `${planName ? `Subscribed · ${planName}` : 'Subscribed'}${paid ? ` · paid until ${date(org.paidUntil!)}` : ''}` }
   else if (org.removalHeldAt) badge = { tone: 'danger', text: 'Trial ended · kept: guests booked or paid there' }
   else if (org.locked && ends) badge = { tone: 'danger', text: `Trial ended · removed ${date(new Date(ends + GRACE_DAYS * 86_400_000).toISOString())} unless subscribed` }
+  else if (unowned(org)) badge = { tone: 'neutral', text: 'Waiting for its owner · trial not started' }
   else badge = { tone: 'warning', text: ends ? `Free trial · ends ${date(org.trialEndsAt!)}` : 'Free trial' }
 
   return (
     <div className="mt-2 flex flex-wrap items-center gap-2">
       <ToneBadge tone={badge.tone}>{badge.text}</ToneBadge>
-      {org.subscription === 'trial' && (
+      {org.subscription === 'trial' && !unowned(org) && (
         <>
           <label className="sr-only" htmlFor={`plan-${org.id}`}>Plan for {org.name}</label>
           <select id={`plan-${org.id}`} value={plan} onChange={(e) => setPlan(e.target.value as PlanName)}

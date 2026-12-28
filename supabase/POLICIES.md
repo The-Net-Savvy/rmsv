@@ -165,6 +165,14 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, INSERT, SELECT
 
 Grants: **authenticated**: DELETE, SELECT
 
+## hotel_registrations
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| the super admin sees registrations | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## hotel_settings
 
 | Policy | Command | Roles |

@@ -1,3 +1,4 @@
+import './lib/private-view' // first: takes a private link's code out of the address before the router reads it
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
 import { QueryClientProvider } from '@tanstack/react-query'

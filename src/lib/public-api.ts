@@ -7,11 +7,14 @@ import { demoRoomBlocked, demoRoomTakenElsewhere } from './demo-admin'
 import { latency, localDb } from './api'
 import { demoCatalog, demoStatus, type DemoHotel } from './content-api'
 import { demoHotelLocked } from './platform-api'
+import { loadPrivateSite } from './private-view'
+import { readDemoRegistrations, writeDemoRegistrations } from './register-api'
 import { ApiRequestError, fetchAPI } from './http'
 import { stayProblem } from './search'
+import { IMG } from './seed'
 import { isSupabaseConfigured } from './supabase'
 import type {
-  AmenityRef, HotelPage, HotelQuery, NightAvailability, Paged, PlaceSuggestion, PublicHotel, PublicRoomType, Quote, QuoteRequest,
+  AmenityRef, HotelPage, HotelQuery, NightAvailability, Paged, PlaceSuggestion, PrivateSite, PublicHotel, PublicRoomType, Quote, QuoteRequest,
   Room, RoomTypePage, SiteStatus, Stay,
 } from './types'
 import { priceStay, type ServicePricingMode } from './pricing'
@@ -34,6 +37,8 @@ export interface PublicApi {
   hotelAmenities(): Promise<AmenityRef[]>
   /** Stage 18.6: what a property address shows; a 404 ApiRequestError when no property uses it. */
   siteStatus(slug: string): Promise<SiteStatus>
+  /** A registered hotel's private link: its page while pending; 404 for no such link, 410 once it has expired. */
+  openPrivateSite(code: string, count: boolean): Promise<PrivateSite | { live: true }>
 }
 
 /** Does one room sleep its share of the party? Children may use adult beds, not the reverse. */
@@ -116,6 +121,25 @@ function findDemoHotel(idOrSlug: string) {
   return h
 }
 
+function demoHotelPage(h: DemoHotel, stay: Stay | null | undefined): HotelPage {
+  const { cat, amenities, hotelOf } = demoWorld()
+  const rooms = hotelOf(h)
+  const rated = demoRoomRatings()
+  const roomTypes = rooms.map((r) => {
+    const t = { ...demoRoomType(r, h.id, amenities), ...rated(r.id) }
+    return stay ? { ...t, availableRooms: demoRoomFree(r, stay.checkIn, stay.checkOut) ? 1 : 0, fitsParty: fitsShare(t, stay) } : t
+  }).sort((a, b) => a.basePrice - b.basePrice)
+  return {
+    ...demoHotel(h, rooms, stay ?? null, amenities),
+    amenities: demoHotelAmenities(rooms, cat),
+    roomTypes,
+    services: cat.services.filter((s) => s.hotelId === h.id && s.isActive).map(({ id, name, description, price, pricing }) => ({ id, name, description, price, pricing })),
+    settings: cat.settings[h.id] ?? null,
+    reviews: approvedDemoReviews(h.id, 30),
+    siteContent: readDemoSiteContent(h.id),
+  }
+}
+
 const localPublic: PublicApi = {
   async siteStatus(slug) {
     await latency(null)
@@ -161,23 +185,21 @@ const localPublic: PublicApi = {
 
   async getHotel(idOrSlug, stay) {
     checkStay(stay)
-    const { cat, amenities, hotelOf } = demoWorld()
-    const h = findDemoHotel(idOrSlug)
-    const rooms = hotelOf(h)
-    const rated = demoRoomRatings()
-    const roomTypes = rooms.map((r) => {
-      const t = { ...demoRoomType(r, h.id, amenities), ...rated(r.id) }
-      return stay ? { ...t, availableRooms: demoRoomFree(r, stay.checkIn, stay.checkOut) ? 1 : 0, fitsParty: fitsShare(t, stay) } : t
-    }).sort((a, b) => a.basePrice - b.basePrice)
-    return latency({
-      ...demoHotel(h, rooms, stay ?? null, amenities),
-      amenities: demoHotelAmenities(rooms, cat),
-      roomTypes,
-      services: cat.services.filter((s) => s.hotelId === h.id && s.isActive).map(({ id, name, description, price, pricing }) => ({ id, name, description, price, pricing })),
-      settings: cat.settings[h.id] ?? null,
-      reviews: approvedDemoReviews(h.id, 30),
-      siteContent: readDemoSiteContent(h.id),
-    })
+    return latency(demoHotelPage(findDemoHotel(idOrSlug), stay))
+  },
+
+  async openPrivateSite(code, count) {
+    await latency(null)
+    const rows = readDemoRegistrations()
+    const row = rows.find((r) => r.code === code)
+    const h = row && demoCatalog().hotels.find((x) => x.id === row.hotelId)
+    if (!row || !h) throw demoProblem("This private link doesn't work. It may have been replaced, or part of the link is missing.", 404)
+    if (demoStatus(h) !== 'pending') return { live: true }
+    if (Date.parse(row.linkExpiresAt) <= Date.now() || demoHotelLocked(h)) throw demoProblem('This private link has expired. Ask Roomsville for a new one.', 410)
+    if (count && (!row.lastViewedAt || Date.parse(row.lastViewedAt) < Date.now() - 600_000)) {
+      writeDemoRegistrations(rows.map((r) => (r === row ? { ...r, views: r.views + 1, lastViewedAt: new Date().toISOString() } : r)))
+    }
+    return { live: false, slug: h.slug, awaitingOwner: !row.handedOverAt, hotel: demoHotelPage(h, null) }
   },
 
   async hotelsByIds(ids) {
@@ -276,6 +298,7 @@ function stayQuery(stay: Stay | null | undefined, into = new URLSearchParams()) 
 const withQuery = (path: string, p: URLSearchParams) => (p.size ? `${path}?${p}` : path)
 
 const supabasePublic: PublicApi = {
+  openPrivateSite: (code, count) => fetchAPI('/private-site/open', { method: 'POST', body: { code, count }, readOnly: true }),
   siteStatus: (slug) => fetchAPI(`/site/${encodeURIComponent(slug)}`, { timeoutMs: 8000 }),
   searchHotels(q) {
     const p = stayQuery(q.stay)
@@ -327,4 +350,33 @@ const supabasePublic: PublicApi = {
 
 interface ServerQuoteLine { serviceId: string; name: string; pricing: ServicePricingMode; quantity: number; unitPrice: number | string; total: number | string }
 
-export const publicApi: PublicApi = isSupabaseConfigured ? supabasePublic : localPublic
+const backend = isSupabaseConfigured ? supabasePublic : localPublic
+
+/**
+ * The hotel behind this tab's private link, if there is one (lib/private-view.ts). Rooms the hotel has no photos of yet show
+ * an example one; the notice on every page says so.
+ */
+export const privateSite = () => loadPrivateSite(async (code, count) => {
+  const r = await backend.openPrivateSite(code, count)
+  if (r.live) return r
+  const examples = [IMG.room1, IMG.room2, IMG.room3]
+  const roomTypes = r.hotel.roomTypes.map((t, i) => (t.images.length ? t : { ...t, images: [examples[i % examples.length]!] }))
+  return { ...r, hotel: { ...r.hotel, roomTypes } }
+})
+
+/** A hotel seen through its private link is read with that link; there is nothing to check dates or prices against yet. */
+export const publicApi: PublicApi = {
+  ...backend,
+  async getHotel(idOrSlug, stay) {
+    const p = await privateSite()
+    return p && (p.slug === idOrSlug || p.hotel.id === idOrSlug) ? p.hotel : backend.getHotel(idOrSlug, stay)
+  },
+  async getRoomType(id, stay) {
+    const p = await privateSite()
+    const type = p?.hotel.roomTypes.find((t) => t.id === id)
+    return p && type ? { ...type, hotel: p.hotel, services: p.hotel.services } : backend.getRoomType(id, stay)
+  },
+  async roomTypeCalendar(id, from, to) {
+    return (await privateSite())?.hotel.roomTypes.some((t) => t.id === id) ? [] : backend.roomTypeCalendar(id, from, to)
+  },
+}

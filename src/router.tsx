@@ -22,6 +22,7 @@ import { BookingConfirmationPage, FindBookingPage, ManageBookingPage } from './r
 import { parseHotelsSearch, parseStaySearch, stayFromSearch } from './lib/search'
 import { WidgetPage, parseWidgetSearch } from './routes/widget'
 import { PreviewPage } from './routes/preview'
+import { registrationsQuery } from './lib/register-api'
 import { previewsQuery } from './lib/preview-api'
 import { publicHotelQuery, roomTypeQuery } from './lib/public-queries'
 import { LoginPage } from './routes/auth/login'
@@ -528,7 +529,7 @@ const platformRoute = createRoute({
   beforeLoad: () => {
     if (staffAuth.user?.role !== 'main_admin') throw redirect({ to: '/dashboard' })
   },
-  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(platformQuery()), qc.ensureQueryData(demoRequestsQuery('open')), qc.ensureQueryData(previewsQuery())]),
+  loader: ({ context: { queryClient: qc } }) => Promise.all([qc.ensureQueryData(platformQuery()), qc.ensureQueryData(demoRequestsQuery('open')), qc.ensureQueryData(previewsQuery()), qc.ensureQueryData(registrationsQuery())]),
   component: PlatformPage,
 })
 

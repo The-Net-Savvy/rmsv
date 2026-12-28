@@ -12,7 +12,7 @@ import { Button, Card, Field, Input, Modal } from '../ui'
 
 const day = (iso: string) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' })
 /** "La Topik Hotel & Suites" → "la-topik": the words every hotel shares are dropped, unless nothing is left. */
-const suggestSlug = (name: string) => {
+export const suggestSlug = (name: string) => {
   const all = slugify(name)
   const short = all.split('-').filter((w) => !['hotel', 'hotels', 'suite', 'suites', 'and'].includes(w)).join('-')
   return short.length >= 3 ? short : all
@@ -43,6 +43,8 @@ export function PreviewsCard() {
     onError: (err) => toast.fromError(err, 'Could not make the preview'),
   })
   const submit = (e: FormEvent) => { e.preventDefault(); create.mutate() }
+  // Register a hotel replaced previews: this stays only while there are links still out.
+  if (data.length === 0) return null
 
   return (
     <Card className="overflow-hidden p-0">

@@ -36,6 +36,8 @@ export interface DemoOrganization {
   id: string; name: string; ownerName: string; ownerEmail: string; createdAt: string
   /** Stage 18.10. Missing on organizations recorded before the trial existed: those count as subscribed, as in Postgres. */
   subscription?: Subscription; trialEndsAt?: string | null; plan?: PlanName | null; subscribedAt?: string | null
+  /** Registered by the super admin and not handed over yet: no owner, trial not started. */
+  awaitingOwner?: boolean
   /** Billing: end of the paid time (null = no end). */
   paidUntil?: string | null
 }
@@ -57,12 +59,13 @@ export function saveDemoOrganization(next: DemoOrganization) {
 }
 
 /** Owner sign-up in demo mode: the organization behind the new pending property. */
-export function demoRecordOrganization(o: { name: string; ownerName: string; ownerEmail: string }): string {
+export function demoRecordOrganization(o: { name: string; ownerName: string; ownerEmail: string; awaitingOwner?: boolean }): string {
   const id = `org-${uid()}`
   const now = Date.now()
-  writeOrgs([...readOrgs(), { id, ...o, createdAt: new Date(now).toISOString(), subscription: 'trial', trialEndsAt: new Date(now + TRIAL_DAYS * 86_400_000).toISOString() }])
+  writeOrgs([...readOrgs(), { id, ...o, createdAt: new Date(now).toISOString(), subscription: 'trial', trialEndsAt: o.awaitingOwner ? null : new Date(now + TRIAL_DAYS * 86_400_000).toISOString() }])
   return id
 }
+export const removeDemoOrganization = (id: string) => writeOrgs(readOrgs().filter((o) => o.id !== id))
 
 /** Stage 18.10: whether a demo property's organization is on a trial that has run out (its site is paused). */
 export function demoHotelLocked(h: DemoHotel): boolean {
@@ -139,7 +142,7 @@ function demoOverview(): PlatformOverview {
       suspended: all.filter((p) => p.status === 'suspended').length,
       bookings30d: all.reduce((n, p) => n + p.bookings30d, 0),
       staff: organizations.reduce((n, o) => n + o.members, 0),
-      onTrial: organizations.filter((o) => o.subscription === 'trial' && !o.locked).length,
+      onTrial: organizations.filter((o) => o.subscription === 'trial' && !!o.trialEndsAt && !o.locked).length,
       trialEnded: organizations.filter((o) => o.locked).length,
     },
     organizations,
@@ -158,6 +161,7 @@ function demoSetStatus(hotelId: string, status: 'active' | 'suspended', reason?:
   const from = demoStatus(h)
   if (from === status) throw new ApiRequestError(409, `${h.name} is already ${status}`)
 
+  if (status === 'active' && orgOf(h, readOrgs()).awaitingOwner) throw new ApiRequestError(409, `${h.name} has no owner yet: hand it over to its owner before it goes live`)
   let kind: NotificationKind
   let title: string
   let body: string
@@ -194,6 +198,7 @@ function demoSetSubscription(organizationId: string, change: { action: 'activate
     if (organizationId === DEMO_ORG.id && change.action === 'extend') throw new ApiRequestError(400, "The default organization can't be put on a trial")
     throw new ApiRequestError(404, organizationId === DEMO_ORG.id ? 'The demo organization is already subscribed' : 'Organization not found')
   }
+  if (o.awaitingOwner) throw new ApiRequestError(409, `${o.name} has no owner yet: hand it over first, and its trial starts then`)
   if (change.action === 'activate') {
     Object.assign(o, { subscription: 'active', plan: change.plan, subscribedAt: o.subscribedAt ?? new Date().toISOString() })
     if (o.ownerEmail) {

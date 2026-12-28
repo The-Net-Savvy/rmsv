@@ -646,6 +646,22 @@ Deno.test('hotel previews: managing them needs a staff session; a link needs its
   }
 })
 
+Deno.test('register a hotel: every step needs a staff session; a private link needs its whole code', async () => {
+  const id = '00000000-0000-4000-8000-000000000001'
+  const json = { 'content-type': 'application/json' }
+  for (const [method, path] of [['GET', '/admin/registrations'], ['POST', '/admin/registrations'], ['POST', `/admin/registrations/${id}/link`],
+    ['POST', `/admin/registrations/${id}/owner`], ['DELETE', `/admin/registrations/${id}`]] as const) {
+    const res = await req(path, method === 'POST' ? { method, headers: json, body: '{"email":"a@b.test"}' } : { method })
+    assertEquals(res.status, 401, `${method} ${path} needs a session`)
+    await res.body?.cancel()
+  }
+  for (const body of ['{}', '{"code":"abc"}', '{"code":5}', '{"code":"0123456789abcdef","x":1}']) {
+    const res = await req('/private-site/open', { method: 'POST', headers: json, body })
+    assertEquals(res.status, 400, body)
+    await res.body?.cancel()
+  }
+})
+
 Deno.test('demo calls: the endpoints need a staff session', async () => {
   const id = '00000000-0000-4000-8000-000000000001'
   for (const [method, path] of [['GET', '/admin/demo-requests'], ['POST', '/admin/demo-requests'], ['POST', `/admin/demo-requests/${id}/cancel`], ['POST', `/admin/demo-requests/${id}/status`], ['POST', `/admin/hotels/${id}/samples`]] as const) {

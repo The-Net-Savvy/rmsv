@@ -1796,6 +1796,37 @@ if (SERVICE_KEY) {
     check('previews DELETE /admin/previews/:id → 200', r.status === 200, show(r))
     r = await call('/previews/open', { method: 'POST', json: { code: preview?.code } })
     check('previews … a removed link → 404', isErr(r, 404), show(r))
+    // Register a hotel: made and removed here (the owner account too), so nothing is left behind.
+    const regTag = Date.now().toString(36)
+    const regBody = { name: `Register Test ${regTag}`, slug: `register-test-${regTag}`, city: 'Ikeja', country: 'Nigeria', phone: '0800 000 0000', currency: 'NGN' }
+    r = await call('/admin/registrations', { method: 'POST', token: t184, json: regBody })
+    check("register POST /admin/registrations: a hotel owner can't → 403", isErr(r, 403), show(r))
+    r = await call('/admin/registrations', { method: 'POST', token: adminToken, json: regBody })
+    const reg = r.json
+    check('register POST /admin/registrations: the super admin registers one → 201', r.status === 201 && reg?.status === 'pending' && /^[0-9a-f]{16}$/.test(reg?.code ?? ''), show(r))
+    r = await call(`/hotels/${regBody.slug}`)
+    check('register … hidden from everyone without the link → 404', isErr(r, 404), show(r))
+    r = await call(`/site/${regBody.slug}`)
+    check('register … its address says pending', r.status === 200 && r.json.status === 'pending', show(r))
+    r = await call('/private-site/open', { method: 'POST', json: { code: reg?.code, count: true } })
+    check('register POST /private-site/open: the link shows the real site with its sample rooms', r.status === 200 && r.json.awaitingOwner === true
+      && r.json.hotel?.name === regBody.name && r.json.hotel.roomTypes.length === 2, show(r))
+    const regRoom = r.json?.hotel?.roomTypes?.[0]?.id
+    r = await call(`/room-types/${regRoom}`)
+    check("register … its rooms can't be opened to book → 404", isErr(r, 404), show(r))
+    r = await call(`/admin/registrations/${reg?.id}/link`, { method: 'POST', token: adminToken })
+    const regCode = r.json?.code
+    check('register … a new link', r.status === 200 && regCode !== reg?.code, show(r))
+    r = await call('/private-site/open', { method: 'POST', json: { code: reg?.code } })
+    check('register … and the old one stops → 404', isErr(r, 404), show(r))
+    r = await call('/admin/registrations', { token: adminToken })
+    check('register GET /admin/registrations lists it', r.status === 200 && r.json.items.some((x) => x.hotelId === reg?.id && x.name === regBody.name && !x.handedOverAt), show(r))
+    r = await call(`/admin/registrations/${reg?.id}`, { method: 'DELETE', token: t184 })
+    check("register … a hotel owner can't remove it → 403", isErr(r, 403), show(r))
+    r = await call(`/admin/registrations/${reg?.id}`, { method: 'DELETE', token: adminToken })
+    check('register DELETE /admin/registrations/:id → 200', r.status === 200, show(r))
+    r = await call('/private-site/open', { method: 'POST', json: { code: regCode } })
+    check('register … then its link → 404', isErr(r, 404), show(r))
     r = await call('/admin/demo-requests', { method: 'POST', json: demoBody })
     check('demo POST /admin/demo-requests needs a staff session → 401', isErr(r, 401), show(r))
     r = await call('/admin/demo-requests', { method: 'POST', token: t184, json: { ...demoBody, phone: '12' } })
