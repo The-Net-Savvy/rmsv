@@ -223,6 +223,14 @@ plain text input). Never block a page because a key is missing.
   (`hotel_previews`: name, area, suggested address; 30 days; `create_hotel_preview`, `hotel_preview` → 404 removed, 410 expired `RVT01`). A preview is
   never a property: it creates no hotel, account or trial and takes no booking. The page must always say Roomsville made it, that it isn't the
   hotel's website and that rooms, prices and photos are examples; never use a hotel's own photos or logo there, and keep it noindex.
+  Register a hotel: the super admin sets up a hotel's REAL property before its owner has an account (Platform → Register a hotel, `register_hotel`): an
+  organization with `awaiting_owner` (no owner, `trial_ends_at` null: the trial hasn't started, sweeps skip it) and its pending property with samples. The
+  private link `{slug}.<root>/#view=<code>` (`hotel_registrations`, 30 days, `renew_private_link`) opens the real site while it is pending:
+  `lib/private-view.ts` takes the code out of the address (this tab only), `publicApi` reads through `POST /private-site/open` (service role after
+  `private_hotel(code)`), `SiteGate` lets it past "coming soon", `PrivateNotice` says who made it and `BookingOff` replaces every booking control: keep both
+  on any new hotel page. `hand_over_hotel` (`POST /admin/registrations/:id/owner`, invites a new email) makes the owner; the `start_with_owner` trigger on
+  memberships starts the trial. Without an owner a hotel never goes live or gets a subscription (`RVO12`); `remove_registered_hotel` only then (`RVO13`).
+  The Hotel previews card shows only while previews are left.
 - Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
   `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
   `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,

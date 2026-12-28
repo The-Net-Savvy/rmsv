@@ -1395,5 +1395,18 @@ export interface HotelPreview {
   views: number; firstViewedAt: string | null; lastViewedAt: string | null
   createdAt: string; expiresAt: string
 }
+/** A property the super admin registered for a hotel whose owner has no account yet, and its private link. */
+export interface RegisteredHotel {
+  hotelId: string; name: string; slug: string; city: string; country: string; phone: string | null; status: PropertyStatus
+  code: string; linkExpiresAt: string
+  /** Openings of the current link, at most one every 10 minutes. */
+  views: number; lastViewedAt: string | null
+  /** Set once it was handed over (the trial started then). */
+  ownerEmail: string | null; handedOverAt: string | null
+  createdAt: string
+}
+export interface HandOverResult { email: string; invited: boolean; trialEndsAt: string }
+/** What a private link opens: the hotel's page while it is still pending. */
+export interface PrivateSite { live: false; slug: string; awaitingOwner: boolean; hotel: HotelPage }
 /** What a preview link shows. `slug` is null once a hotel has taken the suggested address. */
 export interface HotelPreviewPage { name: string; area: string; slug: string | null; expiresAt: string }

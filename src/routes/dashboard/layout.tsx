@@ -15,6 +15,7 @@ import { resetDemoAdmin } from '../../lib/demo-admin'
 import { resetDemoCms } from '../../lib/cms-api'
 import { resetDemoOrganizations } from '../../lib/platform-api'
 import { resetDemoPreviews } from '../../lib/preview-api'
+import { resetDemoRegistrations } from '../../lib/register-api'
 import { resetDemoCallRequests } from '../../lib/demo-requests-api'
 import { resetDemoBilling } from '../../lib/billing-api'
 import { brandTokens, DEFAULT_BRAND } from '../../lib/theme-tokens'
@@ -85,7 +86,7 @@ export function DashboardLayout() {
       resetDemoAdmin()
       resetDemoCms()
       resetDemoOrganizations()
-      resetDemoCallRequests(); resetDemoBilling(); resetDemoPreviews()
+      resetDemoCallRequests(); resetDemoBilling(); resetDemoPreviews(); resetDemoRegistrations()
       brandTokens.setSite(DEFAULT_BRAND)
       await qc.invalidateQueries()
       toast.info('Demo data reset', { description: 'Rooms, guests, bookings, hotel content, brand, pages and blog are back to the starting set.' })

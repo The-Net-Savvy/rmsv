@@ -3386,6 +3386,8 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'request_demo', 'cancel_demo_request', 'admin_set_demo_request',
   // Hotel previews: the super admin makes them (checks app.is_super_admin itself), the link's random code opens one
   'create_hotel_preview', 'hotel_preview',
+  // Register a hotel: the super admin only (each checks); private_hotel stays server-only
+  'register_hotel', 'renew_private_link', 'hand_over_hotel', 'remove_registered_hotel',
   // Stage 18.12: keep or remove a new property's sample data (checks app.edits_hotel itself)
   'resolve_sample_data',
   // Calendar sync: a room's link and card (each checks app.manages_hotel / app.edits_hotel itself)
@@ -3466,6 +3468,85 @@ for (const [what, sql, code] of [
 }
 const anonTable = await attempt('anon', null, 'select 1 from hotel_previews')
 check("previews: anon can't read the table (42501)", !anonTable.ok && anonTable.code === '42501', anonTable.code)
+
+// --- register a hotel ----------------------------------------------------------------------------
+const register = (slug = 'lagoon-lodge', name = 'Lagoon Lodge') => `select register_hotel('${name}', '${slug}', 'Ikeja', 'Nigeria', '0800 000 0000', 'NGN') r`
+for (const [who, role, uid] of [['anon', 'anon', null], ['hotel staff', 'authenticated', U.ekoAdmin]]) {
+  const r = await attempt(role, uid, register())
+  check(`register: ${who} can't register a hotel (42501)`, !r.ok && r.code === '42501', r.code)
+}
+const rg = await as('authenticated', U.main, async (tx) => {
+  const on = async (role, uid) => { await tx.exec(`reset role; set local role ${role}`); await tx.query(`select set_config('request.jwt.claim.sub', $1, true)`, [uid ?? '']) }
+  const n = async (sql, p = []) => (await tx.query(sql, p)).rows[0]
+  const tryIt = async (sql, p = []) => { await tx.exec('savepoint s'); try { const x = (await tx.query(sql, p)).rows; return x[0] ?? {} } catch (e) { await tx.exec('rollback to savepoint s'); return e.code } }
+  const o = {}
+  const h = o.h = (await n(register())).r
+  await tx.exec('reset role')
+  o.org = await n('select * from organizations where id = $1', [h.organization_id])
+  o.samples = (await n('select count(*)::int n from rooms where hotel_id = $1', [h.id])).n
+  await on('service_role', null)
+  await tx.query('select sweep_trials(50)')
+  o.open = (await n('select private_hotel($1, true) p', [h.code])).p
+  await n('select private_hotel($1, true) p', [h.code])
+  o.wrong = await tryIt("select private_hotel('0000000000000000')")
+  await on('anon', null)
+  o.anonOpen = await tryIt('select private_hotel($1)', [h.code])
+  o.anonHotel = (await n('select count(*)::int n from hotels where id = $1', [h.id])).n
+  o.status = (await n("select site_status('lagoon-lodge') s")).s.status
+  await on('authenticated', U.ekoAdmin)
+  o.staffRows = (await n('select count(*)::int n from hotel_registrations')).n
+  o.staffHotel = (await n('select count(*)::int n from hotels where id = $1', [h.id])).n
+  o.staffHand = await tryIt('select hand_over_hotel($1, $2)', [h.id, U.ekoAdmin])
+  o.staffRemove = await tryIt('select remove_registered_hotel($1)', [h.id])
+  await on('authenticated', U.main)
+  o.views = (await n('select views from hotel_registrations')).views
+  o.renewed = (await n('select renew_private_link($1) r', [h.id])).r
+  await tx.exec('reset role')
+  o.oldCode = await tryIt('select private_hotel($1)', [h.code])
+  await on('authenticated', U.main)
+  o.live = [await tryIt('update hotels set is_active = true where id = $1', [h.id]), await tryIt("update hotels set status = 'active' where id = $1", [h.id])]
+  o.activate = await tryIt("select admin_set_subscription($1, 'activate', 'starter')", [h.organization_id])
+  o.toMain = await tryIt('select hand_over_hotel($1, $2)', [h.id, U.main])
+  // Removing: an unowned one goes, organization and all.
+  const second = (await n(register('second-lodge', 'Second Lodge'))).r
+  await tx.query('select remove_registered_hotel($1)', [second.id])
+  o.left = [(await n('select count(*)::int n from hotels where id = $1', [second.id])).n, (await n('select count(*)::int n from organizations where id = $1', [second.organization_id])).n]
+  o.hand = (await n("select hand_over_hotel($1, $2, 'Olu Owner') r", [h.id, U.ekoAdmin])).r
+  o.again = await tryIt('select hand_over_hotel($1, $2)', [h.id, U.ekoAdmin])
+  o.removeOwned = await tryIt('select remove_registered_hotel($1)', [h.id])
+  await tx.exec('reset role')
+  o.after = await n(`select o.awaiting_owner, o.owner_user_id, round(extract(epoch from o.trial_ends_at - now()) / 86400)::int days, r.handed_over_at is not null handed, r.owner_email
+    from organizations o join hotels h on h.organization_id = o.id join hotel_registrations r on r.hotel_id = h.id where o.id = $1`, [h.organization_id])
+  o.liveNow = await tryIt("update hotels set status = 'active' where id = $1", [h.id])
+  o.openLive = (await n('select private_hotel($1) p', [o.renewed.code])).p
+  await tx.exec("update hotels set status = 'pending'  where id = '" + h.id + "'; update hotel_registrations set link_expires_at = now()")
+  o.expired = await tryIt('select private_hotel($1)', [o.renewed.code])
+  await on('authenticated', U.ekoAdmin)
+  o.ownerSees = (await n('select count(*)::int n from hotels where id = $1', [h.id])).n
+  o.ownerOwns = (await n('select app.owns_organization($1) x', [h.organization_id])).x
+  return o
+})
+const js = JSON.stringify
+check('register: a pending hotel with sample rooms, in an organization with no owner and no trial running', rg.h.status === 'pending' && rg.samples === 5
+  && rg.org.awaiting_owner && rg.org.owner_user_id === null && rg.org.subscription === 'trial' && rg.org.trial_ends_at === null, js([rg.h, rg.samples, rg.org]))
+check('register: the private link opens it for the server only', rg.open.hotel_id === rg.h.id && rg.open.pending && rg.open.awaiting_owner && rg.anonOpen === '42501' && rg.wrong === 'P0002', js([rg.open, rg.anonOpen, rg.wrong]))
+check('register: everyone else sees "coming soon", not the hotel', rg.anonHotel === 0 && rg.status === 'pending' && rg.staffHotel === 0, js([rg.anonHotel, rg.status, rg.staffHotel]))
+check('register: openings count once every 10 minutes', rg.views === 1, rg.views)
+check("register: hotel staff can't see registrations, hand over or remove", rg.staffRows === 0 && rg.staffHand === '42501' && rg.staffRemove === '42501', js([rg.staffRows, rg.staffHand, rg.staffRemove]))
+check('register: a new link replaces the old one', rg.renewed.code !== rg.h.code && rg.oldCode === 'P0002', js([rg.renewed, rg.oldCode]))
+check("register: without an owner it can't go live or be subscribed (RVO12)", rg.live.every((x) => x === 'RVO12') && rg.activate === 'RVO12', js([rg.live, rg.activate]))
+check("register: it can't be handed to a main admin (RVS01)", rg.toMain === 'RVS01', js(rg.toMain))
+check('register: removing an unowned one takes its organization too', js(rg.left) === '[0,0]', js(rg.left))
+check('register: handing over makes them the owner and starts the 7-day trial', !rg.after.awaiting_owner && rg.after.owner_user_id === U.ekoAdmin && rg.after.days === 7
+  && rg.after.handed && !!rg.after.owner_email && rg.ownerSees === 1 && rg.ownerOwns, js([rg.after, rg.ownerSees, rg.ownerOwns]))
+check('register: only once, and an owned hotel is never removed here (RVO13)', rg.again === 'RVO13' && rg.removeOwned === 'RVO13', js([rg.again, rg.removeOwned]))
+check('register: with an owner it can go live; the link then just points at the site', typeof rg.liveNow === 'object' && rg.openLive.pending === false, js([rg.liveNow, rg.openLive]))
+check('register: an expired link is RVT01', rg.expired === 'RVT01', js(rg.expired))
+for (const [what, sql, code] of [['a taken address', register(takenSlug), 'RVO02'], ['a reserved address', register('admin'), 'RVO01'], ['a blank name', register('blank-name', ' '), '22023'],
+  ['the same name twice', `select register_hotel('Twin', 'twin-a', 'Ikeja', 'Nigeria'), register_hotel('Twin', 'twin-b', 'Ikeja', 'Nigeria')`, 'RVO09']]) {
+  const r = await attempt('authenticated', U.main, sql)
+  check(`register: ${what} is refused (${code})`, !r.ok && r.code === code, r.code)
+}
 
 // --- optional: write the policy table --------------------------------------------------
 if (process.argv.includes('--policies')) {

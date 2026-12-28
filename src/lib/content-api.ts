@@ -247,12 +247,12 @@ function saveContent(db: ContentDb) {
 export function resetDemoContent() { saveContent(freshContent()) }
 
 /** Demo owner signup (Stage 18.4): the new property waits, inactive, for the main admin to approve it. */
-export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string; organizationId?: string }) {
+export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string; organizationId?: string; phone?: string | null }) {
   const db = loadContent()
   if (db.hotels.some((h) => h.slug === p.slug)) throw new Error('That address is already taken: choose another')
   const id = `h-${uid()}`
   // Its own location, so room types added in the wizard belong to it; a wizard from step 1.
-  db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, starRating: null, isActive: false,
+  db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, phone: p.phone ?? null, starRating: null, isActive: false,
     locations: [p.name], setup: { step: 1, submittedAt: null }, status: 'pending', organizationId: p.organizationId, createdAt: new Date().toISOString(),
     statusLog: [{ from: null, to: 'pending', reason: null, at: new Date().toISOString() }] }))
   // Stage 18.12: sample rooms, extras and policy, as app.seed_sample_property does (demo rooms are room types).
@@ -276,6 +276,19 @@ export function demoAddPendingHotel(p: { name: string; slug: string; city: strin
   db.hotels.find((h) => h.id === id)!.samplePolicy = true
   saveContent(db)
   return id
+}
+
+/** Delete a hotel with its rooms, extras and settings (Postgres: the cascades). */
+export function demoRemoveHotel(id: string) {
+  const db = loadContent()
+  const h = findHotel(db, id)
+  const rooms = localDb.load()
+  rooms.rooms = rooms.rooms.filter((r) => !h.locations.includes(r.location))
+  localDb.save(rooms)
+  db.hotels = db.hotels.filter((x) => x.id !== id)
+  db.services = db.services.filter((s) => s.hotelId !== id)
+  delete db.settings[id]
+  saveContent(db)
 }
 
 /** Mirrors app.sample_prices: standard room, deluxe room, breakfast (per guest per night), airport pickup. */

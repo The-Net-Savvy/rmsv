@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.21'
+export const VERSION = '0.18.22'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -158,6 +158,9 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO09': return new ApiError(409, err.message ?? 'That property change is not possible')
     // Stage 18.10: the organization's free trial has ended (no bookings, no new properties).
     case 'RVO10': return new ApiError(409, err.message ?? 'The free trial has ended: subscribe to continue')
+    // Registered hotels: no owner yet (it can't go live or be subscribed), or it already has one.
+    case 'RVO12':
+    case 'RVO13': return new ApiError(409, err.message ?? 'That is not possible for this hotel')
     case 'RVO11': return new ApiError(409, err.message ?? 'Some sample rooms have bookings: keep them instead')
     case 'RVD01': return new ApiError(409, err.message ?? 'You already have a demo request open')
     // Billing: over the plan's property limit, no online price in this currency, the platform's own organization.
@@ -904,7 +907,11 @@ app.get('/hotels/:idOrSlug', async (c) => {
   const db = clientFor(auth?.token)
   const stay = stayParams(c)
   const hotel = await findHotel(db, c.req.param('idOrSlug'))
+  return c.json(keysToCamel(await hotelPage(db, hotel, stay)))
+})
 
+/** Everything a hotel's page shows, read as `db` may see it. */
+async function hotelPage(db: SupabaseClient, hotel: { id: string } & Row, stay: ReturnType<typeof stayParams>) {
   const [avail, reviews, amenities, roomTypes, services, settings, contact, ratings, site] = await Promise.all([
     stay ? availability(db, stay, hotel.id) : null,
     hotelReviews(db, hotel.id, 30),
@@ -921,7 +928,7 @@ app.get('/hotels/:idOrSlug', async (c) => {
     .map((a) => a.amenity)
     .sort((a, b) => a.sort_order - b.sort_order)
 
-  return c.json(keysToCamel({
+  return {
     ...hotel,
     ...contact,
     amenities: amenityList,
@@ -931,8 +938,8 @@ app.get('/hotels/:idOrSlug', async (c) => {
     reviews,
     site_content: site,
     stay,
-  }))
-})
+  }
+}
 
 app.get('/hotels/:idOrSlug/room-types', async (c) => {
   const auth = await verifyUserToken(c)
@@ -1946,6 +1953,23 @@ export async function releaseUnconfirmed(force = false): Promise<number> {
   return Number(must(await admin.rpc('release_unconfirmed_bookings', { p_limit: 100 }), 'unconfirmed bookings') ?? 0)
 }
 
+/** Every file of a hotel that has been deleted. Service role: its staff's access went with it. A failure only leaves files. */
+async function removeHotelPhotos(hotelId: string) {
+  try {
+    const bucket = admin.storage.from('room-images')
+    const folders = must(await bucket.list(hotelId, { limit: 1000 }), 'photos') as unknown as { name: string; id: string | null }[]
+    const paths: string[] = []
+    for (const f of folders) {
+      if (f.id) { paths.push(`${hotelId}/${f.name}`); continue }
+      const files = must(await bucket.list(`${hotelId}/${f.name}`, { limit: 1000 }), 'photos') as unknown as { name: string }[]
+      paths.push(...files.map((x) => `${hotelId}/${f.name}/${x.name}`))
+    }
+    if (paths.length) must(await bucket.remove(paths), 'photos')
+  } catch (e) {
+    console.error('Photos of a removed property were not deleted', hotelId, e)
+  }
+}
+
 export interface TrialSweep { reminded: number; ended: number; warned: number; held: number; removed: number; removedHotels: number; removedAccounts: number }
 export async function sweepTrials(force = false): Promise<TrialSweep | null> {
   if (!force && Date.now() - lastTrialSweep < 600_000) return null
@@ -1953,21 +1977,7 @@ export async function sweepTrials(force = false): Promise<TrialSweep | null> {
   const r = must(await admin.rpc('sweep_trials', { p_limit: 50 }), 'trials') as unknown as {
     reminded: number; ended: number; warned: number; held: number; removed: number; removed_hotels: string[]; removed_owners: string[]
   }
-  for (const hotelId of r.removed_hotels ?? []) {
-    try {
-      const bucket = admin.storage.from('room-images')
-      const folders = must(await bucket.list(hotelId, { limit: 1000 }), 'photos') as unknown as { name: string; id: string | null }[]
-      const paths: string[] = []
-      for (const f of folders) {
-        if (f.id) { paths.push(`${hotelId}/${f.name}`); continue }
-        const files = must(await bucket.list(`${hotelId}/${f.name}`, { limit: 1000 }), 'photos') as unknown as { name: string }[]
-        paths.push(...files.map((x) => `${hotelId}/${f.name}/${x.name}`))
-      }
-      if (paths.length) must(await bucket.remove(paths), 'photos')
-    } catch (e) {
-      console.error('Photos of a removed property were not deleted', hotelId, e)
-    }
-  }
+  for (const hotelId of r.removed_hotels ?? []) await removeHotelPhotos(hotelId)
   let removedAccounts = 0
   for (const userId of r.removed_owners ?? []) {
     const res = await admin.auth.admin.deleteUser(userId)
@@ -2402,6 +2412,92 @@ app.post('/previews/open', async (c) => {
   const code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : ''
   if (!/^[0-9a-f]{16}$/.test(code)) throw new ApiError(400, "This preview link isn't complete: copy the whole link")
   return c.json(keysToCamel(must(await clientFor().rpc('hotel_preview', { p_code: code }), 'preview')))
+})
+
+// --- Register a hotel ----------------------------------------------------------------------------------
+
+/**
+ * Real properties the super admin set up for hotels whose owner has no account yet: a private link shows the site, and
+ * handing it over invites the owner and starts their trial. Postgres enforces every rule.
+ */
+app.get('/admin/registrations', async (c) => {
+  const { db } = await requireMainAdmin(c, 'see registered hotels')
+  const rows = must(await db.from('hotel_registrations')
+    .select('hotel_id, code, link_expires_at, views, last_viewed_at, owner_email, handed_over_at, created_at, hotel:hotels(name, slug, city, country, phone, status)')
+    .order('created_at', { ascending: false }).limit(500), 'registered hotels') as unknown as (Row & { hotel: Row })[]
+  return c.json(keysToCamel({ items: rows.map(({ hotel, ...r }) => ({ ...r, ...hotel })) }))
+})
+
+app.post('/admin/registrations', async (c) => {
+  const { db } = await requireMainAdmin(c, 'register hotels')
+  const f = await readFields(c, {
+    name: { kind: 'text', min: 1, max: 120 }, slug: { kind: 'text', min: 1, max: 63 }, city: { kind: 'text', min: 1, max: 80 },
+    country: { kind: 'text', min: 1, max: 80 }, phone: { kind: 'text', max: 40, nullable: true }, currency: { kind: 'text', min: 3, max: 3 },
+  }, ['name', 'slug', 'city', 'country', 'currency'])
+  const res = await db.rpc('register_hotel', { p_name: f.name, p_slug: f.slug, p_city: f.city, p_country: f.country, p_phone: f.phone ?? null, p_currency: f.currency })
+  return c.json(keysToCamel(must(res, 'hotel')), 201)
+})
+
+const registrationId = (c: Context) => {
+  const id = c.req.param('id') ?? ''
+  if (!UUID.test(id)) throw new ApiError(400, 'Hotel id must be a UUID')
+  return id
+}
+
+/** A new private link (30 days). The old one stops working. */
+app.post('/admin/registrations/:id/link', async (c) => {
+  const id = registrationId(c)
+  const { db } = await requireMainAdmin(c, 'make private links')
+  return c.json(keysToCamel(must(await db.rpc('renew_private_link', { p_hotel: id }), 'hotel')))
+})
+
+/** Hand the hotel to its owner: { email, fullName? }. A new email gets an invite to choose a password. Their trial starts now. */
+app.post('/admin/registrations/:id/owner', async (c) => {
+  const id = registrationId(c)
+  const { db } = await requireMainAdmin(c, 'hand a hotel over')
+  const body = await jsonBody(c)
+  onlyFields(body, ['email', 'fullName'])
+  const email = typeof body.email === 'string' ? body.email.trim().toLowerCase() : ''
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email) || email.length > 254) throw new ApiError(400, '"email" must be an email address')
+  if (body.fullName != null && (typeof body.fullName !== 'string' || body.fullName.length > 120)) throw new ApiError(400, '"fullName" must be text (max 120 characters)')
+  const fullName = String(body.fullName ?? '').trim()
+  // Before any email goes out: is there still something to hand over? (Postgres checks again.)
+  const reg = must(await db.from('hotel_registrations').select('handed_over_at').eq('hotel_id', id).maybeSingle(), 'hotel') as { handed_over_at: string | null } | null
+  if (!reg) throw new ApiError(404, 'Hotel not found: it may have been removed')
+  if (reg.handed_over_at) throw new ApiError(409, 'This hotel already has an owner')
+  // Looking an email up in auth needs the service role.
+  const found = must(await admin.rpc('staff_lookup_email', { p_email: email }), 'account') as { id: string; is_guest: boolean } | null
+  if (found?.is_guest) throw new ApiError(409, `${email} is a guest account: the owner needs another email for the hotel`)
+  const { userId, invited } = found ? { userId: found.id, invited: false } : await inviteStaff(email, fullName)
+  const done = must(await db.rpc('hand_over_hotel', { p_hotel: id, p_user: userId, p_full_name: fullName || null }), 'hotel') as unknown as Row
+  return c.json(keysToCamel({ ...done, email, invited }))
+})
+
+app.delete('/admin/registrations/:id', async (c) => {
+  const id = registrationId(c)
+  const { db } = await requireMainAdmin(c, 'remove a registered hotel')
+  const res = await db.rpc('remove_registered_hotel', { p_hotel: id })
+  if (res.error) throw fromDb(res.error, 'hotel')
+  await removeHotelPhotos(id)
+  return c.json({ id })
+})
+
+/**
+ * The real site behind a private link: { code, count? } → the hotel's page (as GET /hotels/:id) with { awaitingOwner }, or
+ * { live: true } once the address is open to everyone. The code comes in the body, never the URL. 404 no such link, 410 expired.
+ * Service role for the reads: a pending hotel is hidden from everyone but its staff, and the code is what allows this one hotel.
+ */
+app.post('/private-site/open', async (c) => {
+  const body = await jsonBody(c)
+  onlyFields(body, ['code', 'count'])
+  const code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : ''
+  if (!/^[0-9a-f]{16}$/.test(code)) throw new ApiError(400, "This private link isn't complete: copy the whole link")
+  const link = must(await admin.rpc('private_hotel', { p_code: code, p_count: body.count === true }), 'private link') as unknown as
+    { hotel_id: string; slug: string; pending: boolean; awaiting_owner: boolean }
+  c.header('Cache-Control', 'no-store')
+  if (!link.pending) return c.json({ live: true, slug: link.slug })
+  const hotel = await hotelPage(admin, await findHotel(admin, link.hotel_id), null)
+  return c.json(keysToCamel({ live: false, slug: link.slug, awaiting_owner: link.awaiting_owner, hotel }))
 })
 
 /** Places guests can search: cities and countries with active hotels, matching ?q= (optional). */
@@ -3106,6 +3202,19 @@ async function placeStaff(db: SupabaseClient, id: string, role: Role | OrgRole, 
   return row
 }
 
+/** Email a new person an invite to choose a password at /admin/accept-invite (service role: only it can create accounts). */
+async function inviteStaff(email: string, fullName: string) {
+  const res = await admin.auth.admin.inviteUserByEmail(email, { data: { full_name: fullName }, redirectTo: inviteRedirect() })
+  if (res.error || !res.data.user) {
+    const status = (res.error as { status?: number } | null)?.status
+    throw new ApiError(status === 429 ? 429 : 502, `The invite email could not be sent: ${res.error?.message ?? 'no account was created'}`)
+  }
+  const userId = res.data.user.id
+  // Mark the account as staff, so it never gets a guest profile and the guest login refuses it.
+  await admin.auth.admin.updateUserById(userId, { app_metadata: { staff: true } })
+  return { userId, invited: true }
+}
+
 /**
  * Add someone to the team by email. An account that already exists (and isn't a guest) is given the
  * role straight away; a new email gets a Supabase invite to choose a password at /admin/accept-invite.
@@ -3135,21 +3244,7 @@ app.post('/admin/staff', async (c) => {
     const alreadyHere = role === 'main_admin' ? visible?.role === 'main_admin' : visible?.memberships.some((m) => m.organization_id === org)
     if (alreadyHere || role === 'main_admin') throw new ApiError(409, `${email} is already on the team: change their role or properties instead`)
   }
-  let userId = found?.id ?? null
-  let invited = false
-  if (!userId) {
-    const res = await admin.auth.admin.inviteUserByEmail(email, {
-      data: { full_name: fields.fullName ?? '' }, redirectTo: inviteRedirect(),
-    })
-    if (res.error || !res.data.user) {
-      const status = (res.error as { status?: number } | null)?.status
-      throw new ApiError(status === 429 ? 429 : 502, `The invite email could not be sent: ${res.error?.message ?? 'no account was created'}`)
-    }
-    userId = res.data.user.id
-    invited = true
-    // Mark the account as staff, so it never gets a guest profile and the guest login refuses it.
-    await admin.auth.admin.updateUserById(userId, { app_metadata: { staff: true } })
-  }
+  const { userId, invited } = found ? { userId: found.id, invited: false } : await inviteStaff(email, (fields.fullName as string | undefined) ?? '')
   const row = await placeStaff(db, userId, role, org, allProperties, hotelIds, (fields.fullName as string | undefined) ?? null)
   return c.json(keysToCamel({ ...row, invited, invite_pending: invited || row.invite_pending }), 201)
 })

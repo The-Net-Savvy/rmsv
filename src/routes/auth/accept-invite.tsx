@@ -84,7 +84,7 @@ export function AcceptInvitePage() {
     )
   }
   return (
-    <AuthShell title="Join the Roomsville team" subtitle={`Choose a password for ${session.user.email}.`}>
+    <AuthShell title="Welcome to Roomsville" subtitle={`Choose a password for ${session.user.email}.`}>
       <form onSubmit={submit} className="space-y-4">
         <Field label="Password" hint="At least 6 characters">
           <Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} autoComplete="new-password" autoFocus />

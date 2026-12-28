@@ -268,7 +268,7 @@ function Rooms({ hotel, stay, search, links, picker }: { hotel: HotelDetail; sta
           )}
         </div>
       </div>
-      {picker && <StayPicker key={JSON.stringify(s)} search={search} />}
+      {picker && <StayPicker key={JSON.stringify(s)} slug={hotel.slug} search={search} />}
       {hotel.roomTypes.length === 0
         ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">No rooms are listed yet.</p>
         : (
