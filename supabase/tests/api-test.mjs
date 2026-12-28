@@ -1788,10 +1788,10 @@ if (SERVICE_KEY) {
     r = await call('/admin/previews', { method: 'POST', token: t184, json: previewBody })
     check("previews POST /admin/previews: a hotel owner can't make one → 403", isErr(r, 403), show(r))
     r = await call('/admin/previews', { method: 'POST', token: adminToken, json: previewBody })
-    const preview = r.body
+    const preview = r.json
     check('previews POST /admin/previews: the super admin makes one → 201', r.status === 201 && /^[0-9a-f]{16}$/.test(preview?.code ?? ''), show(r))
     r = await call('/previews/open', { method: 'POST', json: { code: preview?.code } })
-    check('previews POST /previews/open: anyone with the link sees it', r.status === 200 && r.body.name === previewBody.name && r.body.slug === previewBody.slug, show(r))
+    check('previews POST /previews/open: anyone with the link sees it', r.status === 200 && r.json.name === previewBody.name && r.json.slug === previewBody.slug, show(r))
     r = await call(`/admin/previews/${preview?.id}`, { method: 'DELETE', token: adminToken })
     check('previews DELETE /admin/previews/:id → 200', r.status === 200, show(r))
     r = await call('/previews/open', { method: 'POST', json: { code: preview?.code } })
