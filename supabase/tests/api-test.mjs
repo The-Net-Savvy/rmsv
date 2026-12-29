@@ -1812,6 +1812,12 @@ if (SERVICE_KEY) {
     check('register POST /private-site/open: the link shows the real site with its sample rooms', r.status === 200 && r.json.awaitingOwner === true
       && r.json.hotel?.name === regBody.name && r.json.hotel.roomTypes.length === 2, show(r))
     const regRoom = r.json?.hotel?.roomTypes?.[0]?.id
+    r = await call('/private-site/open', { method: 'POST', json: { slug: regBody.slug } })
+    check('register … and so does its plain address, without the code', r.status === 200 && r.json.hotel?.name === regBody.name && !JSON.stringify(r.json).includes(reg?.code), show(r))
+    r = await call('/private-site/open', { method: 'POST', json: { slug: 'no-such-hotel-here' } })
+    check('register … an address Roomsville registered nothing at → 404', isErr(r, 404), show(r))
+    r = await call('/private-site/open', { method: 'POST', json: { slug: regBody.slug, code: reg?.code } })
+    check('register … both at once → 400', isErr(r, 400), show(r))
     r = await call(`/room-types/${regRoom}`)
     check("register … its rooms can't be opened to book → 404", isErr(r, 404), show(r))
     r = await call(`/admin/registrations/${reg?.id}/link`, { method: 'POST', token: adminToken })

@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Clock, MapPinOff, PauseCircle, WifiOff } from 'lucide-react'
 import { Logo } from '../ui'
 import { siteStatusQuery } from '../../lib/property-site'
-import { hasPrivateCode, privateProblem } from '../../lib/private-view'
+import { privateProblem } from '../../lib/private-view'
 import { privateSite } from '../../lib/public-api'
 import { ApiRequestError } from '../../lib/http'
 import { hrefOn, site, type Site } from '../../lib/tenant'
@@ -39,9 +39,9 @@ const Loading = () => (
   </div>
 )
 
-/** Not live yet: "coming soon", unless this tab came through the hotel's private link. */
+/** Not live yet: "coming soon", unless Roomsville registered the hotel: then its example site opens for anyone. */
 function Pending({ status, children }: { status: SiteStatus; children: ReactNode }) {
-  const view = useQuery({ queryKey: ['private-site', status.slug], queryFn: privateSite, enabled: hasPrivateCode(), staleTime: Infinity, retry: 1 })
+  const view = useQuery({ queryKey: ['private-site', status.slug], queryFn: privateSite, staleTime: Infinity, retry: 1 })
   if (view.isLoading) return <Loading />
   if (view.data?.slug === status.slug) return children
   return <SiteMessage hotel icon={<Clock className="size-7" />} title={`${status.name} is coming soon`}

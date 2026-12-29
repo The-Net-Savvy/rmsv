@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.22'
+export const VERSION = '0.18.23'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -2483,14 +2483,22 @@ app.delete('/admin/registrations/:id', async (c) => {
 })
 
 /**
- * The real site behind a private link: { code, count? } → the hotel's page (as GET /hotels/:id) with { awaitingOwner }, or
- * { live: true } once the address is open to everyone. The code comes in the body, never the URL. 404 no such link, 410 expired.
- * Service role for the reads: a pending hotel is hidden from everyone but its staff, and the code is what allows this one hotel.
+ * The real site of a registered hotel that isn't live yet: { slug } (its own address, open to anyone) or { code } (its link), with
+ * count? → the hotel's page (as GET /hotels/:id) with { awaitingOwner }, or
+ * { live: true } once the address is open to everyone. The code comes in the body, never the URL. 404 no such link, or a hotel Roomsville didn't register (one its owner is still
+ * setting up stays hidden); 410 expired. Service role for the reads: a pending hotel is hidden from everyone but its staff.
  */
 app.post('/private-site/open', async (c) => {
   const body = await jsonBody(c)
-  onlyFields(body, ['code', 'count'])
-  const code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : ''
+  onlyFields(body, ['code', 'slug', 'count'])
+  let code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : ''
+  if (body.slug !== undefined) {
+    const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : ''
+    if (body.code !== undefined || slug.length > 63 || !SLUG.test(slug)) throw new ApiError(400, 'Send either the hotel\'s address or its private link')
+    const reg = must(await admin.from('hotel_registrations').select('code, hotels!inner(slug)').eq('hotels.slug', slug).maybeSingle(), 'hotel') as { code: string } | null
+    if (!reg) throw new ApiError(404, "This hotel's site isn't open yet")
+    code = reg.code
+  }
   if (!/^[0-9a-f]{16}$/.test(code)) throw new ApiError(400, "This private link isn't complete: copy the whole link")
   const link = must(await admin.rpc('private_hotel', { p_code: code, p_count: body.count === true }), 'private link') as unknown as
     { hotel_id: string; slug: string; pending: boolean; awaiting_owner: boolean }
