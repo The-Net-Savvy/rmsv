@@ -91,7 +91,6 @@ export function RoomPage() {
 
   return (
     <div className="mx-auto max-w-7xl space-y-6 px-4 pt-6 sm:px-8">
-      {!property && <PrivateNotice slug={room.hotel.slug} name={room.hotel.name} className="rounded-2xl" />}
       <Breadcrumb items={
         // A one-hotel site has no Hotels page: its home is the hotel.
         property && !property.several ? [{ label: room.hotel.name, to: '/' }, { label: room.name }]
@@ -160,6 +159,7 @@ export function RoomPage() {
           </Card>
         </aside>
       </div>
+      {!property && <PrivateNotice slug={room.hotel.slug} name={room.hotel.name} />}
     </div>
   )
 }

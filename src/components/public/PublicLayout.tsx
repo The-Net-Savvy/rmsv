@@ -12,6 +12,7 @@ import { cn } from '../../lib/utils'
 import { useSite } from '../../lib/site'
 import { SmartLink } from './SmartLink'
 import { SocialLinks } from './SocialLinks'
+import { PrivateNotice } from './PrivateNotice'
 import { usePropertySite } from '../../lib/property-site'
 import { publicHotelQuery } from '../../lib/public-queries'
 import { hrefOn, isCataloguePath, site as tenant } from '../../lib/tenant'
@@ -278,6 +279,7 @@ function PropertyFooter() {
         )}
       </div>
       <div className="border-t border-border">
+        <PrivateNotice slug={property.slug} name={property.name} className="mx-auto max-w-7xl px-4 pt-3 sm:px-8 sm:text-left" />
         <p className="mx-auto max-w-7xl px-4 py-3 text-center text-xs text-subtle sm:px-8 sm:text-left">© {new Date().getFullYear()} {property.name}</p>
       </div>
     </footer>
