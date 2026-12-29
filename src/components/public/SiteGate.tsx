@@ -5,7 +5,6 @@ import { Logo } from '../ui'
 import { siteStatusQuery } from '../../lib/property-site'
 import { hasPrivateCode, privateProblem } from '../../lib/private-view'
 import { privateSite } from '../../lib/public-api'
-import { PrivateNotice } from './PrivateNotice'
 import { ApiRequestError } from '../../lib/http'
 import { hrefOn, site, type Site } from '../../lib/tenant'
 import type { SiteStatus } from '../../lib/types'
@@ -44,7 +43,7 @@ const Loading = () => (
 function Pending({ status, children }: { status: SiteStatus; children: ReactNode }) {
   const view = useQuery({ queryKey: ['private-site', status.slug], queryFn: privateSite, enabled: hasPrivateCode(), staleTime: Infinity, retry: 1 })
   if (view.isLoading) return <Loading />
-  if (view.data?.slug === status.slug) return <><PrivateNotice slug={status.slug} name={status.name} />{children}</>
+  if (view.data?.slug === status.slug) return children
   return <SiteMessage hotel icon={<Clock className="size-7" />} title={`${status.name} is coming soon`}
     text={privateProblem() ?? (view.isError ? view.error.message : 'This hotel is getting its booking site ready. Check back soon to see its rooms and book a stay.')} />
 }

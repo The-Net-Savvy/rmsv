@@ -46,7 +46,6 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 pt-6 sm:px-8">
-      <PrivateNotice slug={hotel.slug} name={hotel.name} className="rounded-2xl" />
       <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
@@ -108,6 +107,7 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
       </div>
 
       <RoomDetailModal type={quick} currency={hotel.currency} stay={stay} search={s} onClose={() => setQuick(null)} />
+      <PrivateNotice slug={hotel.slug} name={hotel.name} />
     </div>
   )
 }

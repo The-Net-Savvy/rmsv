@@ -1,20 +1,15 @@
-import { EyeOff } from 'lucide-react'
 import { privateViewOf } from '../../lib/private-view'
 import { cn } from '../../lib/utils'
 
-/** On every page of a hotel seen through its private link: who made it, and that nothing can be booked. */
+/** At the bottom of every page of a hotel seen through its private link: who made it, and that what it shows is an example. */
 export function PrivateNotice({ slug, name, className }: { slug: string; name: string; className?: string }) {
   const view = privateViewOf(slug)
   if (!view) return null
   return (
-    <aside role="note" aria-label="Private view" className={cn('bg-strong px-4 py-3 text-center text-sm text-bg', className)}>
-      <p className="mx-auto max-w-4xl">
-        <EyeOff className="mr-1.5 inline size-4 align-text-bottom" />
-        <strong>Private view.</strong>{' '}
-        {view.awaitingOwner
-          ? <>Roomsville made this site for {name} and it is waiting for the owner to say yes. Rooms, prices, photos and texts are examples, and no booking can be completed.</>
-          : <>{name} is getting this site ready. Rooms, prices and photos may still change, and booking opens when it goes live.</>}
-      </p>
-    </aside>
+    <p role="note" aria-label="Private view" className={cn('text-center text-sm text-muted', className)}>
+      {view.awaitingOwner
+        ? <>Roomsville made this demo site for {name}. Rooms, prices, photos and texts are examples.</>
+        : <>{name} is getting this site ready. Rooms, prices and photos may still change, and booking opens when it goes live.</>}
+    </p>
   )
 }

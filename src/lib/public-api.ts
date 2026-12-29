@@ -371,6 +371,11 @@ const privateRoom = (t: PublicRoomType, stay?: Stay | null): PublicRoomType =>
 /** A hotel seen through its private link is read with that link, and priced here from its own rates (the server only quotes live hotels). */
 export const publicApi: PublicApi = {
   ...backend,
+  // The public address keeps a hotel's colours to itself until it is live; its private link shows them too.
+  async siteStatus(slug) {
+    const [status, p] = await Promise.all([backend.siteStatus(slug), privateSite().catch(() => null)])
+    return p?.slug === slug ? { ...status, ...hotelColours(p.hotel.siteContent ?? {}) } : status
+  },
   async getHotel(idOrSlug, stay) {
     const p = await privateSite()
     return p && (p.slug === idOrSlug || p.hotel.id === idOrSlug)
