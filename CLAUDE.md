@@ -226,7 +226,8 @@ plain text input). Never block a page because a key is missing.
   Register a hotel: the super admin sets up a hotel's REAL property before its owner has an account (Platform → Register a hotel, `register_hotel`): an
   organization with `awaiting_owner` (no owner, `trial_ends_at` null: the trial hasn't started, sweeps skip it) and its pending property with samples. The
   private link `{slug}.<root>/#view=<code>` (`hotel_registrations`, 30 days, `renew_private_link`) opens the real site while it is pending:
-  `lib/private-view.ts` takes the code out of the address (this tab only), `publicApi` reads through `POST /private-site/open` (service role after
+  `lib/private-view.ts` takes the code out of the address (this tab only); the hotel's plain address opens it for anyone too (owner's decision, 2026-12-29; `{ slug }`
+  instead of `{ code }`, same 30 days, noindex; self-signed-up pending hotels stay "coming soon"). `publicApi` reads through `POST /private-site/open` (service role after
   `private_hotel(code)`), `SiteGate` lets it past "coming soon", `PrivateNotice` says in the footer who made it and that its content is an example, and the booking page shows both payment choices switched off (`privateHold` in `lib/hold.ts`: this tab only, nothing reaches the server): keep both
   on any new hotel page. `hand_over_hotel` (`POST /admin/registrations/:id/owner`, invites a new email) makes the owner; the `start_with_owner` trigger on
   memberships starts the trial. Without an owner a hotel never goes live or gets a subscription (`RVO12`); `remove_registered_hotel` only then (`RVO13`).
