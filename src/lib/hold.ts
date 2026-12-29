@@ -9,7 +9,7 @@ import { latency, localDb } from './api'
 import { customerAuth, staffAuth } from './auth'
 import { demoHoldIsLive, demoHoldMinutes, readDemoHolds, setDemoHoldMinutes, writeDemoHolds, type DemoHold } from './demo-holds'
 import { ApiRequestError, fetchAPI } from './http'
-import { publicApi } from './public-api'
+import { privateSite, publicApi } from './public-api'
 import type { StaySearch } from './search'
 import { isSupabaseConfigured } from './supabase'
 import { toast } from './toast'
@@ -887,4 +887,54 @@ const supabaseHolds: HoldApi = {
   },
 }
 
-export const holdApi: HoldApi = isSupabaseConfigured ? supabaseHolds : localHolds
+const backend: HoldApi = isSupabaseConfigured ? supabaseHolds : localHolds
+
+/* A hotel seen through its private link: Reserve opens the booking page with both payment choices off, so it can't be
+ * finished. The "hold" is only this tab's note of the dates; nothing reaches the server and no room is taken. */
+const PRIVATE_HOLD_KEY = 'roomsville:private-hold'
+const PRIVATE_MINUTES = 15
+interface PrivateHold { group: string; until: number; req: HoldRequest }
+
+function readPrivateHold(group: string): PrivateHold | null {
+  try {
+    const h = JSON.parse(sessionStorage.getItem(PRIVATE_HOLD_KEY) ?? 'null') as PrivateHold | null
+    return h?.group === group ? h : null
+  } catch { return null }
+}
+
+async function privateHold({ group, until, req }: PrivateHold): Promise<Hold | null> {
+  const hotel = (await privateSite())?.hotel
+  const type = hotel?.roomTypes.find((t) => t.id === req.roomTypeId)
+  if (!hotel || !type) return null
+  const secondsLeft = Math.floor((until - Date.now()) / 1000)
+  if (secondsLeft <= 0) throw new ApiRequestError(410, 'This hold has expired')
+  const price = await publicApi.quote({ ...req, services: [] })
+  return {
+    holdGroup: group, status: 'held', expiresAt: new Date(until).toISOString(), secondsLeft, holdMinutes: PRIVATE_MINUTES, references: ['EXAMPLE'],
+    hotel: { id: hotel.id, slug: hotel.slug, name: hotel.name, city: hotel.city, currency: hotel.currency },
+    roomType: { id: type.id, name: type.name, basePrice: Number(type.basePrice) },
+    checkIn: req.checkIn, checkOut: req.checkOut, rooms: req.rooms, adults: req.adults, children: req.childAges.length, childAges: req.childAges,
+    roomTotal: price.roomTotal, childFees: price.childFees, servicesTotal: 0, taxTotal: price.taxTotal, total: price.total,
+    currency: hotel.currency, paymentOptions: { payAtHotel: false, online: false },
+  }
+}
+
+export const holdApi: HoldApi = {
+  ...backend,
+  async create(req) {
+    const note: PrivateHold = { group: crypto.randomUUID(), until: Date.now() + PRIVATE_MINUTES * 60_000, req }
+    const hold = await privateHold(note)
+    if (!hold) return backend.create(req)
+    sessionStorage.setItem(PRIVATE_HOLD_KEY, JSON.stringify(note))
+    return { ...hold, released: [] }
+  },
+  async get(group) {
+    const note = readPrivateHold(group)
+    return (note && await privateHold(note)) ?? backend.get(group)
+  },
+  async release(group) {
+    if (!readPrivateHold(group)) return backend.release(group)
+    sessionStorage.removeItem(PRIVATE_HOLD_KEY)
+    return []
+  },
+}

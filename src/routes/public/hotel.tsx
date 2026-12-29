@@ -10,8 +10,7 @@ import { RatingSummary } from '../../components/public/RatingSummary'
 import { RoomDetailModal, RoomTypeCard } from '../../components/public/RoomType'
 import { DateRangeField, GuestPicker, type Party } from '../../components/public/SearchFields'
 import { publicHotelQuery } from '../../lib/public-queries'
-import { privateViewOf } from '../../lib/private-view'
-import { BookingOff, PrivateNotice } from '../../components/public/PrivateNotice'
+import { PrivateNotice } from '../../components/public/PrivateNotice'
 import { site as tenant } from '../../lib/tenant'
 import { IMG } from '../../lib/seed'
 import { DEFAULT_PARTY, guestsLabel, nightsLabel, stayFromSearch, staySearch, stayProblem, type StaySearch } from '../../lib/search'
@@ -72,7 +71,7 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
               <h2 className="text-2xl font-bold tracking-tight text-strong">Rooms</h2>
               {stay && <p className="text-sm text-muted">{fmtRange(stay.checkIn, stay.checkOut)} · {nightsLabel(nightsBetween(stay.checkIn, stay.checkOut))} · {guestsLabel(stay)}</p>}
             </div>
-            <StayPicker key={JSON.stringify(s)} slug={hotel.slug} search={search} />
+            <StayPicker key={JSON.stringify(s)} search={search} />
             {hotel.roomTypes.length === 0
               ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">This hotel has no rooms listed yet.</p>
               : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} city={hotel.city} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
@@ -199,12 +198,7 @@ export function HotelMap({ hotel }: { hotel: HotelDetail }) {
 }
 
 /** Dates and guests for this hotel; applying them puts the stay in the URL. */
-/** Dates and guests for a hotel's rooms; a note instead while the hotel is only open through its private link. */
-export function StayPicker({ slug, search }: { slug: string; search: StaySearch }) {
-  return privateViewOf(slug) ? <BookingOff /> : <StayFields search={search} />
-}
-
-function StayFields({ search }: { search: StaySearch }) {
+export function StayPicker({ search }: { search: StaySearch }) {
   const navigate = useNavigate()
   const ages = search.ages ? search.ages.split(',').map(Number) : []
   const [dates, setDates] = useState({ checkIn: search.checkIn, checkOut: search.checkOut })

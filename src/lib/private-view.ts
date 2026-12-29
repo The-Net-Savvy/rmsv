@@ -1,6 +1,6 @@
 /**
  * A registered hotel's private link: {slug}.<root>/#view=<code> (or /hotels/{slug}#view=<code> on a single site) opens the
- * real booking site before the hotel is live, with booking off. The code comes in the #fragment, so it never reaches a
+ * real booking site before the hotel is live, with payment off, so no booking can be finished. The code comes in the #fragment, so it never reaches a
  * server's logs; it is taken out of the address bar at once and kept for this tab only.
  *
  * Imported first in main.tsx, before the router reads the address. The API layer (public-api.ts) does the loading.
@@ -56,5 +56,5 @@ export function loadPrivateSite(open: (code: string, count: boolean) => Promise<
   return loading
 }
 
-/** Is this hotel being seen through its private link (so booking is off)? */
+/** Is this hotel being seen through its private link (so payment is off)? */
 export const privateViewOf = (slug: string): PrivateSite | null => (site?.slug === slug ? site : null)

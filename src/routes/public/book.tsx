@@ -14,6 +14,7 @@ import { holdQuery, paymentModeQuery, roomTypeQuery } from '../../lib/public-que
 import { nightsLabel, staySearch, type StaySearch } from '../../lib/search'
 import { toast } from '../../lib/toast'
 import type { BookingConfirmation, CheckoutGuest, CheckoutRequest, Hold, PaymentMethod, PaymentOutcome, PaymentStart } from '../../lib/types'
+import { privateViewOf } from '../../lib/private-view'
 import { cn, fmtDate, moneyExact, nightsBetween, PAY_LATER } from '../../lib/utils'
 
 const routeApi = getRouteApi('/_public/book')
@@ -153,6 +154,8 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   const tooMuch = hold.rooms > PAY_LATER.rooms ? `up to ${PAY_LATER.rooms} rooms` : nights > PAY_LATER.nights ? `stays of up to ${PAY_LATER.nights} nights` : null
   const payLater = hold.paymentOptions.payAtHotel && !tooMuch
   const [method, setMethod] = useState<PaymentMethod | null>(null)
+  // A hotel seen through its private link: both choices are shown, switched off, so the booking can't be finished.
+  const notLive = !!privateViewOf(hold.hotel.slug)
   // Pay at the hotel: the rooms are reserved, and the hotel calls the guest to confirm.
   const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : payLater ? 'pay_at_hotel' : null)
   const [simulated, setSimulated] = useState<PaymentStart | null>(null)
@@ -300,6 +303,12 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
         <Card className="space-y-3 p-6">
           <h2 className="text-lg font-semibold text-strong">Payment</h2>
           <div role="radiogroup" aria-label="How you pay" className="grid gap-3">
+            {notLive && (
+              <>
+                <PayOption icon={CreditCard} title="Pay now" selected={false} disabled onSelect={() => {}} text="Off until the hotel goes live." />
+                <PayOption icon={Hotel} title="Reserve now, pay at the hotel" selected={false} disabled onSelect={() => {}} text="Off until the hotel goes live." />
+              </>
+            )}
             {hold.paymentOptions.online && (
               <PayOption icon={CreditCard} title={paystackTransfer ? 'Pay now: card or bank transfer' : 'Pay now by card'} selected={chosen === 'online'} disabled={!onlineWorks || submitting}
                 onSelect={() => { setMethod('online'); setFailure(null) }}
@@ -317,7 +326,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
                   : `Nothing to pay today. ${hold.hotel.name} will call you to confirm, and you pay in ${hold.currency} when you arrive.`} />
             )}
           </div>
-          {!hold.paymentOptions.online && <p className="text-xs text-subtle">{hold.hotel.name} doesn't take online payment{(['NGN', 'GHS', 'ZAR', 'KES', 'USD'].includes(hold.currency)) ? '' : ` (Paystack can't charge ${hold.currency})`}.</p>}
+          {!notLive && !hold.paymentOptions.online && <p className="text-xs text-subtle">{hold.hotel.name} doesn't take online payment{(['NGN', 'GHS', 'ZAR', 'KES', 'USD'].includes(hold.currency)) ? '' : ` (Paystack can't charge ${hold.currency})`}.</p>}
           {policy && <p className="text-sm text-muted"><span className="font-medium text-text">Cancellation: </span>{policy}</p>}
         </Card>
 

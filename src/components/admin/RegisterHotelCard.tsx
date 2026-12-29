@@ -50,7 +50,7 @@ export function RegisterHotelCard() {
       <header className="border-b border-border px-5 py-4">
         <h2 className="flex items-center gap-2 text-lg font-semibold text-strong"><Hotel className="size-4 text-primary" /> Register a hotel</h2>
         <p className="mt-1 max-w-3xl text-sm text-muted">
-          Sets up the hotel's own booking site with sample rooms. Only people with its private link can see it, and nobody can book.
+          Sets up the hotel's own booking site with sample rooms. Only people with its private link can see it, and no booking can be completed.
           When the owner says yes, hand it over: they choose a password and their {TRIAL_DAYS}-day free trial starts.
         </p>
       </header>

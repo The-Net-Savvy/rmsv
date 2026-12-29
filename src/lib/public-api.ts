@@ -21,7 +21,7 @@ import { priceStay, type ServicePricingMode } from './pricing'
 import { demoRoomHeld } from './demo-holds'
 import { approvedDemoReviews, demoRatingSummary, demoRoomRatings } from './demo-reviews'
 import { hotelColours, readDemoSiteContent } from './site-content-api'
-import { addDays, overlaps, parseISO, toISO } from './utils'
+import { addDays, nightsBetween, overlaps, parseISO, toISO } from './utils'
 
 export interface PublicApi {
   searchHotels(q: HotelQuery): Promise<Paged<PublicHotel>>
@@ -364,19 +364,41 @@ export const privateSite = () => loadPrivateSite(async (code, count) => {
   return { ...r, hotel: { ...r.hotel, roomTypes } }
 })
 
-/** A hotel seen through its private link is read with that link; there is nothing to check dates or prices against yet. */
+/** Not live yet, so nothing is booked: every room of the type is free. */
+const privateRoom = (t: PublicRoomType, stay?: Stay | null): PublicRoomType =>
+  (stay ? { ...t, availableRooms: t.roomCount, fitsParty: fitsShare(t, stay) } : t)
+
+/** A hotel seen through its private link is read with that link, and priced here from its own rates (the server only quotes live hotels). */
 export const publicApi: PublicApi = {
   ...backend,
   async getHotel(idOrSlug, stay) {
     const p = await privateSite()
-    return p && (p.slug === idOrSlug || p.hotel.id === idOrSlug) ? p.hotel : backend.getHotel(idOrSlug, stay)
+    return p && (p.slug === idOrSlug || p.hotel.id === idOrSlug)
+      ? { ...p.hotel, roomTypes: p.hotel.roomTypes.map((t) => privateRoom(t, stay)) }
+      : backend.getHotel(idOrSlug, stay)
   },
   async getRoomType(id, stay) {
     const p = await privateSite()
     const type = p?.hotel.roomTypes.find((t) => t.id === id)
-    return p && type ? { ...type, hotel: p.hotel, services: p.hotel.services } : backend.getRoomType(id, stay)
+    return p && type ? { ...privateRoom(type, stay), hotel: p.hotel, services: p.hotel.services } : backend.getRoomType(id, stay)
   },
   async roomTypeCalendar(id, from, to) {
     return (await privateSite())?.hotel.roomTypes.some((t) => t.id === id) ? [] : backend.roomTypeCalendar(id, from, to)
+  },
+  async quote(req) {
+    const p = await privateSite()
+    const type = p?.hotel.roomTypes.find((t) => t.id === req.roomTypeId)
+    if (!p || !type) return backend.quote(req)
+    const rules = p.hotel.settings
+    if (!rules) throw new ApiRequestError(409, 'This hotel has not published its prices yet')
+    const services = req.services.flatMap(({ serviceId, quantity }) => {
+      const s = p.hotel.services.find((x) => x.id === serviceId)
+      return s ? [{ id: s.id, name: s.name, price: Number(s.price), pricing: s.pricing, quantity }] : []
+    })
+    const price = priceStay({
+      nightlyRate: Number(type.basePrice), nights: nightsBetween(req.checkIn, req.checkOut), rooms: req.rooms, adults: req.adults,
+      childAges: req.childAges, rules, services,
+    })
+    return { ...price, roomTypeId: type.id, hotelId: p.hotel.id, currency: p.hotel.currency, childAges: req.childAges, taxLabel: rules.taxLabel }
   },
 }
