@@ -189,6 +189,17 @@ Don't run `supabase config push` to a hosted project: it would put the local aut
 - For the SaaS addresses, add `roomsville.com` and `*.roomsville.com` under Settings → Domains (a wildcard
   needs the domain's nameservers on Vercel), and set `VITE_ROOT_DOMAIN=roomsville.com` for Production only.
 
+**A property's own domain** (Scale and Enterprise) is connected by hand. The owner asks on their property page and it appears
+in Platform. Then, in this order:
+
+1. Vercel → Settings → Domains: add the domain (and its `www.`, one redirecting to the other). Send the owner the DNS records
+   Vercel shows; wait until Vercel says the domain is valid.
+2. Supabase → Authentication → URL Configuration → Redirect URLs: add `https://<domain>/**`, or guests can't reset a password
+   or confirm an account there.
+3. Platform → the property → Connect. The site opens there and the API accepts requests from it within a minute.
+
+To take one off, remove it on the property page, then in Vercel and Supabase.
+
 ### 3.9 Check it
 
 ```bash

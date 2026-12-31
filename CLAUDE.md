@@ -1,6 +1,6 @@
 # Roomsville
 
-Hotel booking platform: a public site where guests search hotels, hold rooms, pay and
+Booking platform for hotels, shortlets, guest houses and hostels: a public site where guests search, hold rooms, pay and
 review, plus a staff/admin panel. It started as a single-property staff dashboard and
 is being grown stage by stage, following the RoomQuest build plan (see "Build plan").
 
@@ -124,7 +124,7 @@ plain text input). Never block a page because a key is missing.
   Addresses (18.6): `lib/tenant.ts` is the one resolver (`site.kind`: single | marketing | app | admin | property | unknown).
   No `VITE_ROOT_DOMAIN` = single-tenant, everything on one site as before. With it: the root is the marketing placeholder,
   `app.`/`admin.` the staff area, `{slug}.` that property's booking site only (gated by `site_status` → 404 / coming soon /
-  paused). The all-hotels catalogue (`/hotels`, compare, wishlist) is single-tenant only until Phase 2. Route guards move
+  paused). The catalogue of every property (`/hotels`, compare, wishlist) is on a single site and the root domain (the marketplace). Route guards move
   staff and guest pages to their own address (`hrefOn`); never hard-code another address. The server mirrors it with
   `ROOT_DOMAIN` (subdomain CORS, booking emails → `{slug}.`, staff emails → `app.`). Owner sign-up is the `owner_signup`
   setting (main admin); off, Postgres refuses owner accounts (`RVO05`). `npm run tenant:test` checks the resolver.
@@ -232,6 +232,19 @@ plain text input). Never block a page because a key is missing.
   on any new hotel page. `hand_over_hotel` (`POST /admin/registrations/:id/owner`, invites a new email) makes the owner; the `start_with_owner` trigger on
   memberships starts the trial. Without an owner a hotel never goes live or gets a subscription (`RVO12`); `remove_registered_hotel` only then (`RVO13`).
   The Hotel previews card shows only while previews are left.
+  Property types and shortlets: `hotels.property_type` (hotel | shortlet | guest_house | hostel; `RVO14` once live, super admin aside) decides the
+  words (`wordsFor` in `lib/property-types.ts`: a shortlet has units and hosts) and the plans. On screen say "property", never "hotel", unless it is one.
+  Hotels, guest houses and hostels take Starter/Group; an organization with only shortlets takes Basic, Business or Scale (`RVG05` otherwise), which
+  also limit units (switched-on rooms) and team members (`RVG01`; `app.plan_*_limit`, mirrored by `PLAN_LIMITS`). What a plan includes is
+  `app.hotel_has(hotel, feature)` (website, calendar_sync, analytics, custom_domain), mirrored by `planHas` / `can.has(feature, hotel)`; show an
+  `UpgradeCard` where a feature is missing. A trial has everything but an own domain. Basic has no website: `site_status.website` is false and
+  `SiteGate` forwards `{slug}.` to the marketplace, keeping the path and #code so emailed links work.
+  Marketplace: the root domain serves `/hotels` (paths keep the old word), compare, wishlist, property and room pages with every live property whose
+  `on_marketplace` is on (super admin's switch; the default organization is off it), filtered by type.
+  Own domains: the owner asks (`request_custom_domain`), Roomsville adds it in Vercel and Supabase Auth by hand (`docs/DEPLOYMENT.md`), then connects it in
+  Platform. `lib/tenant.ts` looks an unknown host up with `GET /site-by-domain/:domain`.
+  Shortlet dashboard: the Overview is built around the unit calendar (`UnitBoard`, `admin_unit_board`: bookings, blocks and synced dates per unit);
+  `admin_unit_performance` gives occupancy and average night (owners and managers, plans with analytics). In demo mode "Continue as a demo shortlet host".
 - Hardening (Stage 17): the desk's lists are searched, counted and paged in Postgres (`admin_bookings_page`, `admin_guests_page`,
   `admin_desk_overview`); never load a whole list to count or filter it in the page (PostgREST stops at 1000 rows). `app.desk_bookings` and
   `app.desk_guests` are SECURITY DEFINER for speed and scope themselves once per hotel with `app.manages_hotel`; `db:test` proves they match RLS,
