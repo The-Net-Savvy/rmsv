@@ -1,6 +1,7 @@
 import { Link } from '@tanstack/react-router'
 import { Bookmark, MapPin, Star } from 'lucide-react'
 import type { Room } from '../lib/types'
+import { layoutLabel } from '../lib/property-types'
 import { cn, fmtDate, money } from '../lib/utils'
 import { Img, Pill, RatingBadge, Stars } from './ui'
 
@@ -18,7 +19,7 @@ export function RoomCard({ room, linked = true, className }: { room: Room; linke
       <div className="flex items-end justify-between gap-3 px-2 pb-1 pt-4">
         <div className="min-w-0">
           <h3 className="truncate text-[17px] font-medium text-text">{room.name}</h3>
-          <p className="mt-0.5 truncate text-xs text-subtle">{room.location}</p>
+          <p className="mt-0.5 truncate text-xs text-subtle">{[room.bedrooms != null && room.roomNumber, layoutLabel(room), room.location].filter(Boolean).join(' · ')}</p>
           <p className="mt-2.5 text-lg font-bold text-primary">
             {money(room.price, room.currency ?? 'USD')} <span className="text-sm font-normal text-subtle">/night</span>
           </p>

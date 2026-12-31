@@ -1,4 +1,5 @@
 import { logDemoStatus } from './demo-admin'
+import { demoCatalog } from './content-api'
 import { staffAuth } from './auth'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
@@ -61,7 +62,13 @@ function load(): LocalDb {
       const db = JSON.parse(raw) as LocalDb
       // Demo data saved before Stage 10 has no naira rooms: add the seed rooms it is missing.
       const missing = seedRooms.filter((s) => !db.rooms.some((r) => r.id === s.id))
-      if (missing.length) { db.rooms.push(...structuredClone(missing)); save(db) }
+      if (missing.length) {
+        db.rooms.push(...structuredClone(missing))
+        // The demo shortlets come with bookings (older missing rooms never did).
+        const shortlets = new Set(missing.filter((r) => r.bedrooms != null).map((r) => r.id))
+        db.bookings.push(...makeSeedBookings().filter((b) => shortlets.has(b.roomId) && db.guests.some((g) => g.id === b.guestId)))
+        save(db)
+      }
       return db
     }
   } catch { /* storage unavailable — fall through */ }
@@ -76,11 +83,24 @@ function save(db: LocalDb) {
 export const localDb = { load, save }
 export const latency = <T,>(v: T) => new Promise<T>((r) => setTimeout(() => r(structuredClone(v)), 220))
 
+/**
+ * The rooms this demo session may see: all of them for the demo manager, the demo host's own for the host (RLS does this
+ * with Supabase).
+ */
+export function demoMyRooms(): Room[] {
+  const mine = staffAuth.user?.hotelIds
+  const { rooms } = load()
+  if (!mine) return rooms
+  const places = new Set(demoCatalog().hotels.filter((h) => mine.includes(h.id)).flatMap((h) => h.locations))
+  return rooms.filter((r) => places.has(r.location))
+}
+
 /** Every demo booking with its room and guest, and what the desk lists need from them (mirrors app.desk_bookings). */
 function demoDesk() {
   const db = load()
+  const rooms = demoMyRooms()
   return db.bookings
-    .map((b) => ({ ...b, room: db.rooms.find((r) => r.id === b.roomId)!, guest: db.guests.find((g) => g.id === b.guestId)! }))
+    .map((b) => ({ ...b, room: rooms.find((r) => r.id === b.roomId)!, guest: db.guests.find((g) => g.id === b.guestId)! }))
     .filter((b) => b.room && b.guest)
 }
 const demoHotel = (b: BookingWithRelations) => b.room.hotelName ?? b.room.location
@@ -92,7 +112,7 @@ function pageOf<T>(rows: T[], page = 1, pageSize = 20) {
 }
 
 const localApi: Api = {
-  async listRooms() { return latency(load().rooms) },
+  async listRooms() { return latency(demoMyRooms()) },
   async getRoom(id) {
     const room = load().rooms.find((r) => r.id === id)
     if (!room) throw new Error('Room not found')
@@ -117,7 +137,8 @@ const localApi: Api = {
   async searchGuests({ q = '', page, pageSize }) {
     const desk = demoDesk()
     const kept = desk.filter((b) => b.status !== 'cancelled')
-    const guests = load().guests
+    // As with RLS: a host sees only the guests who booked with them.
+    const guests = staffAuth.user?.hotelIds ? load().guests.filter((g) => desk.some((b) => b.guestId === g.id)) : load().guests
     const needle = q.trim().toLowerCase()
     const found = pageOf(guests.filter((g) => `${g.fullName} ${g.email}`.toLowerCase().includes(needle))
       .sort((a, b) => a.fullName.localeCompare(b.fullName)), page, pageSize)
@@ -279,6 +300,8 @@ export function toRoom(r: AdminRoom): Room {
     isActive: r.isActive && t.isActive !== false,
     isSample: !!r.isSample,
     beds: t.beds,
+    bedrooms: t.bedrooms ?? null,
+    bathrooms: t.bathrooms ?? null,
     checkInTime: r.hotel.settings?.checkInTime ?? null,
     checkOutTime: r.hotel.settings?.checkOutTime ?? null,
     createdAt: r.createdAt,

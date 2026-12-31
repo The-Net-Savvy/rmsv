@@ -2,6 +2,7 @@ import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { ArrowRight, ClipboardList, Hourglass } from 'lucide-react'
 import { hotelsQuery } from '../../lib/content-queries'
+import { wordsFor } from '../../lib/property-types'
 import type { ContentHotel } from '../../lib/types'
 import { ToneBadge } from '../shared'
 
@@ -31,7 +32,7 @@ export function SetupPrompt({ hotelId }: { hotelId?: string }) {
               <span className="block text-sm text-muted">
                 {waiting
                   ? 'Roomsville will approve it before guests can book. You can keep improving it meanwhile.'
-                  : `Step ${Math.min(h.setup.step, 6)} of 6: details, room types, rooms, prices and policies, then submit it for review.`}
+                  : `Step ${Math.min(h.setup.step, 6)} of 6: details, ${wordsFor(h.propertyType).rooms}, prices and policies, then submit it for review.`}
               </span>
             </span>
             <ArrowRight className="size-5 shrink-0 text-primary" />

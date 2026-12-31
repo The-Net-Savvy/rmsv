@@ -6,20 +6,24 @@ import { Button, ErrorNote, Field, Input, Modal, Select } from '../ui'
 import { staffAuth, useStaffAuth } from '../../lib/auth'
 import { content } from '../../lib/content-api'
 import { platformApi } from '../../lib/platform-api'
+import { COUNTRIES, guessCountry } from '../../lib/plans'
 import { toSlug } from '../../lib/signup-api'
 import { site } from '../../lib/tenant'
 import { toast } from '../../lib/toast'
 import { useSlugCheck } from '../../lib/use-slug-check'
+import type { PropertyType } from '../../lib/types'
 import { CURRENCIES } from '../../lib/utils'
+import { PropertyTypePicker } from './PropertyTypePicker'
 
 /** The organizations this person may add a property to: those they own; the super admin, any of them. */
 export function useOwnedOrganizations() {
   const { user } = useStaffAuth()
   const isSuperAdmin = user?.role === 'main_admin'
-  const owned = (user?.organizations ?? []).filter((o) => o.role === 'owner').map(({ id, name }) => ({ id, name }))
+  const owned = (user?.organizations ?? []).filter((o) => o.role === 'owner').map(({ id, name, shortlet }) => ({ id, name, shortlet: !!shortlet }))
   const all = useQuery({
     queryKey: ['platform', 'organizations-for-new-property'],
-    queryFn: async () => (await platformApi.overview()).organizations.map(({ id, name }) => ({ id, name })),
+    queryFn: async () => (await platformApi.overview()).organizations.map(({ id, name, properties }) =>
+      ({ id, name, shortlet: properties.length > 0 && properties.every((p) => p.propertyType === 'shortlet') })),
     enabled: isSuperAdmin,
     staleTime: 60_000,
   })
@@ -40,11 +44,14 @@ export function AddPropertyModal({ open, onClose }: { open: boolean; onClose: ()
   const [slugEdited, setSlugEdited] = useState(false)
   const [city, setCity] = useState('')
   const [country, setCountry] = useState('')
-  const [currency, setCurrency] = useState('USD')
+  const [currency, setCurrency] = useState(() => COUNTRIES.find((c) => c.code === guessCountry())?.currency ?? 'NGN')
+  const [picked, setPicked] = useState<PropertyType | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
   const check = useSlugCheck(slug)
   const organizationId = orgId || orgs[0]?.id || ''
+  // What they run already is the likely answer.
+  const propertyType = picked ?? (orgs.find((o) => o.id === organizationId)?.shortlet ? 'shortlet' : 'hotel')
 
   async function submit(e: FormEvent) {
     e.preventDefault()
@@ -55,7 +62,7 @@ export function AddPropertyModal({ open, onClose }: { open: boolean; onClose: ()
     if (!city.trim() || !country.trim()) return setError("Enter the property's city and country.")
     setError(null); setBusy(true)
     try {
-      const added = await content.addProperty({ organizationId, name, slug, city, country, currency })
+      const added = await content.addProperty({ organizationId, name, slug, city, country, currency, propertyType })
       await Promise.all([qc.invalidateQueries({ queryKey: ['hotels'] }), qc.invalidateQueries({ queryKey: ['platform'] })])
       // Roles come from GET /me: load them again so the new property is editable at once.
       await staffAuth.reload()
@@ -73,7 +80,7 @@ export function AddPropertyModal({ open, onClose }: { open: boolean; onClose: ()
     <Modal open={open} onClose={onClose} title="Add a property">
       <form onSubmit={submit} className="space-y-4" noValidate>
         <p className="text-sm text-muted">
-          A branch or another hotel you run. It gets its own booking address and setup steps, shares your dashboard and team, and
+          A branch or another place you run. It gets its own booking address and setup steps, shares your dashboard and team, and
           guests can book it once Roomsville approves it.
         </p>
         {orgs.length > 1 && (
@@ -83,11 +90,12 @@ export function AddPropertyModal({ open, onClose }: { open: boolean; onClose: ()
             </Select>
           </Field>
         )}
+        <PropertyTypePicker value={propertyType} onChange={setPicked} />
         <Field label="Property name">
           <Input required autoFocus maxLength={120} value={name} placeholder="Sunrise Ikeja"
             onChange={(e) => { setName(e.target.value); if (!slugEdited) setSlug(toSlug(e.target.value)) }} />
         </Field>
-        <Field label="Web address" hint={site.root ? `Guests will book at ${slug || 'your-branch'}.${site.root}.` : "Lowercase letters, numbers and hyphens: this property's booking address."}>
+        <Field label="Web address" hint={site.root ? `Guests will book at ${slug || 'your-property'}.${site.root}.` : "Lowercase letters, numbers and hyphens: this property's booking address."}>
           <Input required maxLength={63} value={slug} placeholder="sunrise-ikeja" aria-invalid={check.bad || undefined} aria-describedby="new-slug-status"
             onChange={(e) => { setSlugEdited(true); setSlug(e.target.value.toLowerCase().replace(/\s+/g, '-')) }} />
         </Field>

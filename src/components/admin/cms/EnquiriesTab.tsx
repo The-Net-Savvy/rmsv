@@ -32,7 +32,7 @@ export function EnquiriesTab() {
         <div>
           <h2 className="text-lg font-semibold text-strong">Enquiries</h2>
           <p className="mt-1 text-sm text-muted">
-            {data?.scope === 'hotels' ? 'Messages that name one of the hotels you manage.' : 'Every message sent through the Contact page.'} Reply by email; then mark it replied.
+            {data?.scope === 'hotels' ? 'Messages that name one of the properties you manage.' : 'Every message sent through the Contact page.'} Reply by email; then mark it replied.
           </p>
         </div>
         <div role="tablist" aria-label="Filter messages" className="flex flex-wrap gap-1 rounded-2xl bg-surface-2 p-1">

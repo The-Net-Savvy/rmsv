@@ -8,6 +8,7 @@ import { guestSearchQuery, roomsQuery } from '../../lib/queries'
 import { useDebounced } from '../../lib/useDebounced'
 import { publicApi } from '../../lib/public-api'
 import { toast } from '../../lib/toast'
+import { useStaffPermissions } from '../../lib/permissions'
 import type { BookingDetail, Guest, NightState, Room } from '../../lib/types'
 import { addDays, cn, fmtRange, money, nightsBetween, toISO, todayISO } from '../../lib/utils'
 
@@ -81,13 +82,14 @@ function GuestPicker({ picked, onPick }: { picked: Guest | null; onPick: (g: Gue
 /**
  * A booking made at the front desk for one room: dates on an availability-aware calendar (taken
  * nights greyed out), the guest (a known guest or someone new), the party and a live price.
- * Confirmed straight away and paid at the hotel; the server checks everything again.
+ * Confirmed straight away and paid at the property; the server checks everything again.
  */
 export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDone?: (b: BookingDetail) => void }) {
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const create = useCreateDeskBooking()
   const bookable = rooms.filter((r) => r.isActive !== false)
   const [roomId, setRoomId] = useState(fixedRoom?.id ?? '')
+  const w = useStaffPermissions().words
   const room = fixedRoom ?? rooms.find((r) => r.id === roomId)
   const [month, setMonth] = useState(() => new Date())
   const [start, setStart] = useState<string>()
@@ -147,7 +149,7 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
       {!fixedRoom && (
         <Field label="Room">
           <Select value={roomId} onChange={(e) => { setRoomId(e.target.value); setStart(undefined); setEnd(undefined); setAdults(1) }} required>
-            <option value="">Choose a room…</option>
+            <option value="">Choose a {w.room}…</option>
             {bookable.map((r) => (
               <option key={r.id} value={r.id}>{r.hotelName ? `${r.hotelName} · ` : ''}{r.name}{r.status === 'maintenance' ? ' (maintenance)' : ''}</option>
             ))}
@@ -162,7 +164,7 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
             {!start ? 'Pick a check-in date (greyed nights are booked, held, blocked or closed)'
               : !end ? 'Now pick a check-out date' : `${fmtRange(start, end)} · ${nights} night${nights === 1 ? '' : 's'}`}
           </p>
-          {calError && <ErrorNote>Could not load this room's calendar: {calError.message}</ErrorNote>}
+          {calError && <ErrorNote>Could not load its calendar: {calError.message}</ErrorNote>}
           {start && taken.size > 0 && !end && (
             <p className="text-center text-[11px] text-subtle">
               Next taken night: {blockedAfter ? `${blockedAfter} (${NIGHT_LABEL[taken.get(blockedAfter)!] ?? 'taken'})` : 'none this month'}
@@ -207,7 +209,7 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
                   <div className="flex justify-between text-muted"><span>{money(quote.data.nightlyRate, quote.data.currency)} × {nights} night{nights === 1 ? '' : 's'}</span><span>{money(quote.data.roomTotal, quote.data.currency)}</span></div>
                   {quote.data.childFees > 0 && <div className="flex justify-between text-muted"><span>Children</span><span>{money(quote.data.childFees, quote.data.currency)}</span></div>}
                   {quote.data.taxTotal > 0 && <div className="flex justify-between text-muted"><span>{quote.data.taxLabel}</span><span>{money(quote.data.taxTotal, quote.data.currency)}</span></div>}
-                  <div className="flex justify-between font-semibold text-strong"><span>Total, paid at the hotel</span><span>{money(quote.data.total, quote.data.currency)}</span></div>
+                  <div className="flex justify-between font-semibold text-strong"><span>Total, paid at the property</span><span>{money(quote.data.total, quote.data.currency)}</span></div>
                 </>
               ) : quote.isLoading ? <p className="text-muted">Pricing…</p>
                 : <p className="text-muted">{quote.error ? `No live price (${quote.error.message}); the server prices it when you book.` : ''}</p>}
@@ -223,7 +225,7 @@ export function DeskBookingForm({ room: fixedRoom, onDone }: { room?: Room; onDo
               <X className="size-4" />
             </button>
             <Button type="submit" variant="success" className={cn('flex-1')} disabled={!nights || !name.trim() || !email.trim() || start! < todayISO()} loading={create.isPending}>
-              Book at the desk <ArrowRight className="size-4" />
+              {w.room === 'unit' ? 'Book it' : 'Book at the desk'} <ArrowRight className="size-4" />
             </Button>
           </div>
         </>

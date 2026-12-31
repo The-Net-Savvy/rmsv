@@ -20,14 +20,15 @@ import { hrefOn, isCataloguePath, site as tenant } from '../../lib/tenant'
 const PROMO_KEY = 'roomsville:promo:dismissed'
 
 /** The promo banner from Brand & content. Dismissing hides this version; a new message shows again. */
-function PromoBanner() {
+function PromoBanner({ ownHeader }: { ownHeader: boolean }) {
   const { site } = useSite()
   const promo = site.promo
   const [dismissed, setDismissed] = useState(() => { try { return Number(localStorage.getItem(PROMO_KEY)) || 0 } catch { return 0 } })
   if (!promo.enabled || !promo.message.trim() || dismissed >= promo.version) return null
   // A promo for the all-hotels catalogue has nothing to point at where it is off (Stage 18.6). A property's own
   // site never shows Roomsville's promo (useSite switches it off there).
-  if (!tenant.catalogue && promo.linkHref && isCataloguePath(promo.linkHref)) return null
+  // Roomsville's own home speaks to owners, so a promo for guests waits for the marketplace pages.
+  if ((!tenant.catalogue || (ownHeader && tenant.kind === 'marketing')) && promo.linkHref && isCataloguePath(promo.linkHref)) return null
   return (
     <div className="bg-primary text-white">
       <div className="mx-auto flex max-w-7xl items-center gap-3 px-4 py-2 text-sm sm:px-8">
@@ -78,13 +79,13 @@ export function PublicLayout() {
     <NotificationProvider audience="customer">
     {/* A hotel's own site is white (its surface colour), not the grey page colour: the theme's bg follows. */}
     <div className={cn('flex min-h-screen flex-col', property && 'bg-bg [--color-bg:var(--color-surface)]')}>
-      <PromoBanner />
+      <PromoBanner ownHeader={ownHeader} />
       {!ownHeader && property && <PropertyHeader comparing={comparing.length} saved={saved.length} />}
       {!ownHeader && !property && <header className="sticky top-0 z-30 border-b border-border/60 bg-bg/85 backdrop-blur-xl">
         <div className="mx-auto flex max-w-7xl items-center gap-1 px-4 py-3 sm:gap-2 sm:px-8">
           <Link to="/" className="mr-auto min-w-0"><Logo /></Link>
           {tenant.hotelPages && <nav aria-label="Main" className="flex items-center sm:gap-1">
-            <Link to="/hotels" className={navLink} aria-label="Hotels"><Hotel className="size-4" /><span className="hidden sm:inline">Hotels</span></Link>
+            <Link to="/hotels" className={navLink} aria-label="Properties"><Hotel className="size-4" /><span className="hidden sm:inline">Properties</span></Link>
             <Link to="/compare" className={navLink} aria-label={`Compare rooms${comparing.length ? ` (${comparing.length})` : ''}`}>
               <Rows3 className="size-4" /><span className="hidden sm:inline">Compare</span><Count n={comparing.length} />
             </Link>
@@ -100,10 +101,10 @@ export function PublicLayout() {
               <UserRound className="size-4" /><span className="hidden max-w-28 truncate md:inline">{user.name.split(' ')[0]}</span>
             </Link>
           ) : tenant.kind === 'marketing' ? (
-            // The Roomsville home speaks to hotels: staff sign-in and sign-up live on app.<root>.
+            // The marketplace: guests sign in here; owners sign up on app.<root>.
             <>
-              <a href={hrefOn('app', '/admin/login')} className={navLink}>Sign in</a>
-              <a href={hrefOn('app', '/signup')} className="inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
+              <Link to="/login" search={{ redirect: typeof window !== 'undefined' ? location.pathname + location.search : undefined }} className={cn(navLink, 'whitespace-nowrap')}>Sign in</Link>
+              <a href={hrefOn('app', '/signup')} className="max-lg:hidden inline-flex h-11 shrink-0 items-center whitespace-nowrap rounded-2xl bg-primary px-4 text-sm font-semibold text-white hover:bg-primary-hover">
                 <span className="sm:hidden">Get started</span><span className="max-sm:hidden">List your property</span>
               </a>
             </>
@@ -133,7 +134,7 @@ function PropertyHeader({ comparing, saved }: { comparing: number; saved: number
   const { user } = useAuth()
   const [open, setOpen] = useState(false)
   const pages = [
-    ...(property.several ? [{ to: '/hotels', label: 'Hotels' }] : []),
+    ...(property.several ? [{ to: '/hotels', label: 'Properties' }] : []),
     { to: '/rooms', label: 'Rooms' }, { to: '/about', label: 'About' }, { to: '/reviews', label: 'Reviews' }, { to: '/location', label: 'Location' },
   ] as const
   const section = 'rounded-full px-3 py-2 text-sm font-medium text-text transition hover:bg-surface hover:text-strong data-[status=active]:bg-surface data-[status=active]:text-primary'
@@ -250,7 +251,7 @@ function PropertyFooter() {
   const where = hotel && (hotel.formattedAddress || [hotel.address, hotel.city, hotel.country].filter(Boolean).join(', '))
   const phone = hotel?.phone?.trim()
   const links = [
-    ...(property.several ? [{ to: '/hotels', label: 'Our hotels' }] : []),
+    ...(property.several ? [{ to: '/hotels', label: 'Our properties' }] : []),
     { to: '/rooms', label: 'Rooms' }, { to: '/about', label: 'About' }, { to: '/reviews', label: 'Reviews' }, { to: '/location', label: 'Location' },
     { to: '/compare', label: 'Compare rooms' }, { to: '/wishlist', label: 'Wishlist' }, { to: '/booking', label: 'Find my booking' },
   ] as const
@@ -271,7 +272,7 @@ function PropertyFooter() {
         </nav>
         {property.several && (
           <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm md:col-span-2">
-            <span className="font-semibold text-strong">Our hotels:</span>
+            <span className="font-semibold text-strong">Our properties:</span>
             {property.properties.map((p) => p.slug === property.slug
               ? <Link key={p.slug} to="/" className={a}>{p.name}</Link>
               : <Link key={p.slug} to="/hotels/$slug" params={{ slug: p.slug }} className={a}>{p.name}</Link>)}

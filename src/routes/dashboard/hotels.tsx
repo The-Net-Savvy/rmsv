@@ -8,6 +8,8 @@ import { BannerButton, PageBanner, BannerStats } from '../../components/PageBann
 import { ToneBadge } from '../../components/shared'
 import { hotelsQuery, useUpdateHotel } from '../../lib/content-queries'
 import { useStaffAuth } from '../../lib/auth'
+import { useStaffPermissions } from '../../lib/permissions'
+import { typeLabel, wordsFor } from '../../lib/property-types'
 import { holdApi } from '../../lib/hold'
 import { holdMinutesQuery } from '../../lib/public-queries'
 import { IMG } from '../../lib/seed'
@@ -27,15 +29,15 @@ export function HotelsPage() {
       <PageBanner
         image={IMG.exterior}
         chip={`${hotels.filter((h) => h.isFeatured).length} featured on the home page`}
-        eyebrow="Hotels"
+        eyebrow="Properties"
         action={canAdd && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add a property</BannerButton>}
         title="Your properties,"
         accent="in one place."
-        subtitle="Details, location, check-in rules, services and room photos for each hotel. Inactive hotels are hidden from guests and can't be booked."
+        subtitle="Details, location, check-in rules, services and photos for each property. Inactive ones are hidden from guests and can't be booked."
         aside={<BannerStats items={[
-          { label: 'Hotels', value: hotels.length },
+          { label: 'Properties', value: hotels.length },
           { label: 'Active', value: hotels.filter((h) => h.isActive).length },
-          { label: 'Rooms', value: hotels.reduce((n, h) => n + h.unitCount, 0) },
+          { label: useStaffPermissions().words.Rooms, value: hotels.reduce((n, h) => n + h.unitCount, 0) },
         ]} />}
       />
 
@@ -43,7 +45,7 @@ export function HotelsPage() {
         {hotels.map((h) => <HotelCard key={h.id} hotel={h} canToggle={isMain} />)}
       </div>
       {!isMain && (
-        <p className="px-1 text-sm text-subtle">Only the main admin can activate, deactivate or feature hotels.</p>
+        <p className="px-1 text-sm text-subtle">Only the main admin can activate, deactivate or feature properties.</p>
       )}
       <HoldSetting canEdit={isMain} />
       {adding && <AddPropertyModal open onClose={() => setAdding(false)} />}
@@ -67,6 +69,7 @@ function HotelCard({ hotel: h, canToggle }: { hotel: ContentHotel; canToggle: bo
         <Img src={(h.coverImage ?? IMG.hotel2).replace('w=1200', 'w=700')} alt={h.name} className="aspect-[16/9] w-full transition duration-500 group-hover:scale-[1.03]" />
         <div className="absolute left-3 top-3 flex gap-1.5">
           {!h.isActive && <ToneBadge tone="danger">Inactive</ToneBadge>}
+          {(h.propertyType ?? 'hotel') !== 'hotel' && <ToneBadge tone="info" dot={false}>{typeLabel(h.propertyType)}</ToneBadge>}
           {h.isFeatured && <ToneBadge tone="accent">Featured</ToneBadge>}
         </div>
       </Link>
@@ -81,7 +84,7 @@ function HotelCard({ hotel: h, canToggle }: { hotel: ContentHotel; canToggle: bo
           <p className="mt-1 flex items-center gap-1.5 text-sm text-muted"><MapPin className="size-3.5" /> {h.formattedAddress ?? `${h.city}, ${h.country}`}</p>
         </div>
         <dl className="grid grid-cols-3 gap-2 text-sm">
-          <Fact icon={BedDouble} label="Rooms" value={h.unitCount} />
+          <Fact icon={BedDouble} label={wordsFor(h.propertyType).Rooms} value={h.unitCount} />
           <Fact icon={Clock} label="Check-in" value={h.settings ? fmtTime(h.settings.checkInTime) : '—'} />
           <Fact label="From" value={h.minPrice != null ? money(Number(h.minPrice), h.currency) : '—'} />
         </dl>
@@ -89,14 +92,14 @@ function HotelCard({ hotel: h, canToggle }: { hotel: ContentHotel; canToggle: bo
           <div className="mt-auto space-y-3 border-t border-border pt-4">
             <Switch label="Active" hint="Visible to guests and open for booking" checked={h.isActive} disabled={update.isPending}
               onChange={(on) => toggle({ isActive: on }, on ? `${h.name} is live again` : `${h.name} is hidden from guests`)} />
-            <Switch label="Featured" hint={h.isActive ? 'Shown on the home page' : 'Activate the hotel first'} checked={h.isFeatured}
+            <Switch label="Featured" hint={h.isActive ? 'Shown on the home page' : 'Activate the property first'} checked={h.isFeatured}
               disabled={update.isPending || !h.isActive}
               onChange={(on) => toggle({ isFeatured: on }, on ? `${h.name} is featured` : `${h.name} is no longer featured`)} />
           </div>
         )}
         <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: h.id }}
           className={`inline-flex items-center gap-1.5 text-sm font-semibold text-primary ${canToggle ? '' : 'mt-auto'}`}>
-          Manage hotel <ArrowRight className="size-4" />
+          Manage property <ArrowRight className="size-4" />
         </Link>
       </div>
     </Card>

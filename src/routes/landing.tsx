@@ -50,7 +50,7 @@ function Featured() {
   const { data, isPending, error } = useQuery(featuredHotelsQuery())
   return (
     <section aria-labelledby="featured">
-      <SectionHead title="Featured stays" to="/hotels" link="All hotels" />
+      <SectionHead title="Featured stays" to="/hotels" link="All properties" />
       <span id="featured" className="sr-only">Featured stays</span>
       {error ? <ErrorNote>Featured hotels could not be loaded: {error.message}</ErrorNote>
         : isPending ? (
@@ -94,7 +94,7 @@ function Why() {
   const items = [
     { icon: ShieldCheck, title: 'Real availability', body: 'Rooms shown for your dates are worked out from live bookings, so what you see is what is free.' },
     { icon: Rows3, title: 'Compare side by side', body: 'Pick up to four rooms and see price, space, beds and amenities in one table.' },
-    { icon: Heart, title: 'Save for later', body: 'Heart a hotel to keep it. Sign in and your wishlist follows you to any device.' },
+    { icon: Heart, title: 'Save for later', body: 'Heart a property to keep it. Sign in and your wishlist follows you to any device.' },
   ]
   return (
     <section className="grid gap-4 md:grid-cols-3">

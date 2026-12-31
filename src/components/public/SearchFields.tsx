@@ -28,7 +28,7 @@ export function LocationAutocomplete({ value, onChange, className }: { value: st
             value={value}
             onChange={(e) => { onChange(e.target.value); setOpen(true) }}
             onFocus={() => setOpen(true)}
-            placeholder="City, country or hotel"
+            placeholder="City, country or property"
             role="combobox"
             aria-expanded={open && places.length > 0}
             aria-autocomplete="list"
@@ -51,7 +51,7 @@ export function LocationAutocomplete({ value, onChange, className }: { value: st
                     <span className="block text-sm font-medium text-text">{p.city}</span>
                     <span className="block text-xs text-subtle">{p.country}</span>
                   </span>
-                  <span className="text-xs text-muted">{p.hotels} hotel{p.hotels === 1 ? '' : 's'}</span>
+                  <span className="text-xs text-muted">{p.hotels} propert{p.hotels === 1 ? 'y' : 'ies'}</span>
                 </button>
               </li>
             ))}

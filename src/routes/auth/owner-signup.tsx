@@ -10,32 +10,35 @@ import { CURRENCIES } from '../../lib/utils'
 import { site } from '../../lib/tenant'
 import { AuthShell, InfoNote, type AuthArt } from './AuthShell'
 import { IMG } from '../../lib/seed'
+import { PropertyTypePicker } from '../../components/admin/PropertyTypePicker'
+import { COUNTRIES, guessCountry, TRIAL_DAYS } from '../../lib/plans'
+import { typeLabel } from '../../lib/property-types'
 
-/** The address a guest would book at, for the photo card ("your-hotel.roomsville.com"). */
-const bookingHost = (slug: string) => `${slug || 'your-hotel'}.${site.root ?? 'roomsville.com'}`
+/** The address a guest would book at, for the photo card ("your-property.roomsville.com"). */
+const bookingHost = (slug: string) => `${slug || 'your-property'}.${site.root ?? 'roomsville.com'}`
 
-/** Owner sign-up's own photos: real hotels rather than a guest room, sharp on large screens. */
+/** Owner sign-up's own photos: real properties rather than a guest room, sharp on large screens. */
 function ownerArt(screen: 'form' | 'inbox' | 'closed', slug = ''): AuthArt {
-  if (screen === 'inbox') return { image: IMG.hotel3, alt: 'Hotel with a pool and palm trees at dusk', caption: 'Almost there: confirm your email and start setting up.' }
-  if (screen === 'closed') return { image: IMG.hotel2, alt: 'Hotel pool surrounded by sun loungers', caption: 'Hotels here are run by their own team.' }
+  if (screen === 'inbox') return { image: IMG.hotel3, alt: 'Property with a pool and palm trees at dusk', caption: 'Almost there: confirm your email and start setting up.' }
+  if (screen === 'closed') return { image: IMG.hotel2, alt: 'Hotel pool surrounded by sun loungers', caption: 'Properties here are run by their own team.' }
   return {
-    image: IMG.exterior, alt: 'Hotel entrance lit up in the evening', caption: 'Your hotel, booked directly by your guests.',
+    image: IMG.exterior, alt: 'Hotel entrance lit up in the evening', caption: 'Your property, booked directly by your guests.',
     card: (
       <div className="max-w-md rounded-3xl border border-white/20 bg-black/35 p-4 text-white backdrop-blur-md">
         <p className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-white/75"><Globe className="size-4" /> Your booking site</p>
         <p className="mt-1 truncate text-lg font-semibold">{bookingHost(slug)}</p>
-        <p className="mt-1 text-sm text-white/80">Rooms, prices, photos and bookings for every branch, in one dashboard.</p>
+        <p className="mt-1 text-sm text-white/80">Rooms or units, prices, photos and bookings for every property, in one dashboard.</p>
       </div>
     ),
   }
 }
 
 const EMPTY: OwnerSignupInput = {
-  fullName: '', email: '', password: '', organizationName: '', propertyName: '', slug: '', city: '', country: '', phone: '', currency: 'USD',
+  fullName: '', email: '', password: '', organizationName: '', propertyName: '', slug: '', city: '', country: '', phone: '', currency: COUNTRIES.find((c) => c.code === guessCountry())?.currency ?? 'NGN', propertyType: 'hotel',
 }
 
 /**
- * Hotel owners sign up here (Stage 18.4): their account, organization and first property (pending until
+ * Owners of hotels, shortlets, guest houses and hostels sign up here (Stage 18.4): their account, organization and first property (pending until
  * Roomsville approves it) are created together. They confirm their email, then sign in at /admin/login.
  */
 export function OwnerSignupPage() {
@@ -44,7 +47,7 @@ export function OwnerSignupPage() {
   const [error, setError] = useState<string | null>(null)
   const [sent, setSent] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
-  // A single hotel group's own site may close sign-ups (Stage 18.6); the server refuses them too.
+  // One group's own site may close sign-ups (Stage 18.6); the server refuses them too.
   const open = useQuery({ queryKey: ['owner-signup-open'], queryFn: ownerSignupOpen, staleTime: 60_000 })
 
   const set = <K extends keyof OwnerSignupInput>(k: K) => (e: { target: { value: string } }) =>
@@ -76,7 +79,7 @@ export function OwnerSignupPage() {
           <span className="grid size-14 place-items-center rounded-2xl bg-success-soft text-success"><MailCheck className="size-7" /></span>
           <p className="text-sm text-muted">
             Open the link to confirm your email, then sign in to your dashboard. <strong className="text-text">{form.propertyName}</strong> stays
-            pending until Roomsville approves it; you can set it up in the meantime, and add your other branches from Hotels.
+            pending until Roomsville approves it; you can set it up in the meantime, and add your other properties from Properties.
           </p>
           <p className="text-sm text-muted">Want us to show you around? Book a free demo call from your dashboard (<strong className="text-text">Book a demo</strong>).</p>
           {!isSupabaseConfigured && <p className="text-xs text-subtle">Demo mode: the email was logged to the browser console instead of sent.</p>}
@@ -88,10 +91,10 @@ export function OwnerSignupPage() {
 
   if (open.data === false) {
     return (
-      <AuthShell variant="staff" art={ownerArt('closed')} title="Sign-ups are closed" subtitle="This site doesn't take new hotels.">
+      <AuthShell variant="staff" art={ownerArt('closed')} title="Sign-ups are closed" subtitle="This site doesn't take new properties.">
         <div className="flex flex-col items-center gap-4 text-center">
           <span className="grid size-14 place-items-center rounded-2xl bg-surface-2 text-muted"><Lock className="size-7" /></span>
-          <p className="text-sm text-muted">If you work at a hotel here, ask its owner to add you to the team.</p>
+          <p className="text-sm text-muted">If you work at a property here, ask its owner to add you to the team.</p>
           <Link to="/admin/login" search={{}} className="font-semibold text-primary hover:underline">Staff sign-in</Link>
         </div>
       </AuthShell>
@@ -119,7 +122,7 @@ export function OwnerSignupPage() {
             </Field>
           </div>
           <Field label="Work email" hint="You'll confirm it before signing in">
-            <Input required type="email" value={form.email} onChange={set('email')} placeholder="you@yourhotel.com" autoComplete="email" />
+            <Input required type="email" value={form.email} onChange={set('email')} placeholder="you@yourcompany.com" autoComplete="email" />
           </Field>
           <Field label="Password" hint="At least 8 characters">
             <Input required type="password" minLength={8} maxLength={72} value={form.password} onChange={set('password')} autoComplete="new-password" />
@@ -128,18 +131,19 @@ export function OwnerSignupPage() {
 
         <fieldset className="space-y-4 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-text">Your first property</legend>
+          <PropertyTypePicker label="What kind of property is it?" value={form.propertyType} onChange={(propertyType) => setForm((f) => ({ ...f, propertyType }))} />
           <p className="text-xs text-muted">
-            Have branches? Start with one here. Once you sign in, add the others from <strong className="text-text">Hotels → Add a property</strong>: each
-            gets its own booking address and all of them share one dashboard and team.
+            Have more than one? Start with one here. Once you sign in, add the others from <strong className="text-text">Properties → Add a property</strong>:
+            all of them share one dashboard and team.
           </p>
           <Field label="Business name" hint="Optional: the company that owns the property. We use the property name if you leave it empty.">
-            <Input value={form.organizationName} onChange={set('organizationName')} placeholder="Sunrise Hotels Ltd" autoComplete="organization" maxLength={120} />
+            <Input value={form.organizationName} onChange={set('organizationName')} placeholder={form.propertyType === 'shortlet' ? 'Lekki Stays Ltd' : 'Sunrise Hotels Ltd'} autoComplete="organization" maxLength={120} />
           </Field>
           <Field label="Property name">
-            <Input required value={form.propertyName} onChange={set('propertyName')} placeholder="Sunrise Lekki" maxLength={120} />
+            <Input required value={form.propertyName} onChange={set('propertyName')} placeholder={form.propertyType === 'shortlet' ? 'Lekki Haven Apartments' : 'Sunrise Lekki'} maxLength={120} />
           </Field>
           <Field label="Web address" hint={site.root
-            ? `Lowercase letters, numbers and hyphens. Guests will book at ${form.slug || 'your-hotel'}.${site.root}.`
+            ? `Lowercase letters, numbers and hyphens. Guests will book at ${form.slug || 'your-property'}.${site.root}.`
             : "Lowercase letters, numbers and hyphens. This becomes your booking site's address."}>
             <Input
               required value={form.slug} maxLength={63} placeholder="sunrise-lekki" aria-invalid={slugBad || undefined} aria-describedby="slug-status"
@@ -167,7 +171,7 @@ export function OwnerSignupPage() {
         </fieldset>
 
         {error && <ErrorNote>{error}</ErrorNote>}
-        <InfoNote>After you confirm your email you can add rooms, prices and photos. Guests can book once Roomsville approves the property.</InfoNote>
+        <InfoNote>{typeLabel(form.propertyType)}s start with {TRIAL_DAYS} days free. After you confirm your email you can add {form.propertyType === 'shortlet' ? 'units' : 'rooms'}, prices and photos; guests can book once Roomsville approves the property.</InfoNote>
         <Button type="submit" className="w-full" loading={busy} disabled={busy}>
           Create my account <ArrowRight className="size-4" />
         </Button>

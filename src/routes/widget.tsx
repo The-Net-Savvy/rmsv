@@ -55,7 +55,7 @@ export function WidgetPage() {
     <Resizing frame={search.frame}>
       {slug ? <WidgetBody slug={slug} search={search} /> : (
         <Message icon={<BedDouble className="size-5" />} title="Booking widget"
-          text={site.kind === 'single' ? 'This widget needs a hotel: add data-hotel="your-address" to the script tag.'
+          text={site.kind === 'single' ? 'This widget needs a property: add data-hotel="your-address" to the script tag.'
             : "Load the widget from your property's own address (your-hotel.roomsville.com/widget.js)."} />
       )}
     </Resizing>
@@ -72,17 +72,21 @@ function WidgetBody({ slug, search }: { slug: string; search: WidgetSearch }) {
   if (status.isPending) return <Loading />
   if (status.isError) {
     if (status.error instanceof ApiRequestError && status.error.status === 404) {
-      return <Message icon={<BedDouble className="size-5" />} title="Hotel not found" text={`There is no hotel at the address "${slug}". Check the widget's code.`} />
+      return <Message icon={<BedDouble className="size-5" />} title="Property not found" text={`There is no property at the address "${slug}". Check the widget's code.`} />
     }
     return <Message icon={<WifiOff className="size-5" />} title="Couldn't load the booking form" text="Check your connection, then try again."
       action={<button type="button" onClick={() => status.refetch()} className="font-semibold text-primary hover:underline">Try again</button>} />
   }
   const s = status.data
   if (s.status === 'pending') {
-    return <Message icon={<Clock className="size-5" />} title={`${s.name}: online booking opens soon`} text="The hotel is getting its booking site ready. Check back soon." />
+    return <Message icon={<Clock className="size-5" />} title={`${s.name}: online booking opens soon`} text="The property is getting its booking site ready. Check back soon." />
   }
   if (s.status !== 'active' || s.locked) {
-    return <Message icon={<PauseCircle className="size-5" />} title={`${s.name} isn't taking online bookings right now`} text="Contact the hotel directly to book or ask about your stay." />
+    return <Message icon={<PauseCircle className="size-5" />} title={`${s.name} isn't taking online bookings right now`} text="Contact the property directly to book or ask about your stay." />
+  }
+  // Basic (shortlets) is a marketplace listing only.
+  if (s.website === false) {
+    return <Message icon={<PauseCircle className="size-5" />} title={`${s.name} takes bookings on Roomsville`} text="Its plan doesn't include a booking widget." />
   }
   return <Booking slug={slug} search={search} />
 }

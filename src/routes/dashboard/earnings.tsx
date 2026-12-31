@@ -13,6 +13,8 @@ import { earningsQuery, transactionsQuery } from '../../lib/team-queries'
 import type { LedgerProvider } from '../../lib/types'
 import { addDays, cn, money, toISO, todayISO } from '../../lib/utils'
 import { useStaffPermissions } from '../../lib/permissions'
+import { UnitPerformanceCard } from '../../components/admin/UnitPerformanceCard'
+import { UpgradeCard } from '../../components/admin/UpgradeCard'
 import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 
 const PRESETS = [{ id: 7, label: '7 days' }, { id: 30, label: '30 days' }, { id: 90, label: '90 days' }] as const
@@ -23,6 +25,9 @@ export function EarningsPage() {
   if (!can.canSeeEarnings) {
     return <div className="space-y-4 pt-2"><ViewOnlyNote>Earnings are for owners and managers. Bookings and payments taken at the desk are on the Bookings page.</ViewOnlyNote></div>
   }
+  if (!can.has('analytics')) {
+    return <div className="space-y-4 pt-2"><UpgradeCard title="Earnings and analytics" text="What you booked and collected by day, and how each unit is doing." /></div>
+  }
   return <EarningsReport />
 }
 
@@ -31,6 +36,7 @@ function EarningsReport() {
   const [from, setFrom] = useState(toISO(addDays(new Date(), -29)))
   const [hotelId, setHotelId] = useState<string | null>(null)
   const { data: hotels = [] } = useQuery(hotelsQuery())
+  const { shortlet } = useStaffPermissions()
   const q = { from, to, hotelId }
   const { data, error, isPending, isFetching } = useQuery(earningsQuery(q))
 
@@ -75,8 +81,8 @@ function EarningsReport() {
           <span className="text-sm text-subtle">to</span>
           <Input type="date" aria-label="To" value={to} min={from} onChange={(e) => e.target.value && setTo(e.target.value)} className="h-10 w-40 border-transparent bg-surface-2" />
           {hotels.length > 1 && (
-            <Select aria-label="Hotel" value={hotelId ?? ''} onChange={(e) => setHotelId(e.target.value || null)} wrapperClassName="w-56" className="h-10 border-transparent bg-surface-2">
-              <option value="">All my hotels</option>
+            <Select aria-label="Property" value={hotelId ?? ''} onChange={(e) => setHotelId(e.target.value || null)} wrapperClassName="w-56" className="h-10 border-transparent bg-surface-2">
+              <option value="">All my properties</option>
               {hotels.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </Select>
           )}
@@ -91,7 +97,7 @@ function EarningsReport() {
             <Card className="p-10 text-center">
               <Banknote className="mx-auto size-9 text-primary" />
               <p className="mt-3 font-semibold text-strong">No bookings confirmed in this period</p>
-              <p className="mt-1 text-sm text-muted">Try a longer range or another hotel.</p>
+              <p className="mt-1 text-sm text-muted">Try a longer range or another property.</p>
             </Card>
           ) : (
             <>
@@ -107,7 +113,7 @@ function EarningsReport() {
               <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
                 <Tile label="Booked" value={money(totals.booked, cur!)} hint={`${totals.bookings} booking${totals.bookings === 1 ? '' : 's'}`} />
                 <Tile label="Collected" value={money(totals.net, cur!)} hint={totals.refunded ? `${money(totals.collected, cur!)} in, ${money(totals.refunded, cur!)} refunded` : 'online and at the desk'} />
-                <Tile label="Still to collect" value={money(totals.toCollect, cur!)} hint="mostly pay at the hotel" />
+                <Tile label="Still to collect" value={money(totals.toCollect, cur!)} hint="mostly pay at the property" />
                 <Tile label="Cancelled" value={money(totals.cancelledValue, cur!)} hint={`${totals.cancelled} booking${totals.cancelled === 1 ? '' : 's'}, not counted as booked`} />
               </div>
               <Card className="p-5 sm:p-6">
@@ -115,11 +121,11 @@ function EarningsReport() {
                 <div className="mt-4"><EarningsChart daily={data.daily} currency={cur!} from={from} to={to} /></div>
               </Card>
               <Card className="overflow-hidden">
-                <h2 className="px-5 pt-5 font-semibold text-strong sm:px-6">By hotel</h2>
+                <h2 className="px-5 pt-5 font-semibold text-strong sm:px-6">By property</h2>
                 <div className="mt-3 overflow-x-auto">
                   <table className="w-full min-w-[560px] text-left text-sm">
                     <thead className="bg-surface-2 text-xs uppercase tracking-wide text-muted">
-                      <tr><th className="px-5 py-2.5 sm:px-6">Hotel</th><th className="px-3 py-2.5 text-right">Bookings</th><th className="px-3 py-2.5 text-right">Booked</th>
+                      <tr><th className="px-5 py-2.5 sm:px-6">Property</th><th className="px-3 py-2.5 text-right">Bookings</th><th className="px-3 py-2.5 text-right">Booked</th>
                         <th className="px-3 py-2.5 text-right">Collected</th><th className="px-5 py-2.5 text-right sm:px-6">To collect</th></tr>
                     </thead>
                     <tbody>
@@ -138,6 +144,7 @@ function EarningsReport() {
               </Card>
             </>
           )}
+        {rangeOk && shortlet && <UnitPerformanceCard from={from} to={to} hotelId={hotelId} />}
         {rangeOk && <Transactions from={from} to={to} hotelId={hotelId} />}
       </div>
     </div>
@@ -202,7 +209,7 @@ function Transactions({ from, to, hotelId }: { from: string; to: string; hotelId
             <div className="overflow-x-auto">
               <table className="w-full min-w-[720px] text-left text-sm">
                 <thead className="bg-surface-2 text-xs uppercase tracking-wide text-muted">
-                  <tr><th className="px-5 py-2.5 sm:px-6">When</th><th className="px-3 py-2.5">Booking</th><th className="px-3 py-2.5">Hotel</th>
+                  <tr><th className="px-5 py-2.5 sm:px-6">When</th><th className="px-3 py-2.5">Booking</th><th className="px-3 py-2.5">Property</th>
                     <th className="px-3 py-2.5">How</th><th className="px-5 py-2.5 text-right sm:px-6">Amount</th></tr>
                 </thead>
                 <tbody>

@@ -11,7 +11,7 @@ type SeedPost = Omit<BlogPost, 'id' | 'updatedAt' | 'category' | 'coverUrl'> & {
 
 export const SITE_DEFAULTS: Omit<SiteContent, 'pages' | 'updatedAt'> = {
   siteName: "Roomsville",
-  tagline: "Hand-picked hotels across Europe, Africa and the Indian Ocean.",
+  tagline: "Hotels, shortlets, guest houses and hostels, booked directly with the people who run them.",
   brand: {
     light: {
       primary: "#3b82f6",
@@ -28,19 +28,19 @@ export const SITE_DEFAULTS: Omit<SiteContent, 'pages' | 'updatedAt'> = {
   },
   promo: {
     enabled: true,
-    message: "New: compare rooms side by side and save hotels to your wishlist.",
+    message: "New: compare rooms side by side and save properties to your wishlist.",
     linkLabel: "Start browsing",
     linkHref: "/hotels",
     version: 1
   },
   footer: {
-    about: "Hand-picked hotels across Europe, Africa and the Indian Ocean.",
+    about: "Hotels, shortlets, guest houses and hostels, booked directly with the people who run them.",
     columns: [
       {
         title: "Explore",
         links: [
           {
-            label: "All hotels",
+            label: "All properties",
             href: "/hotels"
           },
           {
@@ -195,7 +195,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
     kind: "app",
     isSystem: true,
     title: "Transactions",
-    subtitle: "Online payments and refunds for your bookings. Pay-at-the-hotel stays are settled with the hotel.",
+    subtitle: "Online payments and refunds for your bookings. Pay-at-the-property stays are settled there.",
     hero: {},
     blocks: [],
     seoDescription: "",
@@ -206,7 +206,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
     kind: "app",
     isSystem: true,
     title: "Travel notes",
-    subtitle: "Guides, hotel news and ideas for your next stay.",
+    subtitle: "Guides, news and ideas for your next stay.",
     hero: {},
     blocks: [],
     seoDescription: "",
@@ -239,7 +239,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
     kind: "app",
     isSystem: true,
     title: "Your wishlist",
-    subtitle: "Hotels you saved for later.",
+    subtitle: "Properties you saved for later.",
     hero: {},
     blocks: [],
     seoDescription: "",
@@ -249,14 +249,14 @@ export const DEFAULT_PAGES: SeedPage[] = [
     slug: "about",
     kind: "page",
     isSystem: true,
-    title: "Hotels we would stay in ourselves",
-    subtitle: "Roomsville is a small collection of independent hotels, chosen one by one and booked directly.",
+    title: "Good places to stay, booked directly",
+    subtitle: "Hotels, shortlets, guest houses and hostels, run by their own people and booked directly.",
     hero: {
       eyebrow: "About us"
     },
     blocks: [
       {
-        html: "<p>We started Roomsville to make booking a good hotel as easy as finding one. Every hotel on the site is independent, and every one of them is a place we would send a friend.</p><p>Prices come straight from the hotel, you see the full price before you book, and your booking goes to the hotel itself.</p>",
+        html: "<p>We started Roomsville to make booking a good place to stay as easy as finding one. Every property on the site is run by its own team, from hotels to one-apartment shortlets.</p><p>Prices come straight from the property, you see the full price before you book, and your booking goes to the property itself.</p>",
         type: "rich_text"
       },
       {
@@ -269,7 +269,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
           },
           {
             icon: "heart",
-            text: "Each hotel is picked and checked by our team, not by an algorithm.",
+            text: "Our team checks each property before guests can book it.",
             title: "Chosen by people"
           },
           {
@@ -282,13 +282,13 @@ export const DEFAULT_PAGES: SeedPage[] = [
       },
       {
         href: "/hotels",
-        text: "Browse every hotel, compare rooms and save favourites for later.",
+        text: "Browse every property, compare rooms and save favourites for later.",
         type: "cta",
-        label: "Browse hotels",
+        label: "Browse properties",
         title: "Find your next stay"
       }
     ],
-    seoDescription: "About Roomsville: independent hotels, chosen one by one, with the full price shown before you book.",
+    seoDescription: "About Roomsville: hotels, shortlets, guest houses and hostels, with the full price shown before you book.",
     isPublished: true
   },
   {
@@ -296,7 +296,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
     kind: "page",
     isSystem: true,
     title: "Get in touch",
-    subtitle: "Questions about a booking, a hotel or working with us? Send a message and we will reply by email.",
+    subtitle: "Questions about a booking, a property or working with us? Send a message and we will reply by email.",
     hero: {
       eyebrow: "Contact"
     },
@@ -310,18 +310,18 @@ export const DEFAULT_PAGES: SeedPage[] = [
         type: "faq",
         items: [
           {
-            answer: "Open your booking with its reference and email under Find a booking. You can cancel there; the refund follows the hotel's cancellation terms.",
+            answer: "Open your booking with its reference and email under Find a booking. You can cancel there; the refund follows the property's cancellation terms.",
             question: "How do I change or cancel my booking?"
           },
           {
-            answer: "Yes, at every hotel that offers it. The booking page shows which payment options the hotel accepts.",
-            question: "Can I pay at the hotel?"
+            answer: "Yes, at every property that offers it. The booking page shows which payment options it accepts.",
+            question: "Can I pay at the property?"
           }
         ],
         title: "Before you write"
       }
     ],
-    seoDescription: "Contact Roomsville about a booking, a hotel or a partnership.",
+    seoDescription: "Contact Roomsville about a booking, a property or a partnership.",
     isPublished: true
   },
   {
@@ -342,7 +342,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
             question: "How long is a room held for me?"
           },
           {
-            answer: "No. You can book as a guest with your name, phone and email. With an account your bookings, receipts and saved hotels stay in one place.",
+            answer: "No. You can book as a guest with your name, phone and email. With an account your bookings, receipts and saved properties stay in one place.",
             question: "Do I need an account to book?"
           },
           {
@@ -356,11 +356,11 @@ export const DEFAULT_PAGES: SeedPage[] = [
         type: "faq",
         items: [
           {
-            answer: "With Pay now you pay by card when you book. With Pay at the hotel nothing is charged now; you pay the hotel during your stay.",
+            answer: "With Pay now you pay by card when you book. With Pay at the property nothing is charged now; you pay there during your stay.",
             question: "When am I charged?"
           },
           {
-            answer: "If you cancel within the hotel's free cancellation period, an online payment is refunded in full to the same card. Later cancellations follow the hotel's terms.",
+            answer: "If you cancel within the property's free cancellation period, an online payment is refunded in full to the same card. Later cancellations follow the property's terms.",
             question: "How do refunds work?"
           }
         ],
@@ -388,7 +388,7 @@ export const DEFAULT_PAGES: SeedPage[] = [
     },
     blocks: [
       {
-        html: "<h2>What we collect</h2><p>When you book we keep your name, email, phone and the details of your stay, and share them with the hotel you booked. With an account we also keep your profile, saved hotels and settings.</p><h2>Payments</h2><p>Card payments are handled by our payment provider. We never see or store your full card number.</p><h2>Your choices</h2><p>You can update your profile, turn off offers and news, and delete your account at any time from your account settings. Bookings stay with the hotel as their records require.</p><h2>Contact</h2><p>Questions about your data? Write to us through the contact page.</p>",
+        html: "<h2>What we collect</h2><p>When you book we keep your name, email, phone and the details of your stay, and share them with the property you booked. With an account we also keep your profile, saved properties and settings.</p><h2>Payments</h2><p>Card payments are handled by our payment provider. We never see or store your full card number.</p><h2>Your choices</h2><p>You can update your profile, turn off offers and news, and delete your account at any time from your account settings. Bookings stay with the property as their records require.</p><h2>Contact</h2><p>Questions about your data? Write to us through the contact page.</p>",
         type: "rich_text"
       }
     ],
@@ -406,11 +406,11 @@ export const DEFAULT_PAGES: SeedPage[] = [
     },
     blocks: [
       {
-        html: "<h2>Bookings</h2><p>Your booking is a contract with the hotel. Roomsville passes it on and keeps a copy so you can manage it.</p><h2>Prices</h2><p>Prices are set by each hotel and shown in the hotel's currency, with taxes and fees, before you book.</p><h2>Cancellations</h2><p>Each hotel sets its own cancellation terms; they are shown before you book and on your confirmation.</p><h2>Reviews</h2><p>Only guests who stayed can review a hotel. Reviews are checked before they are published.</p>",
+        html: "<h2>Bookings</h2><p>Your booking is a contract with the property. Roomsville passes it on and keeps a copy so you can manage it.</p><h2>Prices</h2><p>Prices are set by each property and shown in its currency, with taxes and fees, before you book.</p><h2>Cancellations</h2><p>Each property sets its own cancellation terms; they are shown before you book and on your confirmation.</p><h2>Reviews</h2><p>Only guests who stayed can review a property. Reviews are checked before they are published.</p>",
         type: "rich_text"
       }
     ],
-    seoDescription: "Terms for booking hotels through Roomsville.",
+    seoDescription: "Terms for booking stays through Roomsville.",
     isPublished: true
   }
 ]
@@ -424,8 +424,8 @@ export const DEFAULT_BLOG_CATEGORIES: { slug: string; name: string; description:
   },
   {
     slug: "hotel-news",
-    name: "Hotel news",
-    description: "New hotels, new rooms and what changed this season.",
+    name: "Property news",
+    description: "New properties, new rooms and what changed this season.",
     sortOrder: 2
   }
 ]
@@ -434,7 +434,7 @@ export const DEFAULT_BLOG_POSTS: SeedPost[] = [
   {
     slug: "compare-rooms-side-by-side",
     title: "Compare rooms side by side",
-    excerpt: "Our new compare view puts up to four rooms next to each other, from any hotel.",
+    excerpt: "Our new compare view puts up to four rooms next to each other, from any property.",
     bodyHtml: "<p>Choosing between two rooms used to mean switching tabs. Now you can add up to four rooms to Compare and see them side by side: size, beds, who fits, amenities and the price for your dates.</p><p>Your list is kept in this browser, so it is still there when you come back.</p>",
     coverImage: null,
     coverAlt: "",

@@ -16,7 +16,7 @@ import { cors } from 'hono/cors'
 import { createClient, type SupabaseClient, type User } from '@supabase/supabase-js'
 
 /** Bump on every change to this function: `npm run env:check` compares it with what each project runs. */
-export const VERSION = '0.18.23'
+export const VERSION = '0.18.24'
 
 // ---------------------------------------------------------------------------
 // Environment
@@ -160,18 +160,21 @@ function fromDb(err: PgError, what = 'record'): ApiError {
     case 'RVO10': return new ApiError(409, err.message ?? 'The free trial has ended: subscribe to continue')
     // Registered hotels: no owner yet (it can't go live or be subscribed), or it already has one.
     case 'RVO12':
-    case 'RVO13': return new ApiError(409, err.message ?? 'That is not possible for this hotel')
+    case 'RVO13': return new ApiError(409, err.message ?? 'That is not possible for this property')
     case 'RVO11': return new ApiError(409, err.message ?? 'Some sample rooms have bookings: keep them instead')
     case 'RVD01': return new ApiError(409, err.message ?? 'You already have a demo request open')
     // Billing: over the plan's property limit, no online price in this currency, the platform's own organization.
     case 'RVG01':
     case 'RVG02':
     case 'RVG03': return new ApiError(409, err.message ?? 'That plan can\'t be paid for online')
+    // Property types: the plan doesn't include this (a website, calendars, analytics, an own domain, another type), or the type is fixed.
+    case 'RVG05': return new ApiError(409, err.message ?? 'Your plan does not include this')
+    case 'RVO14': return new ApiError(409, err.message ?? 'The property type is fixed once the property is live')
     // Calendar sync: a room already follows 5 calendars.
     case 'RVI01': return new ApiError(409, err.message ?? 'This room follows too many calendars')
     case 'RVG04': return new ApiError(429, err.message ?? 'Too many payment attempts: wait a while and try again')
     case 'RVD02': return new ApiError(409, err.message ?? 'That demo request has already moved on')
-    case 'RVO05': return new ApiError(403, err.message ?? 'Hotel sign-ups are closed on this site')
+    case 'RVO05': return new ApiError(403, err.message ?? 'Sign-ups are closed on this site')
     case 'RVU01': return new ApiError(409, err.message ?? 'This account has an upcoming stay, so it cannot be deleted yet')
     // Brand and content (Stage 15): unreadable colours, bad links or blocks (the message names which),
     // and built-in pages that keep their address. Too many contact messages is a 429.
@@ -293,8 +296,26 @@ const safeLike = (s: string) => s.replace(/[%_,()*\\"]/g, ' ').trim()
 
 const app = new Hono().basePath('/server')
 
+/**
+ * Properties' own domains (https://www.sunrise.com): allowed once the super admin connected them. Each answer is kept for
+ * five minutes, and at most 500 of them, so a stream of made-up origins neither fills memory nor asks Postgres every time.
+ */
+const ownDomains = new Map<string, { ok: boolean; until: number }>()
+const knownOrigin = (origin: string) => ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin) || ownOrigin(origin)
+export const originDomain = (origin: string) => /^https:\/\/((?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*)$/.exec(origin.toLowerCase())?.[1] ?? null
+app.use('*', async (c, next) => {
+  const origin = c.req.header('origin')
+  const host = origin && !knownOrigin(origin) ? originDomain(origin) : null
+  if (host && rootDomain() && (ownDomains.get(origin!)?.until ?? 0) < Date.now()) {
+    const { data, error } = await clientFor().rpc('site_by_domain', { p_domain: host })
+    if (ownDomains.size >= 500) ownDomains.clear()
+    if (!error) ownDomains.set(origin!, { ok: !!data, until: Date.now() + 5 * 60_000 })
+  }
+  await next()
+})
+
 app.use('*', cors({
-  origin: (origin) => (ALLOWED_ORIGINS.includes('*') || ALLOWED_ORIGINS.includes(origin) || ownOrigin(origin) ? origin : null),
+  origin: (origin) => (knownOrigin(origin) || ownDomains.get(origin)?.ok ? origin : null),
   allowHeaders: ['authorization', 'apikey', 'content-type', 'x-client-info'],
   allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   maxAge: 86400,
@@ -338,7 +359,7 @@ app.get('/health', async (c) => {
 interface MemberHotel { hotel_id: string; organization_id: string; role: OrgRole }
 interface MyMembership {
   organization_id: string; role: OrgRole; all_properties: boolean
-  organization: { name: string; subscription?: string; trial_ends_at?: string | null; plan?: string | null; paid_until?: string | null } | null
+  organization: { name: string; subscription?: string; trial_ends_at?: string | null; plan?: string | null; paid_until?: string | null; hotels?: { property_type: string }[] } | null
 }
 
 /**
@@ -396,10 +417,10 @@ app.get('/me', async (c) => {
       ? must(await db.from('admins').select('*').eq('id', user.id).single(), 'profile')
       : null
   let organizations: { id: string; name: string; role: OrgRole; subscription: string; trial_ends_at: string | null; plan: string | null
-    paid_until: string | null; locked: boolean }[] | null = null
+    paid_until: string | null; locked: boolean; shortlet: boolean }[] | null = null
   let hotels: MemberHotel[] | null = null
   if (role === 'main_admin' || role === 'hotel_admin') {
-    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name, subscription, trial_ends_at, plan, paid_until)')
+    const mine = must(await db.from('memberships').select('organization_id, role, all_properties, organization:organizations(name, subscription, trial_ends_at, plan, paid_until, hotels(property_type))')
       .eq('user_id', user.id), 'memberships') as unknown as MyMembership[]
     // Stage 18.10: each organization's trial or paid time, and whether it has run out (Postgres locks it either way,
     // by the same rule: app.subscription_locked).
@@ -411,6 +432,8 @@ app.get('/me', async (c) => {
       return {
         id: m.organization_id, name: o?.name ?? '', role: m.role, subscription, trial_ends_at: trialEnds, plan: o?.plan ?? null,
         paid_until: o?.paid_until ?? null, locked: subscriptionLocked(subscription, trialEnds, o?.paid_until ?? null, grace),
+        // Every property they can see is a shortlet: the dashboard speaks of units.
+        shortlet: !!o?.hotels?.length && o.hotels.every((h) => h.property_type === 'shortlet'),
       }
     }).sort((a, b) => a.name.localeCompare(b.name))
     if (role === 'hotel_admin') hotels = await memberHotels(db, user.id, mine)
@@ -456,6 +479,16 @@ app.get('/site/:slug', async (c) => {
   return c.json(keysToCamel({ ...withLogo(row), ...hotelColours(look?.content ?? {}), properties: ((row.properties ?? []) as Row[]).map(withLogo) }))
 })
 
+/** Which property an own domain opens: { slug }, or 404. Public: the domain shows that property anyway. */
+app.get('/site-by-domain/:domain', async (c) => {
+  const domain = c.req.param('domain').toLowerCase()
+  if (domain.length > 253 || !/^[a-z0-9.-]+$/.test(domain)) throw new ApiError(404, 'No property uses this domain')
+  const slug = must(await clientFor().rpc('site_by_domain', { p_domain: domain }), 'property') as string | null
+  if (!slug) throw new ApiError(404, 'No property uses this domain')
+  c.header('Cache-Control', 'public, max-age=60')
+  return c.json({ slug })
+})
+
 app.get('/signup/slug/:slug', async (c) => {
   const slug = c.req.param('slug')
   if (slug.length > 100) throw new ApiError(400, 'That address is too long')
@@ -463,7 +496,11 @@ app.get('/signup/slug/:slug', async (c) => {
   return c.json(keysToCamel({ ...res, message: res.reason ? SLUG_REASON[res.reason] : null }))
 })
 
+/** What a property is. Hotels, guest houses and hostels take the hotel plans; shortlets have their own. */
+const PROPERTY_TYPES = ['hotel', 'shortlet', 'guest_house', 'hostel'] as const
+
 const OWNER_SIGNUP_FIELDS: Record<string, FieldSpec> = {
+  propertyType: { kind: 'enum', values: [...PROPERTY_TYPES] },
   fullName: { kind: 'text', min: 1, max: 120 },
   organizationName: { kind: 'text', max: 120, nullable: true },
   propertyName: { kind: 'text', min: 1, max: 120 },
@@ -493,12 +530,12 @@ app.post('/signup/owner', async (c) => {
   const currency = f.currency ? String(f.currency).toUpperCase() : 'USD'
   if (!/^[A-Z]{3}$/.test(currency)) throw new ApiError(400, '"currency" must be a 3-letter code like USD')
 
-  if ((await readConfig(clientFor())).ownerSignup === 'off') throw new ApiError(403, 'Hotel sign-ups are closed on this site')
+  if ((await readConfig(clientFor())).ownerSignup === 'off') throw new ApiError(403, 'Sign-ups are closed on this site')
   const check = await slugCheck(slug)
   if (!check.available) throw new ApiError(check.reason === 'invalid' ? 400 : 409, SLUG_REASON[check.reason ?? 'invalid'])
   // Whether the email is already an account needs the service role (auth.users isn't readable otherwise).
   const found = must(await admin.rpc('staff_lookup_email', { p_email: email }), 'account') as { id: string } | null
-  if (found) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your hotel.')
+  if (found) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your property.')
 
   // Sign up as the owner would from the browser (anon key), so Supabase Auth sends its confirmation email.
   const { data, error } = await clientFor().auth.signUp({
@@ -507,7 +544,7 @@ app.post('/signup/owner', async (c) => {
       emailRedirectTo: `${APP_URL()}/admin/login?verified=1`,
       data: {
         signup: 'owner', full_name: f.fullName, organization_name: f.organizationName ?? null, property_name: f.propertyName,
-        slug, city: f.city, country: f.country, phone: f.phone ?? null, currency,
+        slug, city: f.city, country: f.country, phone: f.phone ?? null, currency, property_type: f.propertyType ?? 'hotel',
       },
     },
   })
@@ -515,8 +552,8 @@ app.post('/signup/owner', async (c) => {
     const status = (error as { status?: number }).status
     if (status === 429 || /rate limit/i.test(error.message)) throw new ApiError(429, 'Too many sign-up emails were sent just now. Wait a few minutes, then try again.')
     if (/password/i.test(error.message)) throw new ApiError(400, error.message)
-    if (/closed on this site/i.test(error.message)) throw new ApiError(403, 'Hotel sign-ups are closed on this site')
-    if (/already registered|already exists/i.test(error.message)) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your hotel.')
+    if (/closed on this site/i.test(error.message)) throw new ApiError(403, 'Sign-ups are closed on this site')
+    if (/already registered|already exists/i.test(error.message)) throw new ApiError(409, 'An account with this email already exists. Sign in instead, or use another email for your property.')
     // Postgres refused the signup (create_owner_signup): most likely the address was taken a moment ago.
     const again = await slugCheck(slug)
     if (!again.available) throw new ApiError(409, SLUG_REASON[again.reason ?? 'taken'])
@@ -689,6 +726,9 @@ app.get('/hotels', async (c) => {
   const minRating = c.req.query('minRating') ? intParam(c, 'minRating', 1, 1, 5) : undefined
   const amenityCodes = (textParam(c, 'amenities', 300) ?? '').split(',').map((a) => a.trim()).filter(Boolean)
   if (amenityCodes.some((a) => !/^[a-z0-9-]+$/.test(a))) throw new ApiError(400, '"amenities" must be amenity codes separated by commas, e.g. wifi,pool')
+  // Roomsville's marketplace: only live properties that are listed on it, all types or one.
+  const marketplace = enumParam(c, 'marketplace', ['true', 'false'] as const, 'false') === 'true'
+  const type = enumParam(c, 'type', ['any', ...PROPERTY_TYPES] as const, 'any')
   const stay = stayParams(c)
 
   const db = clientFor(auth?.token)
@@ -733,6 +773,8 @@ app.get('/hotels', async (c) => {
     if (featured !== 'any') query = query.eq('is_featured', featured === 'true')
     if (minStars !== undefined) query = query.gte('star_rating', minStars)
     if (minRating !== undefined) query = query.gte('rating', minRating)
+    if (marketplace) query = query.eq('on_marketplace', true)
+    if (type !== 'any') query = query.eq('property_type', type)
     if (onlyIds) query = query.in('id', onlyIds)
     return query
   }
@@ -1101,7 +1143,7 @@ const MAX_TEXT = (v: unknown, field: string, max: number): string | null => {
 /**
  * Confirm a live hold: POST { clientId, guest: { fullName, email, phone }, services: [{ serviceId, quantity }],
  * specialRequests }. Signed-in guests may leave guest fields out (their profile fills them; no address
- * needed). Pay at the hotel (for Pay now see /holds/:group/payments): the booking stays pending until the hotel has
+ * needed). Pay at the property (for Pay now see /holds/:group/payments): the booking stays pending until the hotel has
  * called the guest and confirms it at the desk, or until confirmBy, when its rooms are released. 409 past the limits. 201 with the booking; a repeated submit gets 200 and the same booking with
  * alreadyConfirmed: true.
  */
@@ -1155,7 +1197,7 @@ export function paymentMode(): 'paystack' | 'simulated' | null {
   if (env('PAYSTACK_ALLOW_UNVERIFIED_DEV') === 'true' && isLocalStack()) return 'simulated'
   return null
 }
-const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.'
+const NO_PAYSTACK = 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the property.'
 
 async function paystack<T>(path: string, init: RequestInit = {}): Promise<T> {
   let res: Response
@@ -1343,7 +1385,7 @@ app.post('/payments/:reference/verify', async (c) => {
     }
     if (body.outcome === 'failed') {
       must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: 'Declined (simulated)' }), 'payment')
-      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or choose Pay at the hotel.')
+      throw new ApiError(402, 'The card was declined (simulated). Nothing was charged and your rooms are still held: try again or choose Pay at the property.')
     }
     return c.json({ status: 'pending' }, 202)
   }
@@ -1355,7 +1397,7 @@ app.post('/payments/:reference/verify', async (c) => {
   if (trx.status === 'failed' || trx.status === 'reversed') {
     must(await admin.rpc('fail_payment', { p_reference: reference, p_status: 'failed', p_reason: trx.gateway_response ?? trx.status }), 'payment')
     throw new ApiError(402, `The payment did not go through${trx.gateway_response ? ` (${trx.gateway_response})` : ''}. ` +
-      'Nothing was charged and your rooms are still held: try again or choose Pay at the hotel.')
+      'Nothing was charged and your rooms are still held: try again or choose Pay at the property.')
   }
   // abandoned / ongoing / pending: not paid (yet). A later success still arrives through the webhook.
   return c.json({ status: 'pending' }, 202)
@@ -1422,12 +1464,15 @@ app.get('/admin/billing', async (c) => {
   return c.json(keysToCamel({ organizations, online_payment: paymentMode() }))
 })
 
+/** Plans paid online: Starter and Group for hotels, guest houses and hostels; Basic, Business and Scale for shortlets (Postgres checks which fits). */
+const PAID_PLANS = ['starter', 'group', 'basic', 'business', 'scale']
+
 app.post('/admin/billing/:orgId/payments', async (c) => {
   const orgId = c.req.param('orgId')
   if (!UUID.test(orgId)) throw new ApiError(400, 'Organization id must be a UUID')
   const body = await jsonBody(c)
   onlyFields(body, ['plan', 'months'])
-  if (body.plan !== 'starter' && body.plan !== 'group') throw new ApiError(400, '"plan" must be starter or group')
+  if (typeof body.plan !== 'string' || !PAID_PLANS.includes(body.plan)) throw new ApiError(400, `"plan" must be one of: ${PAID_PLANS.join(', ')}`)
   if (typeof body.months !== 'number' || !PLAN_MONTHS.includes(body.months)) throw new ApiError(400, '"months" must be 1, 3, 6 or 12')
   const { user, token } = await requireStaff(c)
   const mode = paymentMode()
@@ -1670,7 +1715,7 @@ export function emailLayout(brand: EmailBrand, blocks: string[], action: { href:
   const site = ROOMSVILLE_URL()
   const footer = brand.poweredBy
     ? `Powered by <a href="${esc(site)}" style="color:${EMAIL_MUTED};font-weight:600;text-decoration:none">Roomsville</a>`
-    : `<a href="${esc(site)}" style="color:${EMAIL_MUTED};font-weight:600;text-decoration:none">Roomsville</a> · Hotel booking software`
+    : `<a href="${esc(site)}" style="color:${EMAIL_MUTED};font-weight:600;text-decoration:none">Roomsville</a> · Booking software for hotels and shortlets`
   return `<!DOCTYPE html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="color-scheme" content="light"></head>` +
     `<body style="margin:0;padding:0;background:${EMAIL_PAGE}">` +
     `<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:${EMAIL_PAGE};font-family:-apple-system,'Segoe UI',Roboto,Helvetica,Arial,sans-serif">` +
@@ -1710,10 +1755,10 @@ const hoursLeft = (until: string | null | undefined) => {
 export function renderCallGuestEmail(b: EmailBooking, appUrl = APP_URL()) {
   const refs = b.references?.length ? b.references.join(', ') : b.reference
   const subject = `Call ${b.guest.name} to confirm ${b.reference} at ${b.hotel.name}`
-  const lines = ['Hello,', `${b.guest.name} reserved a room at ${b.hotel.name} and will pay at the hotel. Call them to check they are coming, then confirm the booking.`]
+  const lines = ['Hello,', `${b.guest.name} reserved a room at ${b.hotel.name} and will pay at the property. Call them to check they are coming, then confirm the booking.`]
   const box = [`Call: ${b.guest.phone ?? 'no phone number'}`, `Reference: ${refs}`,
     `${fmtDay(b.check_in)} to ${fmtDay(b.check_out)} · ${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}`,
-    `To pay at the hotel: ${fmtMoney(b.total, b.currency)}`, ...(b.special_requests ? [`Requests: ${b.special_requests}`] : [])]
+    `To pay at the property: ${fmtMoney(b.total, b.currency)}`, ...(b.special_requests ? [`Requests: ${b.special_requests}`] : [])]
   const after = `If nobody confirms it within ${hoursLeft(b.confirm_by)}, the room goes back on sale.`
   const link = `${appUrl}/dashboard/bookings?show=to_confirm`
   const text = [...lines, '', ...box, '', after, '', `Open bookings: ${link}`, '', '--', 'Roomsville'].join('\n')
@@ -1724,7 +1769,7 @@ export function renderCallGuestEmail(b: EmailBooking, appUrl = APP_URL()) {
 /** A paid booking's receipt: what was bought and how it was paid, from the hotel. */
 function receiptLines(b: EmailBooking): string[] {
   const nights = Math.round((Date.parse(`${b.check_out}T00:00:00Z`) - Date.parse(`${b.check_in}T00:00:00Z`)) / 86_400_000)
-  const by = b.payment_method === 'bank_transfer' ? 'bank transfer' : b.payment_method === 'online' ? 'card, online' : 'at the hotel'
+  const by = b.payment_method === 'bank_transfer' ? 'bank transfer' : b.payment_method === 'online' ? 'card, online' : 'at the property'
   return [
     `Receipt from ${b.hotel.name}`,
     `${b.rooms > 1 ? `${b.rooms} × ` : ''}${b.room_type.name}, ${nights} night${nights === 1 ? '' : 's'}: ${fmtMoney(b.room_total ?? b.total, b.currency)}`,
@@ -1765,7 +1810,7 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
       ? receiptLines(b)
       : [b.payment_method === 'bank_transfer'
         ? `Total ${fmtMoney(b.total, b.currency)}, by bank transfer.`
-        : `Total ${fmtMoney(b.total, b.currency)}, paid at the hotel.`]
+        : `Total ${fmtMoney(b.total, b.currency)}, paid at the property.`]
     const free = b.cancellation?.free_until ? `Free cancellation until ${new Date(b.cancellation.free_until).toUTCString()}.` : ''
     if (b.payment_status === 'paid') subject = `Booking confirmed and paid: ${b.reference} at ${b.hotel.name} (receipt)`
     lines = [`Hi ${b.guest.name},`, `Your stay at ${b.hotel.name} is confirmed.`, `Reference: ${refs}`, stay, ...paid, free]
@@ -1774,20 +1819,20 @@ export function renderEmail(kind: string, b: EmailBooking, payload: Record<strin
   } else if (kind === 'booking_received') {
     subject = `Room reserved: ${b.reference} at ${b.hotel.name}`
     const phone = b.hotel.phone?.trim()
-    lines = [`Hi ${b.guest.name},`, `Your room at ${b.hotel.name} is reserved. The hotel will call you${b.guest.phone ? ` on ${b.guest.phone}` : ''} to confirm.`,
-      `Reference: ${refs}`, stay, `To pay at the hotel: ${fmtMoney(b.total, b.currency)}`,
-      `Please keep your phone close: if the hotel can't confirm within ${hoursLeft(b.confirm_by)}, the room is released.${phone ? ` You can also call them first on ${phone}.` : ''}`]
-    details = [`Reference: ${refs}`, stay, `To pay at the hotel: ${fmtMoney(b.total, b.currency)}`]
+    lines = [`Hi ${b.guest.name},`, `Your room at ${b.hotel.name} is reserved. The property will call you${b.guest.phone ? ` on ${b.guest.phone}` : ''} to confirm.`,
+      `Reference: ${refs}`, stay, `To pay at the property: ${fmtMoney(b.total, b.currency)}`,
+      `Please keep your phone close: if the property can't confirm within ${hoursLeft(b.confirm_by)}, the room is released.${phone ? ` You can also call them first on ${phone}.` : ''}`]
+    details = [`Reference: ${refs}`, stay, `To pay at the property: ${fmtMoney(b.total, b.currency)}`]
   } else if (kind === 'booking_cancelled' && payload.unconfirmed === true && payload.cancelled_by !== 'guest') {
     subject = `Booking not confirmed: ${b.reference} at ${b.hotel.name}`
     lines = [`Hi ${b.guest.name},`, payload.cancelled_by === 'system'
       ? `${b.hotel.name} couldn't confirm booking ${refs} in time, so the room was released.`
       : `${b.hotel.name} couldn't confirm booking ${refs}, so the room was released.`,
-      stay, 'Nothing was charged. You are welcome to book again, or call the hotel.']
+      stay, 'Nothing was charged. You are welcome to book again, or call the property.']
     details = [`Reference: ${refs}`, stay]
   } else if (kind === 'booking_cancelled') {
     subject = `Booking cancelled: ${b.reference} at ${b.hotel.name}`
-    const who = payload.cancelled_by === 'guest' ? 'as you asked' : 'by the hotel'
+    const who = payload.cancelled_by === 'guest' ? 'as you asked' : 'by the property'
     const money = b.payment_method === 'online' ? 'Any refund due is on its way; we will email you when it is done.' : 'Nothing was charged.'
     lines = [`Hi ${b.guest.name},`, `Booking ${refs} at ${b.hotel.name} was cancelled ${who}.`, stay, money]
     details = [`Reference: ${refs}`, stay]
@@ -1822,7 +1867,7 @@ const fmtWhen = (d: unknown) => new Date(String(d)).toLocaleString('en-GB', { da
  * The payload is what sweep_trials stored: organization, trial_ends_at, removal_at, properties [{ name, slug }].
  */
 export function renderTrialEmail(kind: string, payload: Record<string, unknown>, appUrl = APP_URL()) {
-  const org = String(payload.organization ?? 'your hotel')
+  const org = String(payload.organization ?? 'your property')
   const props = Array.isArray(payload.properties) ? (payload.properties as { name?: string; slug?: string }[]) : []
   const sites = props.map((p) => `${p.name ?? ''} (${propertyUrl(p.slug)})`).join(', ')
   const ends = fmtWhen(payload.trial_ends_at)
@@ -1861,7 +1906,7 @@ export function renderTrialEmail(kind: string, payload: Record<string, unknown>,
  * paused). Payloads come from confirm_subscription_payment and sweep_subscriptions.
  */
 export function renderSubscriptionEmail(kind: string, payload: Record<string, unknown>, appUrl = APP_URL()) {
-  const org = String(payload.organization ?? 'your hotel')
+  const org = String(payload.organization ?? 'your property')
   const plan = String(payload.plan ?? '').replace(/^./, (x) => x.toUpperCase())
   const day = (d: unknown) => new Date(String(d)).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', timeZone: 'UTC' })
   let subject: string
@@ -1899,7 +1944,7 @@ export function renderSubscriptionEmail(kind: string, payload: Record<string, un
  * is what admin_set_demo_request stored: organization, name, phone, scheduled_at, meeting_link, message.
  */
 export function renderDemoEmail(kind: string, payload: Record<string, unknown>, appUrl = APP_URL()) {
-  const org = String(payload.organization ?? 'your hotel')
+  const org = String(payload.organization ?? 'your property')
   const name = String(payload.name ?? '').trim()
   const message = String(payload.message ?? '').trim()
   const meeting = typeof payload.meeting_link === 'string' && /^https:\/\/\S+$/.test(payload.meeting_link) ? payload.meeting_link : null
@@ -1990,7 +2035,7 @@ export async function sweepTrials(force = false): Promise<TrialSweep | null> {
 
 /**
  * The hotel's logo and site colour for its booking emails. Service role: the queue runs with no signed-in user, and
- * these are what the hotel's public site shows anyway. A missing logo or colour falls back to its name and Roomsville blue.
+ * these are what the property's public site shows anyway. A missing logo or colour falls back to its name and Roomsville blue.
  */
 async function emailLook(slug: string | null | undefined): Promise<{ logoUrl: string | null; colour: string | null }> {
   if (!slug) return { logoUrl: null, colour: null }
@@ -2125,7 +2170,7 @@ app.post('/admin/refunds/:reference/retry', async (c) => {
   const { db } = await requireStaff(c)
   // RLS: a hotel admin only sees their own hotels' refunds.
   const row = must(await db.from('refunds').select('reference, status').eq('reference', reference).maybeSingle(), 'refund') as { status: string } | null
-  if (!row) throw new ApiError(404, 'Refund not found (or it belongs to a hotel you do not manage)')
+  if (!row) throw new ApiError(404, 'Refund not found (or it belongs to a property you do not manage)')
   if (row.status === 'processed') throw new ApiError(409, `Refund ${reference} was already processed`)
   if (row.status !== 'pending') {
     // Service role: refunds are written only by this server (staff can read, not change them).
@@ -2303,10 +2348,10 @@ app.post('/admin/organizations/:id/subscription', async (c) => {
   const { db } = await requireMainAdmin(c, 'change subscriptions')
   const body = await readFields(c, {
     action: { kind: 'enum', values: ['activate', 'extend'] },
-    plan: { kind: 'enum', values: ['starter', 'group', 'enterprise'] },
+    plan: { kind: 'enum', values: [...PAID_PLANS, 'enterprise'] },
     days: { kind: 'int', min: 1, max: 90, nullable: true },
   }, ['action'])
-  if (body.action === 'activate' && !body.plan) throw new ApiError(400, 'Pick a plan: starter, group or enterprise')
+  if (body.action === 'activate' && !body.plan) throw new ApiError(400, `Pick a plan: ${PAID_PLANS.join(', ')} or enterprise`)
   if (body.action === 'extend' && !body.days) throw new ApiError(400, 'Say how many days to extend the trial by (1 to 90)')
   const res = await db.rpc('admin_set_subscription', { p_organization: id, p_action: body.action, p_plan: body.plan ?? null, p_days: body.days ?? null })
   return c.json(keysToCamel(must(res, 'subscription')))
@@ -2433,8 +2478,10 @@ app.post('/admin/registrations', async (c) => {
   const f = await readFields(c, {
     name: { kind: 'text', min: 1, max: 120 }, slug: { kind: 'text', min: 1, max: 63 }, city: { kind: 'text', min: 1, max: 80 },
     country: { kind: 'text', min: 1, max: 80 }, phone: { kind: 'text', max: 40, nullable: true }, currency: { kind: 'text', min: 3, max: 3 },
+    propertyType: { kind: 'enum', values: [...PROPERTY_TYPES] },
   }, ['name', 'slug', 'city', 'country', 'currency'])
-  const res = await db.rpc('register_hotel', { p_name: f.name, p_slug: f.slug, p_city: f.city, p_country: f.country, p_phone: f.phone ?? null, p_currency: f.currency })
+  const res = await db.rpc('register_hotel', { p_name: f.name, p_slug: f.slug, p_city: f.city, p_country: f.country, p_phone: f.phone ?? null, p_currency: f.currency,
+    p_property_type: f.propertyType ?? 'hotel' })
   return c.json(keysToCamel(must(res, 'hotel')), 201)
 })
 
@@ -2464,10 +2511,10 @@ app.post('/admin/registrations/:id/owner', async (c) => {
   // Before any email goes out: is there still something to hand over? (Postgres checks again.)
   const reg = must(await db.from('hotel_registrations').select('handed_over_at').eq('hotel_id', id).maybeSingle(), 'hotel') as { handed_over_at: string | null } | null
   if (!reg) throw new ApiError(404, 'Hotel not found: it may have been removed')
-  if (reg.handed_over_at) throw new ApiError(409, 'This hotel already has an owner')
+  if (reg.handed_over_at) throw new ApiError(409, 'This property already has an owner')
   // Looking an email up in auth needs the service role.
   const found = must(await admin.rpc('staff_lookup_email', { p_email: email }), 'account') as { id: string; is_guest: boolean } | null
-  if (found?.is_guest) throw new ApiError(409, `${email} is a guest account: the owner needs another email for the hotel`)
+  if (found?.is_guest) throw new ApiError(409, `${email} is a guest account: the owner needs another email for the property`)
   const { userId, invited } = found ? { userId: found.id, invited: false } : await inviteStaff(email, fullName)
   const done = must(await db.rpc('hand_over_hotel', { p_hotel: id, p_user: userId, p_full_name: fullName || null }), 'hotel') as unknown as Row
   return c.json(keysToCamel({ ...done, email, invited }))
@@ -2494,7 +2541,7 @@ app.post('/private-site/open', async (c) => {
   let code = typeof body.code === 'string' ? body.code.trim().toLowerCase() : ''
   if (body.slug !== undefined) {
     const slug = typeof body.slug === 'string' ? body.slug.trim().toLowerCase() : ''
-    if (body.code !== undefined || slug.length > 63 || !SLUG.test(slug)) throw new ApiError(400, 'Send either the hotel\'s address or its private link')
+    if (body.code !== undefined || slug.length > 63 || !SLUG.test(slug)) throw new ApiError(400, 'Send either the property\'s address or its private link')
     const reg = must(await admin.from('hotel_registrations').select('code, hotels!inner(slug)').eq('hotels.slug', slug).maybeSingle(), 'hotel') as { code: string } | null
     if (!reg) throw new ApiError(404, "This hotel's site isn't open yet")
     code = reg.code
@@ -2512,6 +2559,7 @@ app.post('/private-site/open', async (c) => {
 app.get('/locations', async (c) => {
   const q = textParam(c, 'q', 60)
   let query = clientFor().from('hotels').select('city, country').eq('is_active', true)
+  if (c.req.query('marketplace') === 'true') query = query.eq('on_marketplace', true)
   if (q) {
     const s = safeLike(q)
     if (s) query = query.or(`city.ilike.*${s}*,country.ilike.*${s}*`)
@@ -2718,7 +2766,7 @@ async function requireStaff(c: Context) {
 }
 
 const ADMIN_ROOM_SELECT = 'id, hotel_id, room_number, floor, status, reopens_on, is_active, is_sample, created_at, ' +
-  `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, is_active, ${PHOTO_SELECT}, ` +
+  `room_type:room_types(id, name, description, base_price, max_adults, max_children, beds, size_sqm, bedrooms, bathrooms, is_active, ${PHOTO_SELECT}, ` +
   'amenities:room_type_amenities(amenity:amenities(name, sort_order)), ' +
   'hotel:hotels(id, slug, name, city, country, cover_image, star_rating, is_active, currency, ' +
   'settings:hotel_settings(check_in_time, check_out_time)))'
@@ -2768,7 +2816,7 @@ app.get('/admin/rooms/:id', async (c) => {
   const { db } = await requireStaff(c)
   const [room, ratings] = await Promise.all([db.from('rooms').select(ADMIN_ROOM_SELECT).eq('id', id).maybeSingle(), hotelRatings(db)])
   const row = must(room, 'room') as unknown as RawRoom | null
-  if (!row) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  if (!row) throw new ApiError(404, 'Room not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel(shapeAdminRoom(row, ratings)))
 })
 
@@ -2798,9 +2846,9 @@ app.patch('/admin/rooms/:id', async (c) => {
   if ('floor' in body) patch.floor = body.floor
   if ('isActive' in body) patch.is_active = body.isActive
   const res = await db.from('rooms').update(patch).eq('id', id).select(ADMIN_ROOM_SELECT).maybeSingle()
-  if (res.error?.code === '23505') throw new ApiError(409, `This hotel already has a room ${body.roomNumber}`)
+  if (res.error?.code === '23505') throw new ApiError(409, `This property already has ${body.roomNumber}`)
   const row = must(res, 'room') as unknown as RawRoom | null
-  if (!row) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  if (!row) throw new ApiError(404, 'Room not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel(shapeAdminRoom(row, await hotelRatings(db))))
 })
 
@@ -2951,7 +2999,7 @@ app.patch('/admin/bookings/:id', async (c) => {
   const current = must(
     await db.from('bookings').select('id, reference, status_id, checked_in_at').eq('id', id).maybeSingle(), 'booking',
   ) as { reference: string; status_id: number; checked_in_at: string | null } | null
-  if (!current) throw new ApiError(404, 'Booking not found (or it belongs to a hotel you do not manage)')
+  if (!current) throw new ApiError(404, 'Booking not found (or it belongs to a property you do not manage)')
 
   const from = deskStatus(current)
   if (from === 'failed' || from === 'expired') {
@@ -2998,7 +3046,7 @@ const LOG_SELECT = 'id, from_status, to_status, actor_id, actor_kind, created_at
 async function bookingDetail(db: SupabaseClient, id: string) {
   const [row, ratings] = await Promise.all([db.from('bookings').select(BOOKING_SELECT).eq('id', id).maybeSingle(), hotelRatings(db)])
   const raw = must(row, 'booking') as unknown as RawBooking | null
-  if (!raw) throw new ApiError(404, 'Booking not found (or it belongs to a hotel you do not manage)')
+  if (!raw) throw new ApiError(404, 'Booking not found (or it belongs to a property you do not manage)')
   const ref = String(raw.reference)
   const [lines, ledger, refunds, logs, extra] = await Promise.all([
     db.from('booking_services').select('id, quantity, unit_price, total, service:services(name, pricing)').eq('booking_id', id),
@@ -3039,7 +3087,7 @@ app.get('/admin/bookings/:id', async (c) => {
   return c.json(keysToCamel(await bookingDetail(db, id)))
 })
 
-/** A desk booking for one room: confirmed, paid at the hotel. The confirmation email goes as for online bookings. */
+/** A desk booking for one room: confirmed, paid at the property. The confirmation email goes as for online bookings. */
 app.post('/admin/bookings', async (c) => {
   const { db } = await requireStaff(c)
   const body = await jsonBody(c)
@@ -3092,6 +3140,8 @@ const ROOM_TYPE_FIELDS: Record<string, FieldSpec> = {
   maxChildren: { kind: 'int', min: 0, max: 20 },
   beds: { kind: 'text', max: 120, nullable: true },
   sizeSqm: { kind: 'int', min: 1, max: 10_000, nullable: true },
+  bedrooms: { kind: 'int', min: 0, max: 20, nullable: true },
+  bathrooms: { kind: 'int', min: 0, max: 20, nullable: true },
   isActive: { kind: 'bool' },
 }
 
@@ -3111,7 +3161,7 @@ app.patch('/admin/room-types/:id', async (c) => {
   const body = await readFields(c, ROOM_TYPE_FIELDS)
   const res = await db.from('room_types').update(keysToSnake<Row>(body)).eq('id', id).select(ROOM_TYPE_SELECT).maybeSingle()
   const row = must(res, 'room type') as Row | null
-  if (!row) throw new ApiError(404, 'Room type not found (or it belongs to a hotel you do not manage)')
+  if (!row) throw new ApiError(404, 'Room type not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel(shapeRoomType(row)))
 })
 
@@ -3125,10 +3175,10 @@ app.post('/admin/room-types/:id/rooms', async (c) => {
     floor: { kind: 'int', min: -5, max: 200, nullable: true },
   }, ['roomNumber'])
   const type = must(await db.from('room_types').select('id, hotel_id').eq('id', id).maybeSingle(), 'room type') as { hotel_id: string } | null
-  if (!type) throw new ApiError(404, 'Room type not found (or it belongs to a hotel you do not manage)')
+  if (!type) throw new ApiError(404, 'Room type not found (or it belongs to a property you do not manage)')
   const res = await db.from('rooms').insert({ hotel_id: type.hotel_id, room_type_id: id, room_number: body.roomNumber, floor: body.floor ?? null })
     .select(ADMIN_ROOM_SELECT).single()
-  if (res.error?.code === '23505') throw new ApiError(409, `This hotel already has a room ${body.roomNumber}`)
+  if (res.error?.code === '23505') throw new ApiError(409, `This property already has ${body.roomNumber}`)
   return c.json(keysToCamel(shapeAdminRoom(must(res, 'room') as unknown as RawRoom, await hotelRatings(db))), 201)
 })
 
@@ -3224,6 +3274,22 @@ async function inviteStaff(email: string, fullName: string) {
 }
 
 /**
+ * Shortlet plans include a number of team members (app.limit_team refuses one too many). Asked before an invite is sent, so
+ * nobody gets an email for a place that doesn't exist. The admin client because an owner can't read plan limits themselves.
+ */
+const PLAN_TEAM: Record<string, number> = { basic: 0, business: 3, scale: 10 }
+async function checkTeamPlace(org: string) {
+  const o = must(await admin.from('organizations').select('plan, subscription').eq('id', org).single(), 'organization') as { plan: string | null; subscription: string }
+  const limit = o.subscription === 'active' && o.plan ? PLAN_TEAM[o.plan] : undefined
+  if (limit === undefined) return
+  const team = await admin.from('memberships').select('user_id', { count: 'exact', head: true }).eq('organization_id', org)
+  if (team.error) throw fromDb(team.error, 'team')
+  if ((team.count ?? 0) <= limit) return
+  throw new ApiError(409, limit === 0 ? 'The Basic plan is for you alone: move to the Business plan on Billing to add your team'
+    : `The ${o.plan === 'scale' ? 'Scale' : 'Business'} plan includes ${limit} team members besides you: ${o.plan === 'scale' ? 'talk to us about Enterprise' : 'move to the Scale plan on Billing to add more'}`)
+}
+
+/**
  * Add someone to the team by email. An account that already exists (and isn't a guest) is given the
  * role straight away; a new email gets a Supabase invite to choose a password at /admin/accept-invite.
  */
@@ -3252,6 +3318,7 @@ app.post('/admin/staff', async (c) => {
     const alreadyHere = role === 'main_admin' ? visible?.role === 'main_admin' : visible?.memberships.some((m) => m.organization_id === org)
     if (alreadyHere || role === 'main_admin') throw new ApiError(409, `${email} is already on the team: change their role or properties instead`)
   }
+  if (org && myRole !== 'main_admin') await checkTeamPlace(org)
   const { userId, invited } = found ? { userId: found.id, invited: false } : await inviteStaff(email, (fields.fullName as string | undefined) ?? '')
   const row = await placeStaff(db, userId, role, org, allProperties, hotelIds, (fields.fullName as string | undefined) ?? null)
   return c.json(keysToCamel({ ...row, invited, invite_pending: invited || row.invite_pending }), 201)
@@ -3344,6 +3411,21 @@ app.get('/admin/earnings', async (c) => {
   return c.json(keysToCamel(must(res, 'earnings') as Row))
 })
 
+/** Every unit the caller manages with what fills its nights: stays, blocked nights and bookings from other sites. ?from=&days= */
+app.get('/admin/units/board', async (c) => {
+  const from = c.req.query('from') ?? todayISO()
+  if (!ISO_DATE.test(from) || Number.isNaN(Date.parse(from))) throw new ApiError(400, '"from" must be a date like 2027-01-31')
+  const days = intParam(c, 'days', 14, 1, 62)
+  const { db } = await requireStaff(c)
+  return c.json({ items: keysToCamel(must(await db.rpc('admin_unit_board', { p_from: from, p_days: days }), 'units')) })
+})
+/** Nights sold and earned per unit in a period (owners and managers, on plans with analytics). */
+app.get('/admin/units/performance', async (c) => {
+  const { from, to } = dateRange(c)
+  const { db } = await requireStaff(c)
+  return c.json({ items: keysToCamel(must(await db.rpc('admin_unit_performance', { p_from: from, p_to: to }), 'units')) })
+})
+
 /** The ledger (payments and refunds) of the hotels the caller manages, newest first, with totals. */
 app.get('/admin/transactions', async (c) => {
   const { from, to } = dateRange(c)
@@ -3410,7 +3492,7 @@ app.get('/admin/rooms/:id/calendar', async (c) => {
   const { db } = await requireStaff(c)
   const room = must(await db.from('rooms').select('id, status, reopens_on, is_active').eq('id', id).maybeSingle(), 'room') as
     { status: string; reopens_on: string | null; is_active: boolean } | null
-  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a property you do not manage)')
   const [bookings, blocks, outside] = await Promise.all([
     db.from('bookings').select('id, reference, check_in, check_out, status_id, hold_expires_at, guest_name')
       .eq('room_id', id).in('status_id', [1, 2, 3]).lt('check_in', to).gt('check_out', from),
@@ -3447,7 +3529,7 @@ app.post('/admin/rooms/:id/blocks', async (c) => {
   if ((body.endsOn as string) <= (body.startsOn as string)) throw new ApiError(400, 'The block must end after it starts')
   if ((body.endsOn as string) <= todayISO()) throw new ApiError(400, 'The block is already over: pick nights from today on')
   const room = must(await db.from('rooms').select('id, hotel_id').eq('id', id).maybeSingle(), 'room') as { hotel_id: string } | null
-  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a property you do not manage)')
   const res = await db.from('room_blocks').insert({ hotel_id: room.hotel_id, room_id: id, starts_on: body.startsOn, ends_on: body.endsOn, reason: body.reason ?? '' })
     .select('id, starts_on, ends_on, reason, created_at').single()
   if (res.error?.code === '23P01') throw new ApiError(409, 'Those nights overlap another block on this room')
@@ -3460,7 +3542,7 @@ app.delete('/admin/room-blocks/:id', async (c) => {
   if (!UUID.test(id)) throw new ApiError(400, 'Block id must be a UUID')
   const { db } = await requireEditor(c)
   const gone = must(await db.from('room_blocks').delete().eq('id', id).select('id'), 'room block') as { id: string }[]
-  if (!gone.length) throw new ApiError(404, 'Block not found (or it belongs to a hotel you do not manage)')
+  if (!gone.length) throw new ApiError(404, 'Block not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel({ removed: id }))
 })
 
@@ -3657,7 +3739,7 @@ app.post('/admin/rooms/:id/calendar-feeds', async (c) => {
   const { db, user, role } = await requireEditor(c)
   const body = await readFields(c, { url: { kind: 'text', max: 2000, min: 1 }, name: { kind: 'text', max: 40, nullable: true } }, ['url'])
   const room = must(await db.from('rooms').select('hotel_id').eq('id', id).maybeSingle(), 'room') as { hotel_id: string } | null
-  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a hotel you do not manage)')
+  if (!room) throw new ApiError(404, 'Room not found (or it belongs to a property you do not manage)')
   // Before reading anything: only someone who may add it gets the server to open a link.
   await requireManagedHotel(db, user.id, role, room.hotel_id, { edit: true })
   let url: URL, events: CalendarDates[]
@@ -3692,7 +3774,7 @@ app.delete('/admin/calendar-feeds/:id', async (c) => {
   const id = roomParam(c)
   const { db } = await requireEditor(c)
   const gone = must(await db.from('calendar_feeds').delete().eq('id', id).select('id'), 'calendar') as { id: string }[]
-  if (!gone.length) throw new ApiError(404, 'Calendar not found (or it belongs to a hotel you do not manage)')
+  if (!gone.length) throw new ApiError(404, 'Calendar not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel({ removed: id }))
 })
 
@@ -3915,7 +3997,7 @@ app.patch('/admin/reviews/:id', async (c) => {
     if (note && note.length > 300) throw new ApiError(400, `"note" can be at most 300 characters (it has ${note.length})`)
   }
   const done = must(await db.from('reviews').update({ status, moderation_note: note }).eq('id', id).select(ADMIN_REVIEW_SELECT), 'review') as Row[]
-  if (!done.length) throw new ApiError(404, 'Review not found (or it belongs to a hotel you do not manage)')
+  if (!done.length) throw new ApiError(404, 'Review not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel(done[0]))
 })
 
@@ -3949,7 +4031,7 @@ async function managedHotelIds(db: SupabaseClient, userId: string, role: Role): 
 }
 
 const EDIT_ROLES: readonly OrgRole[] = ['owner', 'manager']
-const FRONT_DESK_REFUSAL = "Front desk can't change hotel details, rooms, prices, photos or reviews: ask an owner or manager"
+const FRONT_DESK_REFUSAL = "Front desk can't change property details, rooms, prices, photos or reviews: ask an owner or manager"
 
 const SITE_ROLES: readonly OrgRole[] = ['owner', 'manager', 'website']
 const WEBSITE_ONLY_REFUSAL = 'Website managers only edit the property\'s website: ask an owner or manager'
@@ -3963,7 +4045,7 @@ async function requireManagedHotel(db: SupabaseClient, userId: string, role: Rol
   if (!UUID.test(hotelId)) throw new ApiError(400, 'Hotel id must be a UUID')
   if (role === 'main_admin') return
   const mine = (await memberHotels(db, userId)).find((h) => h.hotel_id === hotelId)
-  if (!mine) throw new ApiError(403, "You don't manage this hotel")
+  if (!mine) throw new ApiError(403, "You don't manage this property")
   if (mine.role === 'website' && !opts.site) throw new ApiError(403, WEBSITE_ONLY_REFUSAL)
   if (opts.edit && !(opts.site ? SITE_ROLES : EDIT_ROLES).includes(mine.role)) {
     throw new ApiError(403, opts.site ? "Front desk can't change the website: ask an owner, manager or website manager" : FRONT_DESK_REFUSAL)
@@ -3987,12 +4069,14 @@ app.get('/admin/hotels', async (c) => {
   const ids = await managedHotelIds(db, user.id, role)
   let hotels = db.from('hotels_full').select('*').order('name')
   if (ids) hotels = hotels.in('id', ids)
-  const [h, settings, units, setup] = await Promise.all([
+  const [h, settings, units, setup, orgs] = await Promise.all([
     hotels,
     db.from('hotel_settings').select(`hotel_id, ${SETTINGS_SELECT}`),
     db.from('rooms').select('hotel_id'),
     db.from('hotel_setup').select('hotel_id, step, submitted_at'),
+    db.from('hotels').select('id, organization_id'),
   ])
+  const orgOf = new Map((must(orgs, 'hotels') as { id: string; organization_id: string }[]).map((x) => [x.id, x.organization_id]))
   const byHotel = new Map((must(settings, 'hotel settings') as Row[]).map((s) => [s.hotel_id as string, s]))
   // Stage 18.5: properties still in the setup wizard (null = set up before 18.5, or no wizard).
   const setupOf = new Map((must(setup, 'setup') as Row[]).map(({ hotel_id, ...s }) => [hotel_id as string, s]))
@@ -4000,6 +4084,7 @@ app.get('/admin/hotels', async (c) => {
   for (const r of must(units, 'rooms') as { hotel_id: string }[]) unitCount.set(r.hotel_id, (unitCount.get(r.hotel_id) ?? 0) + 1)
   const items = (must(h, 'hotels') as Row[]).map((hotel) => ({
     ...hotel,
+    organization_id: orgOf.get(hotel.id as string) ?? null,
     settings: shapeSettings(byHotel.get(hotel.id as string) ?? null),
     unit_count: unitCount.get(hotel.id as string) ?? 0,
     setup: setupOf.get(hotel.id as string) ?? null,
@@ -4014,6 +4099,7 @@ const PROPERTY_FIELDS: Record<string, FieldSpec> = {
   country: { kind: 'text', min: 1, max: 80 },
   phone: { kind: 'text', max: 40, nullable: true },
   currency: { kind: 'text', min: 3, max: 3, nullable: true },
+  propertyType: { kind: 'enum', values: [...PROPERTY_TYPES] },
 }
 
 /**
@@ -4035,7 +4121,7 @@ app.post('/admin/properties', async (c) => {
   if (!check.available) throw new ApiError(check.reason === 'invalid' ? 400 : 409, SLUG_REASON[check.reason ?? 'invalid'])
   const created = must(await db.rpc('create_property', {
     p_organization: organizationId, p_name: f.name, p_slug: slug, p_city: f.city, p_country: f.country,
-    p_phone: f.phone ?? null, p_currency: currency,
+    p_phone: f.phone ?? null, p_currency: currency, p_property_type: f.propertyType ?? 'hotel',
   }), 'property')
   return c.json(keysToCamel(created as Row), 201)
 })
@@ -4043,7 +4129,7 @@ app.get('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
   const { db, role, user } = await requireStaff(c)
   await requireManagedHotel(db, user.id, role, id, { site: true })
-  const [hotel, settings, roomTypes, services, amenities, setup, logo] = await Promise.all([
+  const [hotel, settings, roomTypes, services, amenities, setup, logo, domain, org] = await Promise.all([
     db.from('hotels_full').select('*').eq('id', id).maybeSingle(),
     db.from('hotel_settings').select(SETTINGS_SELECT).eq('hotel_id', id).maybeSingle(),
     // Staff see inactive room types and services too.
@@ -4052,6 +4138,8 @@ app.get('/admin/hotels/:id', async (c) => {
     db.from('hotel_amenities').select('amenity:amenities(id, code, name, icon, sort_order)').eq('hotel_id', id),
     db.rpc('hotel_setup_status', { p_hotel: id }),
     hotelLogo(db, id),
+    db.from('custom_domains').select('domain, status, connected_at').eq('hotel_id', id).maybeSingle(),
+    db.from('hotels').select('organization_id').eq('id', id).maybeSingle(),
   ])
   const row = must(hotel, 'hotel') as Row | null
   if (!row) throw new ApiError(404, 'Hotel not found')
@@ -4066,6 +4154,8 @@ app.get('/admin/hotels/:id', async (c) => {
     amenities: (must(amenities, 'amenities') as unknown as { amenity: { sort_order: number } }[])
       .map((a) => a.amenity).sort((a, b) => a.sort_order - b.sort_order),
     setup: shapeSetup(must(setup, 'setup')),
+    custom_domain: must(domain, 'domain'),
+    organization_id: (must(org, 'hotel') as Row | null)?.organization_id ?? null,
   }))
 })
 
@@ -4131,7 +4221,41 @@ const HOTEL_FIELDS: Record<string, FieldSpec> = {
   isActive: { kind: 'bool' },
   isFeatured: { kind: 'bool' },
   currency: { kind: 'text', max: 3, min: 3 },
+  propertyType: { kind: 'enum', values: [...PROPERTY_TYPES] },
+  onMarketplace: { kind: 'bool' },
 }
+
+/**
+ * A property's own domain (Scale and Enterprise). The team asks for it; the super admin adds it to the hosting by hand and
+ * then marks it connected, and from then on it opens the property's site. Postgres checks the plan and who may do what.
+ */
+app.put('/admin/hotels/:id/domain', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  const body = await readFields(c, { domain: { kind: 'text', min: 4, max: 260 } }, ['domain'])
+  const host = String(body.domain).trim().toLowerCase().replace(/^https?:\/\//, '').replace(/[/:].*$/, '')
+  const taken = [rootDomain()?.replace(/:\d+$/, ''), 'vercel.app', 'supabase.co', 'localhost'].filter((d): d is string => !!d)
+  if (taken.some((d) => host === d || host.endsWith(`.${d}`))) throw new ApiError(400, `${host} can't be a property's own domain: use one you bought, like yourname.com`)
+  return c.json(keysToCamel(must(await db.rpc('request_custom_domain', { p_hotel: id, p_domain: host }), 'domain')))
+})
+app.delete('/admin/hotels/:id/domain', async (c) => {
+  const id = c.req.param('id')
+  const { db, role, user } = await requireStaff(c)
+  await requireManagedHotel(db, user.id, role, id, { edit: true })
+  const res = await db.rpc('remove_custom_domain', { p_hotel: id })
+  if (res.error) throw fromDb(res.error, 'domain')
+  ownDomains.clear()
+  return c.body(null, 204)
+})
+app.post('/admin/properties/:id/domain/connect', async (c) => {
+  const id = c.req.param('id')
+  if (!UUID.test(id)) throw new ApiError(400, 'Property id must be a UUID')
+  const { db } = await requireMainAdmin(c, 'connect domains')
+  const row = must(await db.rpc('connect_custom_domain', { p_hotel: id }), 'domain')
+  ownDomains.clear()
+  return c.json(keysToCamel(row))
+})
 
 app.patch('/admin/hotels/:id', async (c) => {
   const id = c.req.param('id')
@@ -4139,15 +4263,16 @@ app.patch('/admin/hotels/:id', async (c) => {
   await requireManagedHotel(db, user.id, role, id, { edit: true })
   const body = await readFields(c, HOTEL_FIELDS)
   if (('isActive' in body || 'isFeatured' in body) && role !== 'main_admin') {
-    throw new ApiError(403, 'Only the main admin can activate, deactivate or feature a hotel')
+    throw new ApiError(403, 'Only the main admin can activate, deactivate or feature a property')
   }
+  if ('onMarketplace' in body && role !== 'main_admin') throw new ApiError(403, 'Only the main admin can put a property on the marketplace or take it off')
   if ('currency' in body) {
-    if (role !== 'main_admin') throw new ApiError(403, "Only the main admin can change a hotel's currency")
+    if (role !== 'main_admin') throw new ApiError(403, "Only the main admin can change a property's currency")
     body.currency = String(body.currency).toUpperCase()
     if (!/^[A-Z]{3}$/.test(body.currency as string)) throw new ApiError(400, '"currency" must be a 3-letter code like USD or NGN')
   }
   if (('latitude' in body) !== ('longitude' in body)) throw new ApiError(400, 'Send latitude and longitude together')
-  if (body.isActive === false && body.isFeatured === true) throw new ApiError(400, 'An inactive hotel cannot be featured')
+  if (body.isActive === false && body.isFeatured === true) throw new ApiError(400, 'An inactive property cannot be featured')
   // Deactivating takes the hotel off the featured list too.
   if (body.isActive === false) body.isFeatured = false
   // A logo link replaces an uploaded logo (a hotel has one at most); null only clears the link.
@@ -4156,7 +4281,7 @@ app.patch('/admin/hotels/:id', async (c) => {
   if (oldLogoFile) update.logo_path = null
   const res = await db.from('hotels').update(update).eq('id', id).select('id').maybeSingle()
   if (res.error?.code === '23514' && /featured/.test(res.error.message ?? '')) {
-    throw new ApiError(409, 'Activate the hotel before featuring it')
+    throw new ApiError(409, 'Activate the property before featuring it')
   }
   // The payment-options trigger explains itself (e.g. online-only in a currency Paystack can't charge).
   if (res.error?.code === '23514' && /Paystack/.test(res.error.message ?? '')) throw new ApiError(409, res.error.message!)
@@ -4220,7 +4345,7 @@ app.post('/admin/hotels/:id/logo', async (c) => {
   const up = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
   if (up.error) {
     const status = Number((up.error as { statusCode?: string }).statusCode)
-    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't change this hotel's logo")
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't change this property's logo")
     if (status === 413) throw new ApiError(413, 'Logos can be at most 2 MB')
     throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
   }
@@ -4329,7 +4454,7 @@ app.put('/admin/hotels/:id/site-content', async (c) => {
   const before = await siteContent(db, id, true)
   const res = await db.from('hotel_site_content').upsert({ hotel_id: id, content }).select('hotel_id').maybeSingle()
   if (res.error) throw fromDb(res.error, 'site content')
-  if (!res.data) throw new ApiError(403, "You can't change this hotel's website")
+  if (!res.data) throw new ApiError(403, "You can't change this property's website")
   await removeUnusedSitePhotos(token, id, uploadedPaths(before), uploadedPaths(content))
   const [raw, shown] = await Promise.all([siteContent(db, id, true), siteContent(db, id)])
   return c.json(keysToCamel({ content: raw, shown }))
@@ -4350,7 +4475,7 @@ app.post('/admin/hotels/:id/site-images', async (c) => {
   const up = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
   if (up.error) {
     const status = Number((up.error as { statusCode?: string }).statusCode)
-    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't add photos to this hotel's website")
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't add photos to this property's website")
     throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
   }
   return c.json({ path, url: sitePhoto(path) }, 201)
@@ -4363,7 +4488,7 @@ app.delete('/admin/hotels/:id/logo', async (c) => {
   const { db, role, user, token } = await requireStaff(c)
   await requireManagedHotel(db, user.id, role, id, { edit: true })
   const before = await hotelLogo(db, id)
-  if (!before.logo_path) throw new ApiError(404, 'This hotel has no uploaded logo')
+  if (!before.logo_path) throw new ApiError(404, 'This property has no uploaded logo')
   must(await db.from('hotels').update({ logo_path: null }).eq('id', id), 'logo')
   await removeLogoFile(token, before.logo_path)
   return c.body(null, 204)
@@ -4401,7 +4526,7 @@ app.patch('/admin/hotels/:id/settings', async (c) => {
   const res = await db.from('hotel_settings').update(keysToSnake<Row>(body)).eq('hotel_id', id).select(SETTINGS_SELECT).maybeSingle()
   if (res.error?.code === '23514') {
     const m = res.error.message ?? ''
-    if (/payment_option/.test(m)) throw new ApiError(400, 'Keep at least one way to pay: pay at the hotel or online')
+    if (/payment_option/.test(m)) throw new ApiError(400, 'Keep at least one way to pay: pay at the property or online')
     if (/Paystack/.test(m)) throw new ApiError(409, m)
     throw new ApiError(400, 'The infant age limit must be below the child age limit')
   }
@@ -4437,7 +4562,7 @@ app.patch('/admin/services/:id', async (c) => {
   const { db } = await requireEditor(c)
   const body = await readFields(c, SERVICE_FIELDS)
   const row = must(await db.from('services').update(keysToSnake<Row>(body)).eq('id', id).select(SERVICE_SELECT).maybeSingle(), 'service')
-  if (!row) throw new ApiError(404, 'Service not found (or it belongs to a hotel you do not manage)')
+  if (!row) throw new ApiError(404, 'Service not found (or it belongs to a property you do not manage)')
   return c.json(keysToCamel(row))
 })
 
@@ -4447,7 +4572,7 @@ app.delete('/admin/services/:id', async (c) => {
   const { db } = await requireEditor(c)
   const res = await db.from('services').delete().eq('id', id).select('id').maybeSingle()
   if (res.error?.code === '23503') throw new ApiError(409, 'This service is on existing bookings. Deactivate it instead of deleting it.')
-  if (!must(res, 'service')) throw new ApiError(404, 'Service not found (or it belongs to a hotel you do not manage)')
+  if (!must(res, 'service')) throw new ApiError(404, 'Service not found (or it belongs to a property you do not manage)')
   return c.body(null, 204)
 })
 
@@ -4483,7 +4608,7 @@ app.post('/admin/room-types/:id/images', async (c) => {
   const up = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).upload(path, file, { contentType: file.type, upsert: false })
   if (up.error) {
     const status = Number((up.error as { statusCode?: string }).statusCode)
-    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't add photos to this hotel's rooms")
+    if (status === 403 || /row-level security/i.test(up.error.message)) throw new ApiError(403, "You can't add photos to this property's rooms")
     if (status === 413) throw new ApiError(413, 'Photos can be at most 5 MB')
     throw new ApiError(502, `Storage refused the upload: ${up.error.message}`)
   }
@@ -4534,7 +4659,7 @@ app.delete('/admin/room-images/:id', async (c) => {
   const { db, token } = await requireEditor(c)
   const res = await db.from('room_type_images').delete().eq('id', id).select('storage_path, room_type_id').maybeSingle()
   const row = must(res, 'photo') as { storage_path: string | null; room_type_id: string } | null
-  if (!row) throw new ApiError(404, 'Photo not found (or it belongs to a hotel you do not manage)')
+  if (!row) throw new ApiError(404, 'Photo not found (or it belongs to a property you do not manage)')
   if (row.storage_path) {
     const rm = await clientFor(token).storage.from(ROOM_IMAGES_BUCKET).remove([row.storage_path])
     if (rm.error) console.warn('Photo row deleted but the file stayed in storage:', row.storage_path, rm.error.message)
@@ -4693,7 +4818,7 @@ async function requireGuest(c: Context) {
   const auth = await requireUser(c)
   const role = await getUserRole(auth.user.id)
   if (role === 'main_admin' || role === 'hotel_admin') {
-    throw new ApiError(403, "Staff accounts don't have a wishlist. Sign in as a guest to save hotels.")
+    throw new ApiError(403, "Staff accounts don't have a wishlist. Sign in as a guest to save properties.")
   }
   if (role !== 'user') throw new ApiError(403, 'Your guest profile is not set up yet. Sign out and in again.')
   return { ...auth, db: clientFor(auth.token) }
@@ -5392,7 +5517,7 @@ app.patch('/admin/enquiries/:id', async (c) => {
   const { status } = await readFields(c, { status: { kind: 'enum', values: ENQUIRY_STATUSES } }, ['status'])
   const res = await db.from('contact_enquiries').update({ status }).eq('id', id).select(ENQUIRY_SELECT).maybeSingle()
   if (res.error) throw fromDb(res.error, 'message')
-  if (!res.data) throw new ApiError(404, 'Message not found (or it is about a hotel you do not manage)')
+  if (!res.data) throw new ApiError(404, 'Message not found (or it is about a property you do not manage)')
   const { hotel, ...e } = res.data as unknown as Record<string, unknown>
   return c.json(keysToCamel({ ...e, hotel_name: (hotel as { name: string } | null)?.name ?? null }))
 })

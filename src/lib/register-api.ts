@@ -17,9 +17,9 @@ import { TRIAL_DAYS } from './plans'
 import { isSupabaseConfigured } from './supabase'
 import { SLUG_MESSAGE, slugShapeProblem } from './signup-api'
 import { originOf, site } from './tenant'
-import type { HandOverResult, RegisteredHotel } from './types'
+import type { HandOverResult, PropertyType, RegisteredHotel } from './types'
 
-export interface RegisterInput { name: string; slug: string; city: string; country: string; phone: string; currency: string }
+export interface RegisterInput { name: string; slug: string; city: string; country: string; phone: string; currency: string; propertyType?: PropertyType }
 
 export interface RegistrationsApi {
   /** Super admin only, like everything here. Newest first. */

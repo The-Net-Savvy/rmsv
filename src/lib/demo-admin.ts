@@ -4,6 +4,7 @@
  * hold.ts so both can use them without an import cycle.
  */
 import type { ActorKind, CalendarFeed, ContactSettings, DeskPaymentMethod, DeskStatus, OrgRole, OutsideDates, RoomBlock, StaffMember, StaffMembership } from './types'
+import { DEMO_HOST } from './supabase'
 import { uid } from './utils'
 
 const LOG_KEY = 'roomsville:demo-status-log'
@@ -66,8 +67,8 @@ export const demoRoomTakenElsewhere = (roomId: string, from: string, to: string)
  */
 export type DemoStaff = Omit<StaffMember, 'isMe'>
 export const DEMO_ORG = { id: 'org-demo', name: 'Roomsville Demo' }
-const member = (role: OrgRole, hotelIds: string[] = []): StaffMembership[] => [{
-  organizationId: DEMO_ORG.id, organizationName: DEMO_ORG.name, role, allProperties: role === 'owner' || hotelIds.length === 0,
+const member = (role: OrgRole, hotelIds: string[] = [], org = DEMO_ORG): StaffMembership[] => [{
+  organizationId: org.id, organizationName: org.name, role, allProperties: role === 'owner' || hotelIds.length === 0,
   hotelIds: role === 'owner' ? [] : hotelIds,
 }]
 const DEMO_TEAM: DemoStaff[] = [
@@ -88,6 +89,16 @@ export function readDemoStaff(me: { email: string; name: string }): DemoStaff[] 
   }
   return rows
 }
+/** The demo shortlet host's own team: they own their organization, not Roomsville's. */
+const HOST_STAFF_KEY = 'roomsville:demo-host-staff'
+export function readDemoHostStaff(): DemoStaff[] {
+  const rows = read<DemoStaff>(HOST_STAFF_KEY)
+  return rows.length ? rows : [{ id: 'st-host', email: DEMO_HOST.email, fullName: DEMO_HOST.name, role: 'hotel_admin', hotelIds: [], memberships: member('owner', [], DEMO_HOST.organization),
+    createdAt: '2026-09-01T09:00:00.000Z', lastSignInAt: new Date().toISOString(), invitePending: false }]
+}
+export const writeDemoHostStaff = (rows: DemoStaff[]) => write(HOST_STAFF_KEY, rows)
+/** Team members besides the first owner (app.org_team). */
+export const demoTeamSize = (organizationId: string) => (organizationId === DEMO_HOST.organization.id ? readDemoHostStaff().length - 1 : 0)
 /** Build a demo membership (exported for the demo team API). */
 export const demoMembership = member
 export const writeDemoStaff = (rows: DemoStaff[]) => write(STAFF_KEY, rows)
@@ -109,5 +120,5 @@ export function writeDemoSettings(v: DemoSettings) {
 /** "Reset demo data": the status log, desk payments, blocks, team and settings go back to the start. */
 export function resetDemoAdmin() {
   // 'roomsville:demo-config' holds the demo hold minutes (lib/demo-holds.ts), set on the Settings page.
-  try { for (const key of [LOG_KEY, PAYMENTS_KEY, BLOCKS_KEY, CALENDARS_KEY, STAFF_KEY, SETTINGS_KEY, 'roomsville:demo-config']) localStorage.removeItem(key) } catch { /* storage unavailable */ }
+  try { for (const key of [LOG_KEY, PAYMENTS_KEY, BLOCKS_KEY, CALENDARS_KEY, STAFF_KEY, HOST_STAFF_KEY, SETTINGS_KEY, 'roomsville:demo-config']) localStorage.removeItem(key) } catch { /* storage unavailable */ }
 }

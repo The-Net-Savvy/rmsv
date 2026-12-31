@@ -80,7 +80,7 @@ export function PriceSummary({ roomTypeId, nightlyRate, currency, settings, serv
   }, [confirmed, local])
 
   const p: PriceBreakdown | null = confirmed ?? local
-  if (!p) return <p className="text-sm text-muted">This hotel hasn't published its prices yet.</p>
+  if (!p) return <p className="text-sm text-muted">This property hasn't published its prices yet.</p>
   const taxLabel = confirmed?.taxLabel ?? settings?.taxLabel ?? 'Taxes'
 
   return (
@@ -106,7 +106,7 @@ export function PriceSummary({ roomTypeId, nightlyRate, currency, settings, serv
       ) : (
         <p className="flex items-center gap-1.5 text-xs text-subtle">
           {confirmed && !isFetching
-            ? <><ShieldCheck className="size-3.5 text-success" /> Price checked with the hotel's rates</>
+            ? <><ShieldCheck className="size-3.5 text-success" /> Price checked with the property's rates</>
             : <><Info className="size-3.5" /> Checking the price…</>}
         </p>
       )}

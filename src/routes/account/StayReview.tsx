@@ -43,13 +43,13 @@ export function StayReview({ booking, review, onChanged }: { booking: BookingCon
           {review.title && <p className="font-semibold text-strong">{review.title}</p>}
           {review.body && <p className="whitespace-pre-line text-sm leading-relaxed text-text">{review.body}</p>}
           <p className="text-xs text-subtle">
-            {review.status === 'pending' ? 'Staff at the hotel check reviews before they appear on its page.'
-              : review.status === 'approved' ? `On the hotel's page since ${fmtDate(review.moderatedAt ?? review.updatedAt, { day: 'numeric', month: 'short', year: 'numeric' })}.`
-              : 'Hidden from the hotel\'s page by its staff. Editing it sends it for approval again.'}
+            {review.status === 'pending' ? 'Staff at the property check reviews before they appear on its page.'
+              : review.status === 'approved' ? `On the property's page since ${fmtDate(review.moderatedAt ?? review.updatedAt, { day: 'numeric', month: 'short', year: 'numeric' })}.`
+              : 'Hidden from the property\'s page by its staff. Editing it sends it for approval again.'}
           </p>
           {review.moderationNote && (
             <p className="rounded-xl border border-border bg-surface px-3 py-2 text-sm text-muted">
-              <span className="font-semibold text-text">Note from the hotel:</span> {review.moderationNote}
+              <span className="font-semibold text-text">Note from the property:</span> {review.moderationNote}
             </p>
           )}
         </div>
@@ -86,7 +86,7 @@ function ReviewForm({ open, onClose, booking, review, onSaved }: {
   const save = useMutation({
     mutationFn: () => (review ? reviewsApi.update(review.id, draft) : reviewsApi.create(booking.reference, draft)),
     onSuccess: () => {
-      toast.success(review ? 'Review updated: it will reappear once the hotel approves it' : 'Thanks! Your review will appear once the hotel approves it')
+      toast.success(review ? 'Review updated: it will reappear once the property approves it' : 'Thanks! Your review will appear once the property approves it')
       void qc.invalidateQueries({ queryKey: ['public'] })
       onSaved()
     },

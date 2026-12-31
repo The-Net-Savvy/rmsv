@@ -7,10 +7,12 @@ import { staffAuth } from './auth'
 import { localDb, latency, staffToken } from './api'
 import { ApiRequestError, fetchAPI } from './http'
 import { IMG } from './seed'
-import { isSupabaseConfigured } from './supabase'
+import { DEMO_HOST, isSupabaseConfigured } from './supabase'
+import { isShortletPlan, orgHas, PLAN_LIMITS, PLAN_NAME } from './plans'
+import { wordsFor } from './property-types'
 import type {
-  Amenity, AmenityInput, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
-  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, PropertyStatus, Room, RoomPhoto, SampleResolution, ServiceInput, SetupProblem, SetupStep,
+  Amenity, AmenityInput, CustomDomain, ContentHotel, ContentHotelDetail, ContentRoomType, HotelPatch, HotelService, HotelSettings,
+  HotelSettingsPatch, HotelSetup, LookupItem, LookupItemInput, LookupList, PropertyStatus, PropertyType, Room, RoomPhoto, SampleResolution, ServiceInput, SetupProblem, SetupStep,
 } from './types'
 import { demoNotifyMainAdmins } from './demo-notifications'
 import { demoHoldIsLive, readDemoHolds } from './demo-holds'
@@ -46,9 +48,13 @@ export interface ContentApi {
   resolveSamples(hotelId: string, action: 'keep' | 'remove'): Promise<SampleResolution>
   /** Stage 18.9: an owner adds another property (branch) to their organization; it starts pending, with its wizard. */
   addProperty(input: AddPropertyInput): Promise<AddedProperty>
+  /** The property's own domain (Scale and Enterprise): ask for one, or take it off. The super admin connects it by hand. */
+  requestDomain(hotelId: string, domain: string): Promise<CustomDomain>
+  removeDomain(hotelId: string): Promise<void>
+  connectDomain(hotelId: string): Promise<CustomDomain>
 }
 
-export interface AddPropertyInput { organizationId: string; name: string; slug: string; city: string; country: string; phone?: string | null; currency: string }
+export interface AddPropertyInput { organizationId: string; name: string; slug: string; city: string; country: string; phone?: string | null; currency: string; propertyType?: PropertyType }
 export interface AddedProperty { id: string; slug: string; name: string; organizationId: string; status: 'pending' }
 
 export const PHOTO_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/avif']
@@ -148,6 +154,13 @@ function freshContent(): ContentDb {
       description: 'Business-friendly suites on Victoria Island, priced in naira, with lagoon views and an airport shuttle.' }),
     hotel({ id: 'h-medina', name: 'Medina Riad Marrakech', city: 'Marrakech', country: 'Morocco', locations: [], starRating: 4,
       coverImage: IMG.hotel3, isActive: false, description: 'A courtyard riad in the medina. Closed for renovation.' }),
+    // The demo shortlet host's two properties (lib/supabase.ts: DEMO_HOST).
+    hotel({ id: 'h-haven', name: 'Lekki Haven', city: 'Lagos', country: 'Nigeria', locations: ['Lekki Haven, Lagos'], starRating: null, propertyType: 'shortlet',
+      organizationId: DEMO_HOST.organization.id, currency: 'NGN', address: '14 Admiralty Way, Lekki Phase 1', coverImage: IMG.hotel3, latitude: 6.4478, longitude: 3.4723,
+      description: 'Serviced apartments in Lekki Phase 1 with a pool, 24-hour power and self check-in.' }),
+    hotel({ id: 'h-ikeja', name: 'The Duplex Ikeja', city: 'Lagos', country: 'Nigeria', locations: ['Ikeja GRA, Lagos'], starRating: null, propertyType: 'shortlet',
+      organizationId: DEMO_HOST.organization.id, currency: 'NGN', address: '9 Oduduwa Crescent, GRA Ikeja', coverImage: IMG.exterior, latitude: 6.5833, longitude: 3.3547,
+      description: 'A whole three-bedroom house in GRA Ikeja, ten minutes from the airport.' }),
   ]
   const svc = (hotelId: string, name: string, price: number, pricing: HotelService['pricing'], description = ''): HotelService =>
     ({ id: uid(), hotelId, name, description, price, pricing, isActive: true })
@@ -163,6 +176,8 @@ function freshContent(): ContentDb {
       'h-eko': settings({ checkInTime: '14:00', checkOutTime: '12:00', cancellationPolicy: 'Free cancellation up to 24 hours before arrival.',
         childFee: 22500, teenFee: 37500, taxRate: 7.5, taxLabel: 'VAT' }),
       'h-medina': settings({}),
+      'h-haven': settings({ checkInTime: '14:00', checkOutTime: '12:00', cancellationPolicy: 'Free cancellation up to 48 hours before arrival.', freeCancellationHours: 48 }),
+      'h-ikeja': settings({ checkInTime: '14:00', checkOutTime: '12:00', cancellationPolicy: 'Free cancellation up to 7 days before arrival.', freeCancellationHours: 168 }),
     },
     services: [
       svc('h-valletta', 'Airport transfer', 35, 'per_booking', 'Private car from Malta International Airport.'),
@@ -174,6 +189,8 @@ function freshContent(): ContentDb {
       svc('h-sliema', 'Parking', 15, 'per_night'),
       svc('h-eko', 'Airport pickup', 90000, 'per_booking', 'One-way private transfer from Murtala Muhammed Airport.'),
       svc('h-eko', 'Breakfast', 37500, 'per_guest_night'),
+      svc('h-haven', 'Extra cleaning', 10000, 'per_booking', 'A full clean during your stay.'),
+      svc('h-ikeja', 'Airport pickup', 15000, 'per_booking', 'A driver meets you at the airport.'),
     ],
     lookups: [
       list('bed_types', 'Bed types', ['1 king bed', '1 queen bed', '2 single beds', '1 king + 1 single', '2 king beds', 'Sofa bed']),
@@ -213,8 +230,8 @@ function loadContent(): ContentDb {
         }
         saveContent(db)
       }
-      // Saved before Stage 10: currencies, payment options and the naira hotel.
-      if (db.hotels.some((h) => !h.currency) || !db.hotels.some((h) => h.id === 'h-eko')) {
+      // Saved before Stage 10: currencies, payment options and the naira hotel; and before the demo shortlets.
+      if (db.hotels.some((h) => !h.currency) || !db.hotels.some((h) => h.id === 'h-eko') || !db.hotels.some((h) => h.id === 'h-haven')) {
         const fresh = freshContent()
         for (const h of db.hotels) h.currency ??= 'USD'
         for (const s of Object.values(db.settings)) {
@@ -247,13 +264,13 @@ function saveContent(db: ContentDb) {
 export function resetDemoContent() { saveContent(freshContent()) }
 
 /** Demo owner signup (Stage 18.4): the new property waits, inactive, for the main admin to approve it. */
-export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string; organizationId?: string; phone?: string | null }) {
+export function demoAddPendingHotel(p: { name: string; slug: string; city: string; country: string; currency: string; propertyType?: PropertyType; organizationId?: string; phone?: string | null }) {
   const db = loadContent()
   if (db.hotels.some((h) => h.slug === p.slug)) throw new Error('That address is already taken: choose another')
   const id = `h-${uid()}`
   // Its own location, so room types added in the wizard belong to it; a wizard from step 1.
   db.hotels.push(hotel({ id, name: p.name, slug: p.slug, city: p.city, country: p.country, currency: p.currency, phone: p.phone ?? null, starRating: null, isActive: false,
-    locations: [p.name], setup: { step: 1, submittedAt: null }, status: 'pending', organizationId: p.organizationId, createdAt: new Date().toISOString(),
+    propertyType: p.propertyType ?? 'hotel', locations: [p.name], setup: { step: 1, submittedAt: null }, status: 'pending', organizationId: p.organizationId, createdAt: new Date().toISOString(),
     statusLog: [{ from: null, to: 'pending', reason: null, at: new Date().toISOString() }] }))
   // Stage 18.12: sample rooms, extras and policy, as app.seed_sample_property does (demo rooms are room types).
   const [standard, deluxe, breakfast, pickup] = SAMPLE_PRICES[p.currency.toUpperCase()] ?? SAMPLE_PRICES.default!
@@ -263,14 +280,20 @@ export function demoAddPendingHotel(p: { name: string; slug: string; city: strin
     id: uid(), name, location: p.name, category: 'standard', price, currency: p.currency, rating: 0, capacity, image: '', gallery: [], description,
     facilities: [], status: 'available', reopensOn: null, roomNumber, beds, checkInTime: null, checkOutTime: null, isActive: true, isSample: true, createdAt: now,
   })
-  rooms.rooms.push(
+  // A shortlet starts with one sample apartment instead (as Postgres).
+  if (p.propertyType === 'shortlet') rooms.rooms.push({
+    ...sampleRoom('Two-bedroom apartment', deluxe, 4, '2 queen beds', 'Unit 1', 'A whole apartment with two bedrooms, a living room, a kitchen, air conditioning and Wi-Fi.'), bedrooms: 2, bathrooms: 2,
+  })
+  else rooms.rooms.push(
     sampleRoom('Standard Room', standard, 2, '1 queen bed', '101', 'A comfortable room with a queen bed, air conditioning, a work desk and a private bathroom.'),
     sampleRoom('Deluxe Room', deluxe, 4, '1 king bed', '201', 'A larger room with a king bed, a seating area and a view. Room for a family of four.'),
   )
   localDb.save(rooms)
   db.services.push(
-    { id: uid(), hotelId: id, name: 'Breakfast', description: 'Breakfast in the restaurant, each morning of the stay.', price: breakfast, pricing: 'per_guest_night', isActive: true, isSample: true },
-    { id: uid(), hotelId: id, name: 'Airport pickup', description: 'A driver meets you at the airport and brings you to the hotel.', price: pickup, pricing: 'per_booking', isActive: true, isSample: true },
+    p.propertyType === 'shortlet'
+      ? { id: uid(), hotelId: id, name: 'Extra cleaning', description: 'A full clean during the stay.', price: pickup, pricing: 'per_booking', isActive: true, isSample: true }
+      : { id: uid(), hotelId: id, name: 'Breakfast', description: 'Breakfast in the restaurant, each morning of the stay.', price: breakfast, pricing: 'per_guest_night', isActive: true, isSample: true },
+    { id: uid(), hotelId: id, name: 'Airport pickup', description: 'A driver meets you at the airport and brings you to the property.', price: pickup, pricing: 'per_booking', isActive: true, isSample: true },
   )
   db.settings[id] = settings({ cancellationPolicy: SAMPLE_POLICY })
   db.hotels.find((h) => h.id === id)!.samplePolicy = true
@@ -314,7 +337,7 @@ const toPhotos = (r: Room): RoomPhoto[] =>
   r.gallery.map((url, i) => ({ id: photoId(r.id, i), url, alt: r.name, sortOrder: i, stored: url.startsWith('data:') }))
 const toRoomType = (r: Room): ContentRoomType => ({
   id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: toPhotos(r), description: r.description,
-  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false, isSample: !!r.isSample,
+  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, bedrooms: r.bedrooms ?? null, bathrooms: r.bathrooms ?? null, isActive: r.isActive !== false, isSample: !!r.isSample,
 })
 
 function demoHotel(db: ContentDb, h: DemoHotel): ContentHotel {
@@ -333,12 +356,13 @@ function demoSetupProblems(db: ContentDb, h: DemoHotel): SetupProblem[] {
   if (!h.address.trim()) out.push({ step: 1, message: 'Add the street address' })
   // Demo mode: a room type is one bookable room, so "rooms" follow from the types.
   const types = localDb.load().rooms.filter((r) => h.locations.includes(r.location) && r.isActive !== false).sort((a, b) => a.name.localeCompare(b.name))
-  if (types.length === 0) out.push({ step: 2, message: 'Add at least one room type guests can book' })
+  const w = wordsFor(h.propertyType)
+  if (types.length === 0) out.push({ step: 2, message: `Add at least one ${w.type} guests can book` })
   for (const t of types) if (!(t.price > 0)) out.push({ step: 4, message: `Set a nightly price for ${t.name}` })
   if (!(db.settings[h.id]?.cancellationPolicy ?? '').trim()) out.push({ step: 5, message: 'Write the cancellation policy guests will see' })
   // Stage 18.12 (demo rooms are room types, so there is no separate check for sample rooms).
-  if (types.some((t) => t.isSample)) out.push({ step: 2, message: 'Check the sample room types: edit them to match your property, keep them, or remove them' })
-  if (db.services.some((s) => s.hotelId === h.id && s.isActive && s.isSample)) out.push({ step: 4, message: 'Check the sample extras (breakfast, airport pickup): edit their prices, keep them, or remove them' })
+  if (types.some((t) => t.isSample)) out.push({ step: 2, message: `Check the sample ${w.types}: edit them to match your property, keep them, or remove them` })
+  if (db.services.some((s) => s.hotelId === h.id && s.isActive && s.isSample)) out.push({ step: 4, message: `Check the sample extras (${h.propertyType === 'shortlet' ? 'cleaning' : 'breakfast'}, airport pickup): edit their prices, keep them, or remove them` })
   if (h.samplePolicy && (db.settings[h.id]?.cancellationPolicy ?? '').trim()) out.push({ step: 5, message: 'Check the sample cancellation policy: edit it to match yours, or keep it' })
   return out.sort((a, b) => a.step - b.step)
 }
@@ -353,7 +377,7 @@ function demoSetup(db: ContentDb, h: DemoHotel): HotelSetup | null {
 
 function findHotel(db: ContentDb, id: string) {
   const h = db.hotels.find((x) => x.id === id)
-  if (!h) throw new Error('Hotel not found')
+  if (!h) throw new Error('Property not found')
   return h
 }
 
@@ -395,7 +419,8 @@ function sameLabel(items: { label: string; id: string }[], label: string, except
 const localContent: ContentApi = {
   async listHotels() {
     const db = loadContent()
-    return latency(db.hotels.map((h) => demoHotel(db, h)).sort((a, b) => a.name.localeCompare(b.name)))
+    const mine = staffAuth.user?.hotelIds
+    return latency(db.hotels.filter((h) => !mine || mine.includes(h.id)).map((h) => demoHotel(db, h)).sort((a, b) => a.name.localeCompare(b.name)))
   },
   async getHotel(id) {
     const db = loadContent()
@@ -414,10 +439,13 @@ const localContent: ContentApi = {
     const db = loadContent()
     const h = findHotel(db, id)
     if (patch.name !== undefined) {
-      if (!patch.name.trim()) throw new Error('The hotel needs a name.')
+      if (!patch.name.trim()) throw new Error('The property needs a name.')
       if (db.hotels.some((x) => x.id !== id && x.name.toLowerCase() === patch.name!.trim().toLowerCase())) {
-        throw new Error(`Another hotel is already called "${patch.name.trim()}". Hotel names must be unique.`)
+        throw new Error(`Another property is already called "${patch.name.trim()}". Hotel names must be unique.`)
       }
+    }
+    if (patch.propertyType !== undefined && patch.propertyType !== (h.propertyType ?? 'hotel') && staffAuth.user?.role !== 'main_admin' && demoStatus(h) !== 'pending') {
+      throw new ApiRequestError(409, 'The property type is fixed once the property is live: ask Roomsville to change it')
     }
     if (patch.logoUrl && !/^https:\/\/\S+$/.test(patch.logoUrl)) throw new Error('The logo must be an https:// link.')
     // As the server: a link replaces an uploaded logo; null only clears a link.
@@ -432,7 +460,7 @@ const localContent: ContentApi = {
         || readDemoHolds().some((x) => rooms.has(x.roomId) && demoHoldIsLive(x))
       if (live) throw new Error(`${h.name} has live holds or confirmed bookings priced in ${h.currency}: its currency can change once none are left.`)
       if (!(db.settings[id]?.acceptPayAtHotel ?? true) && !(PAYSTACK_CURRENCIES as readonly string[]).includes(patch.currency)) {
-        throw new Error(`Online payment isn't available in ${patch.currency}: turn pay at the hotel on first.`)
+        throw new Error(`Online payment isn't available in ${patch.currency}: turn pay at the property on first.`)
       }
       // Demo rooms carry their price's currency (with Supabase the hotel row is the only source).
       const all = localDb.load()
@@ -440,7 +468,7 @@ const localContent: ContentApi = {
       localDb.save(all)
     }
     if (patch.isActive === false) next.isFeatured = false
-    if (next.isFeatured && !next.isActive) throw new Error('Activate the hotel before featuring it.')
+    if (next.isFeatured && !next.isActive) throw new Error('Activate the property before featuring it.')
     const switched = patch.isActive !== undefined && patch.isActive !== h.isActive
     const to: PropertyStatus = patch.isActive ? 'active' : demoStatus(h) === 'pending' ? 'pending' : 'suspended'
     delete (next as Partial<DemoHotel>).isActive
@@ -458,9 +486,9 @@ const localContent: ContentApi = {
     for (const k of ['infantFee', 'childFee', 'teenFee'] as const) {
       if (!(next[k] >= 0 && next[k] <= 10_000_000)) throw new Error('Child fees must be from 0 to 10,000,000.')
     }
-    if (!next.acceptPayAtHotel && !next.acceptOnlinePayment) throw new Error('Keep at least one way to pay: pay at the hotel or online.')
+    if (!next.acceptPayAtHotel && !next.acceptOnlinePayment) throw new Error('Keep at least one way to pay: pay at the property or online.')
     if (!next.acceptPayAtHotel && !(PAYSTACK_CURRENCIES as readonly string[]).includes(h.currency)) {
-      throw new Error(`Online payment isn't available in ${h.currency} (Paystack charges NGN, GHS, ZAR, KES and USD): keep pay at the hotel on.`)
+      throw new Error(`Online payment isn't available in ${h.currency} (Paystack charges NGN, GHS, ZAR, KES and USD): keep pay at the property on.`)
     }
     if (!Number.isInteger(next.freeCancellationHours) || next.freeCancellationHours < 0 || next.freeCancellationHours > 720) {
       throw new Error('Free cancellation must be a whole number of hours from 0 to 720.')
@@ -485,7 +513,7 @@ const localContent: ContentApi = {
     const db = loadContent()
     findHotel(db, hotelId)
     const mine = db.services.filter((s) => s.hotelId === hotelId)
-    if (mine.some((s) => s.name.toLowerCase() === input.name.trim().toLowerCase())) throw new Error(`This hotel already has a service called "${input.name.trim()}".`)
+    if (mine.some((s) => s.name.toLowerCase() === input.name.trim().toLowerCase())) throw new Error(`This property already has a service called "${input.name.trim()}".`)
     const service: HotelService = { ...input, name: input.name.trim(), id: uid(), hotelId }
     db.services.push(service)
     saveContent(db)
@@ -496,7 +524,7 @@ const localContent: ContentApi = {
     const s = db.services.find((x) => x.id === id)
     if (!s) throw new Error('Service not found')
     if (patch.name && db.services.some((x) => x.id !== id && x.hotelId === s.hotelId && x.name.toLowerCase() === patch.name!.trim().toLowerCase())) {
-      throw new Error(`This hotel already has a service called "${patch.name.trim()}".`)
+      throw new Error(`This property already has a service called "${patch.name.trim()}".`)
     }
     Object.assign(s, patch, { isSample: false })
     saveContent(db)
@@ -557,7 +585,7 @@ const localContent: ContentApi = {
   async removeLogo(hotelId) {
     const db = loadContent()
     const h = findHotel(db, hotelId)
-    if (!h.logoUploaded) throw new Error('This hotel has no uploaded logo.')
+    if (!h.logoUploaded) throw new Error('This property has no uploaded logo.')
     Object.assign(h, { logoUrl: null, logoUploaded: false })
     saveContent(db)
     await latency(null)
@@ -671,14 +699,48 @@ const localContent: ContentApi = {
     if (db.hotels.some((h) => h.name.toLowerCase() === input.name.trim().toLowerCase())) throw new ApiRequestError(409, `There is already a property called "${input.name.trim()}": add the branch or area to the name, like "${input.name.trim()} Ikeja"`)
     const started = db.hotels.filter((h) => h.organizationId === input.organizationId && demoStatus(h) === 'pending' && h.setup && !h.setup.submittedAt)
     if (started.length >= 5) throw new ApiRequestError(409, 'You have 5 properties still being set up: finish and submit one before adding another')
-    const id = demoAddPendingHotel({ name: input.name.trim(), slug, city: input.city.trim(), country: input.country.trim(), currency: input.currency, organizationId: input.organizationId })
+    // As refuse_locked_property: a paid plan covers so many properties, and a shortlet plan only shortlets.
+    const org = staffAuth.user?.role === 'main_admin' ? undefined : staffAuth.user?.organizations?.find((o) => o.id === input.organizationId)
+    const plan = org?.subscription === 'active' && org.plan && org.plan !== 'enterprise' ? org.plan : null
+    if (plan && isShortletPlan(plan) && input.propertyType !== 'shortlet') throw new ApiRequestError(409, `The ${PLAN_NAME[plan]} plan is for shortlets only: move to Starter or Group on Billing, or talk to us`)
+    if (plan && db.hotels.filter((h) => h.organizationId === input.organizationId).length >= PLAN_LIMITS[plan].properties) {
+      throw new ApiRequestError(409, `The ${PLAN_NAME[plan]} plan covers ${PLAN_LIMITS[plan].properties} propert${PLAN_LIMITS[plan].properties === 1 ? 'y' : 'ies'}: choose a bigger plan on Billing to add more`)
+    }
+    const id = demoAddPendingHotel({ name: input.name.trim(), slug, city: input.city.trim(), country: input.country.trim(), currency: input.currency, organizationId: input.organizationId, propertyType: input.propertyType })
+    if (org) staffAuth.demoChange((u) => ({ ...u, hotelIds: [...(u.hotelIds ?? []), id], hotelRoles: { ...u.hotelRoles, [id]: 'owner' } }))
     return latency({ id, slug, name: input.name.trim(), organizationId: input.organizationId, status: 'pending' as const })
+  },
+  async requestDomain(hotelId, domain) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    const org = staffAuth.user?.organizations?.find((o) => o.id === h.organizationId)
+    if (org && !orgHas(org, 'custom_domain')) throw new ApiRequestError(409, 'Your own domain is part of the Scale and Enterprise plans')
+    const host = domain.trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[/:].*$/, '')
+    if (!/^([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,}$/.test(host)) throw new ApiRequestError(400, 'Write the domain like yourname.com')
+    if (db.hotels.some((x) => x.id !== hotelId && x.customDomain?.domain === host)) throw new ApiRequestError(409, `${host} is already used by another property`)
+    if (h.customDomain?.domain !== host) h.customDomain = { domain: host, status: 'requested', connectedAt: null }
+    saveContent(db)
+    return latency(h.customDomain!)
+  },
+  async removeDomain(hotelId) {
+    const db = loadContent()
+    findHotel(db, hotelId).customDomain = null
+    saveContent(db)
+    return latency(undefined)
+  },
+  async connectDomain(hotelId) {
+    const db = loadContent()
+    const h = findHotel(db, hotelId)
+    if (!h.customDomain) throw new ApiRequestError(404, 'That property has not asked for a domain')
+    h.customDomain = { ...h.customDomain, status: 'connected', connectedAt: new Date().toISOString() }
+    saveContent(db)
+    return latency(h.customDomain)
   },
 }
 
 /* ---------------------------------------------------------------- supabase (via the Edge Function) */
 
-async function call<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'DELETE' = 'GET', body?: unknown) {
+async function call<T>(path: string, method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE' = 'GET', body?: unknown) {
   return fetchAPI<T>(path, { method, body, token: await staffToken() })
 }
 
@@ -724,6 +786,9 @@ const supabaseContent: ContentApi = {
   submitForReview: (hotelId) => call(`/admin/hotels/${hotelId}/setup/submit`, 'POST'),
   resolveSamples: (hotelId, action) => call(`/admin/hotels/${hotelId}/samples`, 'POST', { action }),
   addProperty: (input) => call('/admin/properties', 'POST', input),
+  requestDomain: (hotelId, domain) => call(`/admin/hotels/${hotelId}/domain`, 'PUT', { domain }),
+  removeDomain: (hotelId) => call(`/admin/hotels/${hotelId}/domain`, 'DELETE'),
+  connectDomain: (hotelId) => call(`/admin/properties/${hotelId}/domain/connect`, 'POST'),
 }
 
 export const content: ContentApi = isSupabaseConfigured ? supabaseContent : localContent

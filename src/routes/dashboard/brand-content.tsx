@@ -42,13 +42,13 @@ export function BrandContentPage() {
     <div>
       <PageBanner
         image={IMG.santoriniStreet}
-        chip={main ? 'Main admin: changes go live for every visitor' : 'Messages about the hotels you manage'}
+        chip={main ? 'Main admin: changes go live for every visitor' : 'Messages about the properties you manage'}
         eyebrow="Brand & content"
         title={main ? 'Make the site' : 'Guest messages,'}
         accent={main ? 'look and read like you.' : 'in one inbox.'}
         subtitle={main
           ? 'Colours, logos, the promo banner, the footer, every page and the blog. The public site falls back to the built-in content if this can’t be loaded.'
-          : 'Messages sent through the Contact page that name one of your hotels.'}
+          : 'Messages sent through the Contact page that name one of your properties.'}
         overlap
       />
       <BannerBar>

@@ -64,7 +64,7 @@ export function PageBanner({ image, chip, eyebrow, title, accent, subtitle, acti
           {action}
         </div>
 
-        <div className="grid items-end gap-8 md:grid-cols-[minmax(0,1fr)_auto]">
+        <div className="grid items-end gap-8 xl:grid-cols-[minmax(0,1fr)_auto]">
           <div className="animate-rise">
             <p className="flex items-center gap-3 text-xs font-bold uppercase tracking-[0.28em] text-highlight">
               <span className="h-px w-8 bg-highlight/70" /> {eyebrow}

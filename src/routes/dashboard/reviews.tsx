@@ -44,7 +44,7 @@ export function ReviewsPage() {
         eyebrow="Guest reviews"
         title="What guests say,"
         accent="checked first."
-        subtitle="Reviews appear on a hotel's page only once you publish them. Edited reviews come back here."
+        subtitle="Reviews appear on a property's page only once you publish them. Edited reviews come back here."
         aside={<BannerStats items={[
           { label: 'Waiting', value: counts?.pending ?? '–' },
           { label: 'Published', value: counts?.approved ?? '–' },
@@ -65,7 +65,7 @@ export function ReviewsPage() {
         <div className="flex flex-col gap-2 sm:flex-row">
           {hotels.length > 1 && (
             <Select aria-label="Hotel" value={hotelId ?? ''} onChange={(e) => { setHotelId(e.target.value || null); setRoomTypeId(null) }} wrapperClassName="sm:w-56" className="border-transparent bg-surface-2">
-              <option value="">All my hotels</option>
+              <option value="">All my properties</option>
               {hotels.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </Select>
           )}
@@ -109,7 +109,7 @@ export function ReviewsPage() {
             <Card className="p-10 text-center">
               <MessageSquareQuote className="mx-auto size-9 text-primary" />
               <p className="mt-3 font-semibold text-strong">{status === 'pending' ? 'Nothing waiting' : 'No reviews here'}</p>
-              <p className="mt-1 text-sm text-muted">{status === 'pending' ? 'New and edited reviews appear here for approval.' : 'Try another tab or hotel.'}</p>
+              <p className="mt-1 text-sm text-muted">{status === 'pending' ? 'New and edited reviews appear here for approval.' : 'Try another tab or property.'}</p>
             </Card>
           ) : (
             <ul className="space-y-4">
@@ -168,7 +168,7 @@ function ModerateModal({ review, to, onClose }: { review: StaffReview; to: Revie
   const save = useMutation({
     mutationFn: () => reviewsApi.moderate(review.id, to, note),
     onSuccess: () => {
-      toast.success(to === 'approved' ? 'Published on the hotel page' : to === 'hidden' ? 'Review hidden' : 'Moved back to waiting')
+      toast.success(to === 'approved' ? 'Published on the property page' : to === 'hidden' ? 'Review hidden' : 'Moved back to waiting')
       void Promise.all([qc.invalidateQueries({ queryKey: staffReviewsKey }), qc.invalidateQueries({ queryKey: ['public'] })])
       onClose()
     },
@@ -180,7 +180,7 @@ function ModerateModal({ review, to, onClose }: { review: StaffReview; to: Revie
       <p className="text-sm text-muted">
         {to === 'approved' ? `It will appear on ${review.hotel.name}'s page and count towards its rating.`
           : to === 'hidden' ? `It stays off ${review.hotel.name}'s page. The guest still sees it, with your note.`
-          : 'It leaves the hotel page until someone publishes it.'}
+          : 'It leaves the property page until someone publishes it.'}
       </p>
       <div className="mt-4">
         <Field label="Note to the guest (optional)" hint={`${note.length}/${NOTE_MAX}`}>

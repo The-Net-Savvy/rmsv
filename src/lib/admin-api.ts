@@ -14,6 +14,7 @@ import { demoNotifyGuest, demoNotifyStaff, stayLabel } from './demo-notification
 import { logDemoEmail } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { publicApi } from './public-api'
+import { PLAN_LIMITS, PLAN_NAME } from './plans'
 import { isSupabaseConfigured } from './supabase'
 import type {
   AdminRoom, BookingDetail, ContentRoomType, DeskBookingInput, DeskPaymentMethod, Guest, GuestPatch, LedgerEntry, Room, RoomBlock,
@@ -98,6 +99,18 @@ function demoDetail(id: string): BookingDetail {
   }
 }
 
+/** As app.limit_units: a shortlet plan covers so many switched-on units. */
+function demoUnitPlace(organizationId: string | undefined) {
+  const org = staffAuth.user?.role === 'main_admin' ? undefined : staffAuth.user?.organizations?.find((o) => o.id === organizationId)
+  const plan = org?.subscription === 'active' && org.plan && org.plan !== 'enterprise' ? org.plan : null
+  const limit = plan ? PLAN_LIMITS[plan].units : undefined
+  if (!plan || limit === undefined) return
+  const places = new Set(demoCatalog().hotels.filter((h) => h.organizationId === organizationId).flatMap((h) => h.locations))
+  if (localDb.load().rooms.filter((r) => places.has(r.location) && r.isActive !== false).length >= limit) {
+    throw problem(409, `The ${PLAN_NAME[plan]} plan covers ${limit} unit${limit === 1 ? '' : 's'}: choose a bigger plan on Billing to add more`)
+  }
+}
+
 function checkDeskStay(input: DeskBookingInput) {
   if (!input.checkIn || !input.checkOut || input.checkOut <= input.checkIn) throw problem(400, 'Check-out must be after check-in')
   if (input.checkIn < todayISO()) throw problem(400, "Check-in can't be in the past")
@@ -148,11 +161,11 @@ const localAdmin: AdminOpsApi = {
     const stay = stayLabel(booking.checkIn, booking.checkOut)
     const ev = { kind: 'booking_confirmed' as const, hotelId: hotel?.id ?? null, bookingReference: reference, source: 'db:bookings.confirmed', dedupeKey: `booking_confirmed:${booking.id}` }
     demoNotifyStaff({ ...ev, title: 'New booking', link: '/dashboard/bookings',
-      body: `${guest.fullName} booked 1 room at ${hotel?.name ?? room.location}, ${stay} (${reference}, pay at the hotel).` })
+      body: `${guest.fullName} booked 1 room at ${hotel?.name ?? room.location}, ${stay} (${reference}, pay at the property).` })
     if (input.userId) demoNotifyGuest(input.userId, { ...ev, title: 'Booking confirmed', body: `${hotel?.name ?? room.location}, ${stay} (${reference}).`, link: '/account/bookings' })
     logDemoEmail(email, `Booking confirmed: ${reference} at ${hotel?.name ?? room.location}`, [
       `Hi ${guest.fullName},`, `Your stay at ${hotel?.name ?? room.location} is confirmed.`, `Reference: ${reference}`,
-      `Total ${booking.total} ${booking.currency}, paid at the hotel.`,
+      `Total ${booking.total} ${booking.currency}, paid at the property.`,
     ], { kind: 'booking_confirmed', bookingReference: reference, hotel: { id: hotel?.id ?? '', slug: hotel?.slug ?? '', name: hotel?.name ?? room.location } })
     return latency(demoDetail(booking.id))
   },
@@ -205,18 +218,20 @@ const localAdmin: AdminOpsApi = {
     return latency(undefined)
   },
 
-  // Demo rooms are room types with one unit each: a new type is a new dashboard room at the hotel.
+  // Demo rooms are room types with one unit each: a new type is a new dashboard room at the property.
   async createRoomType(hotelId, input) {
     const hotel = demoCatalog().hotels.find((h) => h.id === hotelId)
     if (!hotel) throw problem(404, 'Hotel not found')
     const db = localDb.load()
+    demoUnitPlace(hotel.organizationId)
     const used = new Set(db.rooms.filter((r) => hotel.locations.includes(r.location)).map((r) => r.roomNumber))
-    let n = 101
-    while (used.has(String(n))) n++
+    const prefix = hotel.propertyType === 'shortlet' ? 'Unit ' : ''
+    let n = prefix ? 1 : 101
+    while (used.has(`${prefix}${n}`)) n++
     const room: Room = {
       id: uid(), name: input.name.trim(), location: hotel.locations[0] ?? hotel.name, category: 'standard', price: input.basePrice,
       currency: hotel.currency, rating: 0, capacity: input.maxAdults, image: hotel.coverImage ?? '', gallery: [], description: input.description,
-      facilities: [], status: 'available', reopensOn: null, roomNumber: String(n), beds: input.beds, checkInTime: null, checkOutTime: null,
+      facilities: [], status: 'available', reopensOn: null, roomNumber: `${prefix}${n}`, beds: input.beds, bedrooms: input.bedrooms ?? null, bathrooms: input.bathrooms ?? null, checkInTime: null, checkOutTime: null,
       isActive: input.isActive, createdAt: new Date().toISOString(),
     }
     db.rooms.push(room)
@@ -233,6 +248,8 @@ const localAdmin: AdminOpsApi = {
     if (patch.basePrice !== undefined) room.price = patch.basePrice
     if (patch.maxAdults !== undefined) room.capacity = patch.maxAdults
     if (patch.beds !== undefined) room.beds = patch.beds
+    if (patch.bedrooms !== undefined) room.bedrooms = patch.bedrooms
+    if (patch.bathrooms !== undefined) room.bathrooms = patch.bathrooms
     if (patch.isActive !== undefined) room.isActive = patch.isActive
     room.isSample = false // editing a sample makes it the team's own (as in Postgres)
     localDb.save(db)
@@ -245,8 +262,9 @@ const localAdmin: AdminOpsApi = {
     const source = db.rooms.find((r) => r.id === roomTypeId)
     if (!source) throw problem(404, 'Room type not found')
     if (db.rooms.some((r) => r.location === source.location && r.roomNumber === input.roomNumber.trim())) {
-      throw problem(409, `This hotel already has a room ${input.roomNumber.trim()}`)
+      throw problem(409, `This property already has ${input.roomNumber.trim()}`)
     }
+    demoUnitPlace(demoHotelOf(source)?.organizationId)
     const room: Room = { ...structuredClone(source), id: uid(), roomNumber: input.roomNumber.trim(), floor: input.floor, status: 'available', reopensOn: null, createdAt: new Date().toISOString() }
     db.rooms.push(room)
     localDb.save(db)
@@ -260,10 +278,11 @@ const localAdmin: AdminOpsApi = {
     if (patch.roomNumber !== undefined) {
       const n = patch.roomNumber.trim()
       if (!n) throw problem(400, 'The room number cannot be empty')
-      if (db.rooms.some((r) => r.id !== roomId && r.location === room.location && r.roomNumber === n)) throw problem(409, `This hotel already has a room ${n}`)
+      if (db.rooms.some((r) => r.id !== roomId && r.location === room.location && r.roomNumber === n)) throw problem(409, `This property already has ${n}`)
       room.roomNumber = n
     }
     if (patch.floor !== undefined) room.floor = patch.floor
+    if (patch.isActive && room.isActive === false) demoUnitPlace(demoHotelOf(room)?.organizationId)
     if (patch.isActive !== undefined) room.isActive = patch.isActive
     localDb.save(db)
     return latency(room)
@@ -286,7 +305,7 @@ const localAdmin: AdminOpsApi = {
 
 const demoRoomType = (r: Room): ContentRoomType => ({
   id: r.id, name: r.name, basePrice: r.price, roomCount: 1, images: [...r.gallery], photos: [], description: r.description,
-  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, isActive: r.isActive !== false, isSample: !!r.isSample,
+  maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, bedrooms: r.bedrooms ?? null, bathrooms: r.bathrooms ?? null, isActive: r.isActive !== false, isSample: !!r.isSample,
 })
 
 /* ---------------------------------------------------------------- supabase (via the Edge Function) */

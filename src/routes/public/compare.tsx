@@ -9,6 +9,7 @@ import { ApiRequestError } from '../../lib/http'
 import { COMPARE_MAX, useCompare } from '../../lib/compare'
 import { roomTypeQuery } from '../../lib/public-queries'
 import type { RoomTypePage } from '../../lib/types'
+import { layoutLabel } from '../../lib/property-types'
 import { money } from '../../lib/utils'
 import { useDocumentTitle, useSite } from '../../lib/site'
 import { sleeps } from '../../components/public/RoomType'
@@ -97,9 +98,10 @@ export function ComparePage() {
                 </span>
               ))}
               {row('Sleeps', (r) => sleeps(r))}
+              {row('Bedrooms and bathrooms', (r) => layoutLabel(r) || '—')}
               {row('Beds', (r) => r.beds ?? '—')}
               {row('Size', (r) => (r.sizeSqm ? `${r.sizeSqm} m²` : '—'))}
-              {row('Hotel class', (r) => (r.hotel.starRating ? <span className="text-warning">{'★'.repeat(r.hotel.starRating)}</span> : '—'))}
+              {row('Star rating', (r) => (r.hotel.starRating ? <span className="text-warning">{'★'.repeat(r.hotel.starRating)}</span> : '—'))}
               {row('Check-in / out', (r) => (r.hotel.settings ? `${r.hotel.settings.checkInTime.slice(0, 5)} / ${r.hotel.settings.checkOutTime.slice(0, 5)}` : '—'))}
               {allAmenities.map((a) => row(a.name, (r) => (r.amenities.some((x) => x.code === a.code)
                 ? <Check className="size-4 text-success" aria-label="Yes" />

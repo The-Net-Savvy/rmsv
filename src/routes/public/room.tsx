@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useQuery, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate } from '@tanstack/react-router'
-import { ArrowLeft, BedDouble, Check, Clock, Maximize2, Users } from 'lucide-react'
+import { ArrowLeft, BedDouble, Check, Clock, DoorOpen, Maximize2, Users } from 'lucide-react'
 import { Button, Card } from '../../components/ui'
 import { Breadcrumb, ImageSlider } from '../../components/shared'
 import { AvailabilityBadge, CompareToggle, RoomRating, sleeps } from '../../components/public/RoomType'
@@ -11,6 +11,7 @@ import { holdMinutesQuery, publicHotelQuery, roomCalendarQuery, roomTypeQuery } 
 import { announceReleased, holdApi, rememberHold } from '../../lib/hold'
 import { ApiRequestError } from '../../lib/http'
 import { DEFAULT_PARTY, stayFromSearch, staySearch, stayProblem } from '../../lib/search'
+import { layoutLabel } from '../../lib/property-types'
 import { addDays, fmtDate, fmtTime, money, toISO } from '../../lib/utils'
 import { usePropertySite } from '../../lib/property-site'
 import { PrivateNotice } from '../../components/public/PrivateNotice'
@@ -116,6 +117,7 @@ export function RoomPage() {
           <Card className="space-y-4 p-6">
             <ul className="flex flex-wrap gap-x-6 gap-y-2 text-sm text-text">
               <li className="flex items-center gap-2"><Users className="size-4 text-primary" /> {sleeps(room)}</li>
+              {layoutLabel(room) && <li className="flex items-center gap-2"><DoorOpen className="size-4 text-primary" /> {layoutLabel(room)}</li>}
               {room.beds && <li className="flex items-center gap-2"><BedDouble className="size-4 text-primary" /> {room.beds}</li>}
               {room.sizeSqm && <li className="flex items-center gap-2"><Maximize2 className="size-4 text-primary" /> {room.sizeSqm} m²</li>}
               {room.hotel.settings && <li className="flex items-center gap-2"><Clock className="size-4 text-primary" /> Check-in {fmtTime(room.hotel.settings.checkInTime)} · out {fmtTime(room.hotel.settings.checkOutTime)}</li>}
@@ -137,7 +139,7 @@ export function RoomPage() {
               onChange={(d) => { setDates(d); if (d.checkIn && d.checkOut) apply(d) }} />
             {/* Done (or a click outside) recalculates the price at once: no separate "Update price" step. */}
             <GuestPicker party={party} maxRooms={maxRooms}
-              roomsHint={dates.checkIn && dates.checkOut ? `${maxRooms} room${maxRooms === 1 ? '' : 's'} free for these dates` : `This hotel has ${maxRooms} room${maxRooms === 1 ? '' : 's'} of this type`} onChange={(p) => { setParty(p); setProblem(null) }}
+              roomsHint={dates.checkIn && dates.checkOut ? `${maxRooms} room${maxRooms === 1 ? '' : 's'} free for these dates` : `There ${maxRooms === 1 ? 'is 1' : `are ${maxRooms}`} of this type`} onChange={(p) => { setParty(p); setProblem(null) }}
               onDone={(p) => { if (dates.checkIn && dates.checkOut) apply(dates, p) }} />
             {calendarFailed && <p className="text-xs text-warning">We couldn't load which nights are sold out; availability is still checked for the dates you pick.</p>}
             {!dates.checkIn && !calendarFailed && <p className="text-xs text-subtle">Greyed-out nights have no room of this type free.</p>}

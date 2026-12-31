@@ -211,7 +211,7 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
                   and this page updates by itself.</>
               : <>{b.hotel.name} will call you{b.guest.phone && <> on <span className="font-semibold text-text">{b.guest.phone}</span></>} to confirm. Please keep your phone close.</>}
           </p>
-          {b.confirmBy && <p className="text-sm text-muted">If the hotel can't confirm by <span className="font-semibold text-text">{fmtLocal(b.confirmBy)}</span>, the room{b.rooms > 1 ? 's are' : ' is'} released.</p>}
+          {b.confirmBy && <p className="text-sm text-muted">If the property can't confirm by <span className="font-semibold text-text">{fmtLocal(b.confirmBy)}</span>, the room{b.rooms > 1 ? 's are' : ' is'} released.</p>}
           <p className="text-sm text-muted">
             {b.references.length > 1 ? 'References' : 'Reference'}{' '}
             <span className="font-mono text-base font-bold text-strong">{b.references.join(', ')}</span>
@@ -223,7 +223,7 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
               ? <a href={telHref(phone)} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-white hover:bg-primary-hover">
                   <Phone className="size-4" /> Call to confirm · {phone}
                 </a>
-              : <p className="text-sm text-muted">The hotel's phone number is in your booking email.</p>}
+              : <p className="text-sm text-muted">The property's phone number is in your booking email.</p>}
           </div>}
         </Card>
       ) : (
@@ -302,7 +302,7 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
                   ? b.paymentMethod === 'bank_transfer'
                     ? <><span className="font-semibold text-success">Paid by bank transfer</span>: {moneyExact(b.total, b.currency)} received by {b.hotel.name}. Your receipt is in your email.</>
                     : b.paymentMethod === 'pay_at_hotel'
-                      ? <><span className="font-semibold text-success">Paid at the hotel</span>: {moneyExact(b.total, b.currency)}. Nothing more to pay for the room.</>
+                      ? <><span className="font-semibold text-success">Paid at the property</span>: {moneyExact(b.total, b.currency)}. Nothing more to pay for the room.</>
                       : <><span className="font-semibold text-success">Paid online</span>: {moneyExact(b.total, b.currency)} charged by card. Nothing more to pay for the room.</>
                   : b.paymentStatus === 'refunded' ? <><span className="font-semibold text-text">Refunded</span>: the payment was returned to your card.</>
                   : b.paymentStatus === 'partially_refunded' ? <><span className="font-semibold text-text">Partly refunded</span>: see the refund below.</>
@@ -312,7 +312,7 @@ function Confirmation({ booking: b, email, manageToken }: { booking: BookingConf
                       ? <><span className="font-semibold text-text">Bank transfer</span>: send {moneyExact(b.total, b.currency)} to the account below, with your reference.</>
                       : <><span className="font-semibold text-text">Bank transfer</span>: {moneyExact(b.total, b.currency)} to {b.hotel.name}.</>
                   : b.paymentMethod === 'pay_at_hotel'
-                    ? <><span className="font-semibold text-text">Pay at the hotel</span>: nothing has been charged. You pay {b.hotel.name} in {b.currency} during your stay.</>
+                    ? <><span className="font-semibold text-text">Pay at the property</span>: nothing has been charged. You pay {b.hotel.name} in {b.currency} during your stay.</>
                     : 'Not paid yet.'}
               </p>
             </div>
@@ -389,7 +389,7 @@ export function CancelCard({ booking: b, email, manageToken, inline, onCancelled
   return frame(
     <>
       {!inline && <h2 className="text-lg font-semibold text-strong">Need to cancel?</h2>}
-      <p className="text-sm text-muted">{b.status === 'pending' ? 'Plans changed? Cancel so the hotel can offer the room to someone else.' : windowText} {outcome}</p>
+      <p className="text-sm text-muted">{b.status === 'pending' ? 'Plans changed? Cancel so the property can offer the room to someone else.' : windowText} {outcome}</p>
       {problem && !open && <div role="alert"><ErrorNote>{problem}</ErrorNote></div>}
       <Button variant="outline" size={inline ? 'sm' : 'md'} onClick={() => { setProblem(null); setOpen(true) }}><XCircle className="size-4" /> Cancel booking</Button>
       <Modal open={open} onClose={() => !busy && setOpen(false)} title={`Cancel ${b.references.length > 1 ? `all ${b.references.length} rooms of ` : ''}${b.reference}?`}>
@@ -407,7 +407,7 @@ export function CancelCard({ booking: b, email, manageToken, inline, onCancelled
   )
 }
 
-const REFUND_STATUS = { pending: 'queued', processing: 'on its way', processed: 'refunded', failed: 'delayed: the hotel will retry' } as const
+const REFUND_STATUS = { pending: 'queued', processing: 'on its way', processed: 'refunded', failed: 'delayed: the property will retry' } as const
 
 function Refunds({ booking: b }: { booking: BookingConfirmation }) {
   return (

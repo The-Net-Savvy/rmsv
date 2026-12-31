@@ -131,6 +131,14 @@ Grants: **anon**: SELECT · **authenticated**: DELETE, SELECT
 
 Grants: **authenticated**: SELECT
 
+## custom_domains
+
+| Policy | Command | Roles |
+| --- | --- | --- |
+| staff see their properties' own domain | SELECT | authenticated |
+
+Grants: **authenticated**: SELECT
+
 ## demo_requests
 
 | Policy | Command | Roles |

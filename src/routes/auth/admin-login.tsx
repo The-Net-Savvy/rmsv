@@ -13,7 +13,7 @@ function readConfirmation(): { error: string | null } {
 }
 import { Link, getRouteApi, useNavigate } from '@tanstack/react-router'
 import type { ReactNode } from 'react'
-import { ArrowRight, MailCheck, ShieldCheck, Sparkles } from 'lucide-react'
+import { ArrowRight, KeyRound, MailCheck, ShieldCheck, Sparkles } from 'lucide-react'
 import { Button, ErrorNote, Field, Input, Logo, ThemeToggle } from '../../components/ui'
 import { hrefOn, site } from '../../lib/tenant'
 import { useStaffAuth } from '../../lib/auth'
@@ -28,11 +28,11 @@ export function AdminLoginPage() {
   const navigate = useNavigate()
   const { verified, moved } = route.useSearch()
   const [confirmation] = useState(() => (verified ? readConfirmation() : { error: null }))
-  const { login, loginDemo } = useStaffAuth()
+  const { login, loginDemo, loginDemoHost } = useStaffAuth()
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
-  const [busy, setBusy] = useState<'form' | 'demo' | null>(null)
+  const [busy, setBusy] = useState<'form' | 'demo' | 'host' | null>(null)
 
   const [resending, setResending] = useState(false)
   async function resend() {
@@ -46,7 +46,7 @@ export function AdminLoginPage() {
     else toast.success(`A new confirmation link is on its way to ${email.trim()}.`)
   }
 
-  async function run(kind: 'form' | 'demo', fn: () => Promise<unknown>) {
+  async function run(kind: 'form' | 'demo' | 'host', fn: () => Promise<unknown>) {
     setError(null); setBusy(kind)
     try {
       await fn()
@@ -73,7 +73,7 @@ export function AdminLoginPage() {
       )}
       {moved && (
         <p role="status" className="mb-4 flex items-start gap-2 rounded-xl bg-primary-soft p-3 text-sm text-strong">
-          <ArrowRight className="mt-0.5 size-4 shrink-0 text-primary" /> Hotel teams sign in here. Sign in again to open your dashboard.
+          <ArrowRight className="mt-0.5 size-4 shrink-0 text-primary" /> Property teams sign in here. Sign in again to open your dashboard.
         </p>
       )}
       {verified && !confirmation.error && (
@@ -88,12 +88,17 @@ export function AdminLoginPage() {
         <p className="mt-3 text-center text-xs text-subtle">
           Signs you in as <span className="font-medium text-muted">{DEMO_STAFF.email}</span>, no password needed.
         </p>
+        {!isSupabaseConfigured && (
+          <Button variant="outline" size="lg" className="mt-3 w-full" onClick={() => run('host', loginDemoHost)} loading={busy === 'host'} disabled={!!busy}>
+            <KeyRound className="size-5" /> Continue as a demo shortlet host
+          </Button>
+        )}
         <Divider>or use your staff email</Divider>
       </>}
 
       <form onSubmit={(e: FormEvent) => { e.preventDefault(); run('form', () => login(email, password)) }} className="space-y-4">
         <Field label={platform ? 'Email' : 'Work email'}>
-          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={platform ? 'you@example.com' : 'you@hotel.com'} autoComplete="username" />
+          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder={platform ? 'you@example.com' : 'you@yourproperty.com'} autoComplete="username" />
         </Field>
         <Field label="Password">
           <Input type="password" required minLength={6} value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your password" autoComplete="current-password" />
@@ -110,7 +115,7 @@ export function AdminLoginPage() {
         <p className="text-center text-xs text-subtle">
           {!isSupabaseConfigured ? 'Demo mode: any email and password open the dashboard as a manager.'
             : platform ? 'Locked out? Another super admin, or the Supabase dashboard (Authentication → Users), can reset your password.'
-            : 'Team members are added by their hotel’s owner. Forgot your password? Ask your owner or main admin to reset it.'}
+            : 'Team members are added by the property’s owner. Forgot your password? Ask your owner or main admin to reset it.'}
         </p>
       </form>
     </Shell>
@@ -123,9 +128,9 @@ function StaffShell({ children }: { children: ReactNode }) {
     <AuthShell
       variant="staff"
       title="Staff sign-in"
-      subtitle="Manage rooms, bookings and guests across your hotels."
+      subtitle="Manage bookings, guests and prices across your properties."
       footer={<div className="space-y-1">
-        <p>Own a hotel? <Link to="/signup" className="font-semibold text-primary hover:underline">List your property</Link></p>
+        <p>Own a hotel or shortlet? <Link to="/signup" className="font-semibold text-primary hover:underline">List your property</Link></p>
         {site.guestArea && <p>Looking to book a stay? <Link to="/login" search={{}} className="font-semibold text-primary hover:underline">Guest sign-in</Link></p>}
       </div>}
     >
@@ -147,10 +152,10 @@ function PlatformShell({ children }: { children: ReactNode }) {
           <ShieldCheck className="size-7" />
         </div>
         <h1 className="mt-5 text-center text-2xl font-bold tracking-tight text-strong">Roomsville platform</h1>
-        <p className="mt-2 text-center text-sm text-muted">Super admins only. Hotel staff sign in on the hotel dashboard.</p>
+        <p className="mt-2 text-center text-sm text-muted">Super admins only. Property teams sign in on their own dashboard.</p>
         <div className="mt-8 rounded-[28px] border border-border bg-surface p-6 shadow-card">{children}</div>
         <p className="mt-5 text-center text-sm text-muted">
-          Hotel staff? <a href={hrefOn('app', '/admin/login')} className="font-semibold text-primary hover:underline">Go to the hotel dashboard</a>
+          Work at a property? <a href={hrefOn('app', '/admin/login')} className="font-semibold text-primary hover:underline">Go to the property dashboard</a>
         </p>
       </main>
     </div>

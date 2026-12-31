@@ -50,7 +50,7 @@ export function DeleteProfilePage() {
               <li key={t} className="flex gap-2 text-text"><X className="mt-0.5 size-4 shrink-0 text-danger" /> {t} are deleted.</li>
             ))}
             <li className="flex gap-2 text-text"><Check className="mt-0.5 size-4 shrink-0 text-success" />
-              Past bookings stay with the hotels (they keep the name and email on each booking for their records), but they're no longer linked to an account.</li>
+              Past bookings stay with the properties (they keep the name and email on each booking for their records), but they're no longer linked to an account.</li>
             <li className="flex gap-2 text-text"><Check className="mt-0.5 size-4 shrink-0 text-success" />
               Refunds already on their way still reach your card.</li>
           </ul>

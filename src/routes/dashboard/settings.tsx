@@ -25,7 +25,7 @@ export function SettingsPage() {
         eyebrow="Settings"
         title="How Roomsville"
         accent="works for everyone."
-        subtitle="Platform-wide settings. Each hotel still chooses its own payment options and policies on its hotel page."
+        subtitle="Platform-wide settings. Each property still chooses its own payment options and policies on its hotel page."
         overlap
       />
       <BannerBar><p className="px-3 py-2 text-sm text-muted">Changes apply straight away, on the public site too.</p></BannerBar>
@@ -70,12 +70,12 @@ function SettingsForms({ settings }: { settings: PlatformSettings }) {
         <Switch
           label="Offer Pay now (online payment)"
           hint={settings.onlinePayments === 'on'
-            ? 'Guests can pay by card at checkout, at hotels that accept it.'
-            : 'Off: every new booking is pay at the hotel. Payments already started still complete.'}
+            ? 'Guests can pay by card at checkout, at properties that accept it.'
+            : 'Off: every new booking is pay at the property. Payments already started still complete.'}
           checked={settings.onlinePayments === 'on'}
           disabled={ro || save.isPending}
           onChange={(on) => save.mutate({ onlinePayments: on ? 'on' : 'off' }, {
-            onSuccess: () => toast.success(on ? 'Pay now is back on' : 'Pay now is off for every hotel'),
+            onSuccess: () => toast.success(on ? 'Pay now is back on' : 'Pay now is off for every property'),
             onError: (err) => toast.fromError(err, 'Could not change online payments'),
           })}
         />
@@ -95,15 +95,15 @@ function SettingsForms({ settings }: { settings: PlatformSettings }) {
       <Card className="space-y-4 p-6">
         <h2 className="flex items-center gap-2 font-semibold text-strong"><Store className="size-5 text-primary" /> Hotel sign-ups</h2>
         <Switch
-          label="Let hotel owners sign up"
+          label="Let owners sign up"
           hint={settings.ownerSignup === 'on'
             ? 'Anyone can create an owner account with a new property at /signup. It stays pending until you approve it.'
-            : 'Off: /signup is closed and the server refuses new owner accounts. Use this for a single hotel group\'s own site.'}
+            : 'Off: /signup is closed and the server refuses new owner accounts. Use this for one group\'s own site.'}
           checked={settings.ownerSignup === 'on'}
           disabled={ro || save.isPending}
           onChange={(on) => save.mutate({ ownerSignup: on ? 'on' : 'off' }, {
             onSuccess: () => toast.success(on ? 'Hotel sign-ups are open' : 'Hotel sign-ups are closed'),
-            onError: (err) => toast.fromError(err, 'Could not change hotel sign-ups'),
+            onError: (err) => toast.fromError(err, 'Could not change sign-ups'),
           })}
         />
       </Card>

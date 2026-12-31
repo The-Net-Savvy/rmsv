@@ -6,14 +6,14 @@
 import { useState } from 'react'
 import { queryOptions, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { Check, CreditCard, Lock, Receipt, ShieldCheck } from 'lucide-react'
+import { Check, CreditCard, Info, Lock, Receipt, ShieldCheck } from 'lucide-react'
 import { Button, Card, Modal } from '../../components/ui'
 import { ToneBadge, type StatusTone } from '../../components/shared'
-import { BILLING_MONTHS, billingApi, PLAN_PROPERTY_LIMIT, type PaymentOutcome } from '../../lib/billing-api'
+import { BILLING_MONTHS, billingApi, planProblem, type PaymentOutcome } from '../../lib/billing-api'
 import { staffAuth, useStaffAuth } from '../../lib/auth'
 import { ApiRequestError } from '../../lib/http'
 import { openPaystack } from '../../lib/paystack'
-import { PLANS } from '../../lib/plans'
+import { PLAN_LIMITS, PLAN_NAME, planHas, plansFor } from '../../lib/plans'
 import { toast } from '../../lib/toast'
 import type { BillingOrganization, PaidPlan, SubscriptionPaymentStart } from '../../lib/types'
 import { cn, money, moneyExact } from '../../lib/utils'
@@ -22,7 +22,7 @@ export const billingQuery = () => queryOptions({ queryKey: ['billing'], queryFn:
 
 const DAY = 86_400_000
 const day = (iso: string | number) => new Date(iso).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' })
-const planName = (p: string | null) => PLANS.find((x) => x.id === p)?.name ?? 'No plan'
+const planName = (p: BillingOrganization['plan']) => (p ? PLAN_NAME[p] : 'No plan')
 const addMonths = (ms: number, months: number) => { const d = new Date(ms); d.setUTCMonth(d.getUTCMonth() + months); return d.getTime() }
 
 /** Where the organization stands, in one badge and one sentence. */
@@ -55,7 +55,7 @@ function estimateEnd(o: BillingOrganization, plan: PaidPlan, months: number): nu
   const until = o.paidUntil ? Date.parse(o.paidUntil) : null
   let start = now
   if (o.subscription === 'active' && until && until > now) {
-    const oldPrice = o.plan === 'starter' || o.plan === 'group' ? prices[o.plan] : undefined
+    const oldPrice = o.plan && o.plan !== 'enterprise' ? prices[o.plan] : undefined
     start = o.plan === plan ? until : now + (oldPrice && prices[plan] ? (until - now) * (oldPrice / prices[plan]!) : 0)
   } else if (o.subscription === 'trial' && o.trialEndsAt && Date.parse(o.trialEndsAt) > now) {
     start = Date.parse(o.trialEndsAt)
@@ -86,15 +86,18 @@ export function BillingPage() {
 
 function OrganizationBilling({ org, several, online }: { org: BillingOrganization; several: boolean; online: 'paystack' | 'simulated' | null }) {
   const qc = useQueryClient()
-  const current: PaidPlan = org.plan === 'group' ? 'group' : 'starter'
-  const [plan, setPlan] = useState<PaidPlan>(org.properties > PLAN_PROPERTY_LIMIT.starter ? 'group' : current)
+  const family = plansFor(org.plans === 'shortlet' ? 'shortlet' : 'hotel').filter((p) => p.id !== 'enterprise')
+  const fits = family.filter((p) => !planProblem(p.id as PaidPlan, org))
+  // Their plan if it still fits; else the popular one if it does, or the smallest that does.
+  const [plan, setPlan] = useState<PaidPlan>(() => (fits.find((p) => p.id === org.plan) ?? (org.plans === 'shortlet' ? fits.find((p) => p.popular) : undefined) ?? fits[0] ?? family.at(-1)!).id as PaidPlan)
   const [months, setMonths] = useState<number>(1)
   const [paying, setPaying] = useState(false)
   const [simulated, setSimulated] = useState<SubscriptionPaymentStart | null>(null)
   const [problem, setProblem] = useState<string | null>(null)
   const s = standing(org)
   const price = org.prices?.[plan]
-  const canPayOnline = !!org.prices && !!online && org.plan !== 'enterprise'
+  const closesSite = !planHas(plan, 'website')
+  const canPayOnline = !planProblem(plan, org) && !!org.prices && !!online && org.plan !== 'enterprise'
 
   async function settle(start: SubscriptionPaymentStart, outcome?: PaymentOutcome) {
     try {
@@ -143,7 +146,7 @@ function OrganizationBilling({ org, several, online }: { org: BillingOrganizatio
         <div className="min-w-0 flex-1 space-y-1">
           <ToneBadge tone={s.tone}>{s.badge}</ToneBadge>
           <p className="text-sm text-text">{s.text}</p>
-          <p className="text-xs text-subtle">{org.properties} propert{org.properties === 1 ? 'y' : 'ies'} in {org.name}</p>
+          <p className="text-xs text-subtle">{org.properties} propert{org.properties === 1 ? 'y' : 'ies'}{org.plans === 'shortlet' && <> · {org.units ?? 0} unit{org.units === 1 ? '' : 's'} · {org.team ?? 0} team member{org.team === 1 ? '' : 's'}</>} in {org.name}</p>
         </div>
       </Card>
 
@@ -159,13 +162,14 @@ function OrganizationBilling({ org, several, online }: { org: BillingOrganizatio
         <Card className="space-y-5 p-5 sm:p-6">
           <div>
             <h3 className="font-semibold text-strong">Choose your plan</h3>
-            <div role="radiogroup" aria-label="Plan" className="mt-3 grid gap-3 sm:grid-cols-3">
-              {(['starter', 'group'] as const).map((id) => {
-                const info = PLANS.find((p) => p.id === id)!
-                const tooSmall = org.properties > PLAN_PROPERTY_LIMIT[id]
+            <div role="radiogroup" aria-label="Plan" className={cn('mt-3 grid gap-3', family.length > 2 ? 'sm:grid-cols-2 lg:grid-cols-4' : 'sm:grid-cols-3')}>
+              {family.map((info) => {
+                const id = info.id as PaidPlan
+                const limit = PLAN_LIMITS[id]
+                const tooSmall = planProblem(id, org)
                 const on = plan === id
                 return (
-                  <button key={id} type="button" role="radio" aria-checked={on} disabled={tooSmall} onClick={() => setPlan(id)}
+                  <button key={id} type="button" role="radio" aria-checked={on} disabled={!!tooSmall} onClick={() => setPlan(id)}
                     className={cn('flex flex-col rounded-2xl border p-4 text-left transition disabled:cursor-not-allowed disabled:opacity-50',
                       on ? 'border-primary bg-primary-tint ring-2 ring-primary/30' : 'border-border hover:border-border-strong')}>
                     <span className="flex items-center justify-between gap-2">
@@ -173,15 +177,16 @@ function OrganizationBilling({ org, several, online }: { org: BillingOrganizatio
                       {on && <Check className="size-4 text-primary" />}
                     </span>
                     <span className="mt-1 text-xl font-bold text-strong">{money(org.prices?.[id] ?? 0, org.currency ?? 'NGN')}<span className="text-sm font-medium text-muted"> / month</span></span>
-                    <span className="mt-1 text-xs text-muted">{PLAN_PROPERTY_LIMIT[id] === 1 ? '1 property' : `Up to ${PLAN_PROPERTY_LIMIT[id]} properties`} · {info.kind}</span>
+                    <span className="mt-1 text-xs text-muted">{[limit.properties === 1 ? '1 property' : `Up to ${limit.properties} properties`, limit.units && (limit.units === 1 ? '1 unit' : `${limit.units} units`),
+                      limit.team === 0 ? 'just you' : limit.team && `${limit.team} team members`].filter(Boolean).join(', ')} · {info.kind}</span>
                     {org.plan === id && org.subscription === 'active' && <span className="mt-2 text-xs font-semibold text-success">Your plan</span>}
-                    {tooSmall && <span className="mt-2 text-xs font-medium text-warning">You have {org.properties} properties</span>}
+                    {tooSmall && <span className="mt-2 text-xs font-medium text-warning">{tooSmall}</span>}
                   </button>
                 )
               })}
               <div className="flex flex-col rounded-2xl border border-dashed border-border p-4">
                 <span className="font-semibold text-strong">Enterprise</span>
-                <span className="mt-1 text-sm text-muted">A booking engine and site built for your group, at a price we agree.</span>
+                <span className="mt-1 text-sm text-muted">{org.plans === 'shortlet' ? 'For larger portfolios, at a price we agree.' : 'A booking engine and site built for your group, at a price we agree.'}</span>
                 <Link to="/dashboard/demo" className="mt-auto pt-3 text-sm font-semibold text-primary hover:underline">Talk to us</Link>
               </div>
             </div>
@@ -200,6 +205,12 @@ function OrganizationBilling({ org, several, online }: { org: BillingOrganizatio
             </div>
           </div>
 
+          {closesSite && (
+            <p className="flex items-start gap-2 rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">
+              <Info className="mt-0.5 size-4 shrink-0" />
+              <span>Basic has no website of its own, calendar sync or analytics. Once you pay, your own address stops being a website and takes guests to your page on the Roomsville marketplace instead. Bookings carry on as before.</span>
+            </p>
+          )}
           {price !== undefined && (
             <div className="flex flex-col gap-4 rounded-2xl bg-surface-2 p-4 sm:flex-row sm:items-center">
               <dl className="flex-1 space-y-1 text-sm">

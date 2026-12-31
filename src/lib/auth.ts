@@ -10,7 +10,7 @@ import { useSyncExternalStore } from 'react'
 import type { Session, SupabaseClient } from '@supabase/supabase-js'
 import { keysToSnake } from './case'
 import { ApiRequestError, fetchAPI } from './http'
-import { DEMO_GUEST, DEMO_STAFF, isSupabaseConfigured, supabase, supabaseStaff, supabaseUrl, anonKey } from './supabase'
+import { DEMO_GUEST, DEMO_HOST, DEMO_STAFF, isSupabaseConfigured, supabase, supabaseStaff, supabaseUrl, anonKey } from './supabase'
 import { theme } from './theme'
 import { toast } from './toast'
 import { hrefOn, site } from './tenant'
@@ -313,6 +313,26 @@ function createSessionStore(audience: Audience, sb: SupabaseClient | null) {
       }, true)
     },
 
+    /** Demo mode only: a shortlet host, who sees their own units and nothing else. */
+    async loginDemoHost() {
+      if (sb) throw new Error('The demo host exists in demo mode only.')
+      const user: SessionUser = {
+        id: `local-${DEMO_HOST.email}`, email: DEMO_HOST.email, name: DEMO_HOST.name, role: 'hotel_admin', profile: null, isDemo: true,
+        hotelIds: [...DEMO_HOST.hotelIds], hotelRoles: Object.fromEntries(DEMO_HOST.hotelIds.map((id) => [id, 'owner' as const])),
+        organizations: [{ ...DEMO_HOST.organization, role: 'owner', locked: false, shortlet: true }],
+      }
+      store.set(sessionKey(audience), user)
+      set({ user })
+      return user
+    },
+    /** Demo mode: what GET /me would say after the demo host's organization changed. */
+    demoChange(change: (u: SessionUser) => SessionUser) {
+      if (sb || !state.user) return
+      const user = change(state.user)
+      store.set(sessionKey(audience), user)
+      set({ user })
+    },
+
     async logout() {
       if (sb) {
         const { error } = await sb.auth.signOut({ scope: 'local' })
@@ -539,6 +559,7 @@ export function useStaffAuth() {
     accessToken: s.accessToken,
     login: staffAuth.login,
     loginDemo: staffAuth.loginDemo,
+    loginDemoHost: staffAuth.loginDemoHost,
     logout: staffAuth.logout,
   }
 }

@@ -56,7 +56,7 @@ export function StaffNotificationsPage() {
         eyebrow="Notifications"
         title="Know first,"
         accent="act fast."
-        subtitle="Bookings, payments, refunds and reviews for the hotels you manage, as they happen."
+        subtitle="Bookings, payments, refunds and reviews for the properties you manage, as they happen."
         aside={<BannerStats items={[
           { label: 'Unread', value: unreadCount },
           { label: 'Latest', value: items.length },
@@ -141,8 +141,8 @@ function SettingsGrid() {
     <Card className="overflow-hidden">
       <p className="border-b border-border px-5 py-4 text-sm text-muted">
         {data.canEdit
-          ? 'Choose which events notify each staff member. Hotel admins only ever hear about the hotels they manage.'
-          : 'The main admin chooses which events notify you. You only hear about the hotels you manage.'}
+          ? 'Choose which events notify each staff member. Everyone else only ever hears about the properties they manage.'
+          : 'The main admin chooses which events notify you. You only hear about the properties you manage.'}
       </p>
       <div className="overflow-x-auto">
         <table className="w-full min-w-[720px] text-sm">
@@ -157,7 +157,7 @@ function SettingsGrid() {
               <tr key={s.id} className="border-t border-border">
                 <td className="px-5 py-3">
                   <p className="font-semibold text-strong">{s.fullName || s.email}</p>
-                  <p className="text-xs text-muted">{s.role === 'main_admin' ? 'Main admin · every hotel' : `Hotel admin · ${s.hotels?.map((h) => h.name).join(', ') || 'no hotels yet'}`}</p>
+                  <p className="text-xs text-muted">{s.role === 'main_admin' ? 'Main admin · every property' : `Team · ${s.hotels?.map((h) => h.name).join(', ') || 'no properties yet'}`}</p>
                 </td>
                 {data.kinds.map((k) => (
                   <td key={k} className="px-2 py-3 text-center">

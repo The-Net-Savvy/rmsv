@@ -1,6 +1,6 @@
 import { useQuery, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { ArrowRight, BedDouble, DoorOpen, LogIn, LogOut, Phone, TrendingUp, type LucideIcon } from 'lucide-react'
+import { ArrowRight, BedDouble, CalendarDays, DoorOpen, KeyRound, LogIn, LogOut, Phone, Plus, TrendingUp, type LucideIcon } from 'lucide-react'
 import { RoomRow } from '../../components/RoomCard'
 import { EarningsChart } from '../../components/admin/EarningsChart'
 import { LoadingSpinner } from '../../components/shared/LoadingSpinner'
@@ -13,11 +13,70 @@ import { useStaffPermissions } from '../../lib/permissions'
 import { bookingSearchQuery, deskOverviewQuery, roomsQuery } from '../../lib/queries'
 import { confirmByLabel } from '../../components/admin/CallGuest'
 import { useStatusChange } from '../../components/admin/StatusChange'
-import type { BookingWithRelations } from '../../lib/types'
+import type { BookingWithRelations, DeskOverview } from '../../lib/types'
 import { addDays, cn, fmtRange, money, moneyTotals, parseISO, toISO, todayISO } from '../../lib/utils'
 import { SetupPrompt } from '../../components/admin/SetupPrompt'
+import { UnitBoard } from '../../components/admin/UnitBoard'
+import { UnitPerformanceCard } from '../../components/admin/UnitPerformanceCard'
+import { UpgradeCard } from '../../components/admin/UpgradeCard'
 
+/** A shortlet's day is its units: the calendar comes first, then who arrives and leaves. */
 export function OverviewPage() {
+  return useStaffPermissions().shortlet ? <ShortletOverview /> : <HotelOverview />
+}
+
+function ShortletOverview() {
+  const { user } = useStaffAuth()
+  const can = useStaffPermissions()
+  const { data: rooms } = useSuspenseQuery(roomsQuery())
+  const { data: desk } = useSuspenseQuery(deskOverviewQuery())
+  const units = rooms.filter((r) => r.isActive !== false)
+  const bookable = units.filter((r) => r.status === 'available').length
+  const tonight = desk.occupancy[0]?.rooms ?? 0
+  const nights = desk.occupancy.reduce((s, d) => s + d.rooms, 0)
+  const ahead = bookable ? Math.round((nights / (bookable * desk.occupancy.length)) * 100) : 0
+  const to = todayISO()
+  return (
+    <div className="space-y-6">
+      <SetupPrompt />
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <p className="text-sm font-semibold text-primary">Good {greeting()}, {user?.name?.split(' ')[0] ?? 'there'}</p>
+          <h1 className="mt-1 text-3xl font-bold tracking-tight text-strong">Your units today</h1>
+          <p className="mt-1 text-muted">{desk.arrivals === 0 && desk.departures === 0 ? 'Nobody arrives or leaves today.' : `${desk.arrivals} arriving, ${desk.departures} leaving.`}</p>
+        </div>
+        <Link to="/dashboard/rooms" className="inline-flex h-11 items-center gap-2 rounded-full bg-primary px-5 text-sm font-semibold text-white hover:bg-primary-hover"><Plus className="size-4" /> New booking</Link>
+      </header>
+      <ToConfirm />
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Stat icon={KeyRound} label="Occupied tonight" value={`${tonight} of ${bookable}`} hint={units.length > bookable ? `${units.length - bookable} under maintenance` : 'units'} tone="brand" />
+        <Stat icon={LogIn} label="Arriving today" value={desk.arrivals} hint="hand over the keys" tone="mint" />
+        <Stat icon={LogOut} label="Leaving today" value={desk.departures} hint="then clean the unit" tone="accent" />
+        <Stat icon={CalendarDays} label="Next 14 nights" value={`${ahead}%`} hint="booked with you" tone="violet" />
+      </div>
+      <UnitBoard />
+      <div className="grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-2">
+        <Card className="p-6">
+          <h2 className="text-lg font-semibold text-strong">Check-ins and check-outs</h2>
+          <div className="mt-4 space-y-3">
+            {desk.arrivals + desk.departures === 0 && <p className="rounded-2xl bg-surface-2 p-4 text-sm text-muted">Nothing to do today.</p>}
+            {desk.arriving.map((b) => <DeskRow key={b.id} booking={b} kind="arrival" />)}
+            {desk.departing.map((b) => <DeskRow key={b.id} booking={b} kind="departure" />)}
+            {desk.arrivals + desk.departures > desk.arriving.length + desk.departing.length && (
+              <Link to="/dashboard/bookings" className="flex items-center gap-1.5 text-sm font-medium text-accent">The rest are in Bookings <ArrowRight className="size-4" /></Link>
+            )}
+          </div>
+        </Card>
+        <RecentBookings desk={desk} />
+      </div>
+      {can.canSeeEarnings && (can.has('analytics')
+        ? <UnitPerformanceCard from={toISO(addDays(new Date(), -29))} to={to} top={5} />
+        : <UpgradeCard title="See how each unit is doing" text="Occupancy, average night and earnings, unit by unit." />)}
+    </div>
+  )
+}
+
+function HotelOverview() {
   const { user } = useStaffAuth()
   const can = useStaffPermissions()
   const { data: rooms } = useSuspenseQuery(roomsQuery())
@@ -101,25 +160,7 @@ export function OverviewPage() {
       </div>
 
       <div className="grid grid-cols-[minmax(0,1fr)] gap-6 xl:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
-        <Card className="p-6">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-semibold text-strong">Recent bookings</h2>
-            <Link to="/dashboard/bookings" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
-          </div>
-          <ul className="mt-4 divide-y divide-border">
-            {desk.recent.map((b) => (
-              <li key={b.id} className="flex items-center gap-3 py-3">
-                <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
-                  <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
-                </div>
-                <span className="hidden text-sm font-semibold text-text sm:block">{money(Number(b.total), b.currency ?? 'USD')}</span>
-                <StatusBadge status={b.status} />
-              </li>
-            ))}
-          </ul>
-        </Card>
+        <RecentBookings desk={desk} />
         <div className="space-y-4">
           <div className="flex items-center justify-between">
             <h2 className="text-lg font-semibold text-strong">Top rated</h2>
@@ -136,7 +177,32 @@ export function OverviewPage() {
   )
 }
 
-/** Guests who reserved to pay at the hotel and are waiting for a call; nothing when there are none. */
+function RecentBookings({ desk }: { desk: DeskOverview }) {
+  return (
+    <Card className="p-6">
+      <div className="flex items-center justify-between">
+        <h2 className="text-lg font-semibold text-strong">Recent bookings</h2>
+        <Link to="/dashboard/bookings" className="flex items-center gap-1.5 text-sm font-medium text-accent">View all <ArrowRight className="size-4" /></Link>
+      </div>
+      {desk.recent.length === 0 && <p className="mt-4 rounded-2xl bg-surface-2 p-4 text-sm text-muted">No bookings yet.</p>}
+      <ul className="mt-4 divide-y divide-border">
+        {desk.recent.map((b) => (
+          <li key={b.id} className="flex items-center gap-3 py-3">
+            <Avatar name={b.guest.fullName} className="size-10 rounded-xl" />
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-sm font-medium text-text">{b.guest.fullName}</p>
+              <p className="truncate text-xs text-subtle">{b.room.name} · {fmtRange(b.checkIn, b.checkOut)}</p>
+            </div>
+            <span className="hidden text-sm font-semibold text-text sm:block">{money(Number(b.total), b.currency ?? 'USD')}</span>
+            <StatusBadge status={b.status} />
+          </li>
+        ))}
+      </ul>
+    </Card>
+  )
+}
+
+/** Guests who reserved to pay at the property and are waiting for a call; nothing when there are none. */
 function ToConfirm() {
   const { data } = useQuery(bookingSearchQuery({ filter: 'to_confirm', page: 1, pageSize: 8 }))
   if (!data?.total) return null

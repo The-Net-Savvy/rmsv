@@ -38,7 +38,7 @@ export function WishlistPage({ embedded }: { embedded?: boolean } = {}) {
             ? <h2 className="text-2xl font-bold tracking-tight text-strong">Wishlist</h2>
             : <h1 className="text-3xl font-extrabold tracking-tight text-strong">{heading.title}</h1>}
           <p className="mt-1 text-sm text-muted">
-            {!embedded && heading.subtitle && <>{heading.subtitle} </>}{count} saved hotel{count === 1 ? '' : 's'}
+            {!embedded && heading.subtitle && <>{heading.subtitle} </>}{count} saved propert{count === 1 ? 'y' : 'ies'}
           </p>
         </div>
       </div>
@@ -54,8 +54,8 @@ export function WishlistPage({ embedded }: { embedded?: boolean } = {}) {
       ) : ids.length === 0 || (property && data && !isPlaceholderData && hotels.length === 0) ? (
         <div className="mx-auto max-w-xl py-16 text-center">
           <Heart className="mx-auto size-10 text-primary" />
-          <h2 className="mt-4 text-2xl font-bold text-strong">No saved hotels yet</h2>
-          <p className="mt-2 text-muted">Tap the heart on any hotel to keep it here.</p>
+          <h2 className="mt-4 text-2xl font-bold text-strong">No saved properties yet</h2>
+          <p className="mt-2 text-muted">Tap the heart on any property to keep it here.</p>
           <BrowseLink className="mt-6 inline-block rounded-xl bg-primary px-5 py-2.5 font-semibold text-white hover:bg-primary-hover" />
         </div>
       ) : error ? (
@@ -65,7 +65,7 @@ export function WishlistPage({ embedded }: { embedded?: boolean } = {}) {
       ) : (
         <>
           {!data || isPlaceholderData || property || hotels.length >= ids.length ? null : (
-            <p className="text-sm text-muted">{ids.length - hotels.length} saved hotel{ids.length - hotels.length === 1 ? ' is' : 's are'} no longer listed.</p>
+            <p className="text-sm text-muted">{ids.length - hotels.length} saved propert{ids.length - hotels.length === 1 ? 'y is' : 'ies are'} no longer listed.</p>
           )}
           <div className={embedded ? 'grid gap-6 sm:grid-cols-2' : 'grid gap-6 sm:grid-cols-2 xl:grid-cols-3'}>
             {hotels.map((h) => <HotelCard key={h.id} hotel={h} />)}

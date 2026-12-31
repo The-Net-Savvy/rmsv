@@ -68,7 +68,7 @@ function Detail({ b }: { b: BookingDetail }) {
         <ToneBadge tone={b.paymentStatus === 'paid' ? 'success' : b.paymentStatus === 'refunded' ? 'neutral' : 'warning'}>
           {b.paymentStatus === 'paid' ? 'Paid' : b.paymentStatus === 'refunded' ? 'Refunded' : b.status === 'cancelled' ? 'Nothing paid' : 'To collect'}
         </ToneBadge>
-        <ToneBadge tone="neutral" dot={false}>{b.paymentMethod === 'online' ? 'Paid online' : b.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Pay at the hotel'}</ToneBadge>
+        <ToneBadge tone="neutral" dot={false}>{b.paymentMethod === 'online' ? 'Paid online' : b.paymentMethod === 'bank_transfer' ? 'Bank transfer' : 'Pay at the property'}</ToneBadge>
       </div>
 
       {needsCall(b) && <CallGuest booking={b} className="mt-5" />}

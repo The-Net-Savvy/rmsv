@@ -13,7 +13,7 @@ export interface Crumb {
 }
 
 export function Breadcrumb({ items: all, className }: { items: Crumb[]; className?: string }) {
-  // Where there is no "Hotels" list to go back to (the marketing site, a one-hotel property site), it is left out.
+  // Where there is no list to go back to (a one-property site), it is left out.
   // A hotel's own page (/hotels/<slug>) stays: on its property site that is the home page.
   const property = usePropertySite()
   const items = site.catalogue || property?.several ? all : all.filter((c) => c.to !== '/hotels')

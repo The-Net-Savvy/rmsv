@@ -11,6 +11,7 @@ import { IMG } from '../../lib/seed'
 import { guestsLabel, nightsLabel, stayFromSearch, staySearch, type StaySearch } from '../../lib/search'
 import { site } from '../../lib/tenant'
 import type { HotelSiteContent, PublicRoomType } from '../../lib/types'
+import { typeLabel } from '../../lib/property-types'
 import { cn, fmtRange, fmtTime, nightsBetween } from '../../lib/utils'
 import { Amenities, Extras, GoodToKnow, Reviews, StayPicker, type HotelDetail } from './hotel'
 
@@ -124,7 +125,7 @@ export function PropertyAboutPage() {
           {site.aboutStory ? paragraphs(site.aboutStory).map((para, i) => <p key={i} className={body}>{para}</p>) : (
             <>
               <p className={body}>
-                {hotel.name} is a {stars}hotel in {place || 'the heart of the city'}, run by a team that cares about the small things: a warm
+                {hotel.name} is a {stars}{typeLabel(hotel.propertyType).toLowerCase()} in {place || 'the heart of the city'}, run by a team that cares about the small things: a warm
                 welcome at the door, a quiet room at night and help with anything you need during your stay.
               </p>
               <p className={body}>

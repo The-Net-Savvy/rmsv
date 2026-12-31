@@ -1,10 +1,10 @@
 import { useRef, useState, type ChangeEvent, type FormEvent, type ReactNode } from 'react'
 import { useSuspenseQuery } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { ArrowLeft, ArrowRight, BedDouble, Clock, DoorOpen, Hotel, ImagePlus, Pencil, Plus, ScrollText, Sparkles, Star, Trash2, Upload } from 'lucide-react'
+import { ArrowLeft, ArrowRight, BedDouble, Clock, DoorOpen, ExternalLink, Hotel, ImagePlus, Pencil, Plus, ScrollText, Sparkles, Star, Store, Trash2, Upload } from 'lucide-react'
 import { Link } from '@tanstack/react-router'
 import { oneUnitPerType } from '../../lib/admin-api'
-import { useAddUnit, useCreateRoomType, useUpdateRoomType } from '../../lib/admin-queries'
+import { useAddUnit, useCreateRoomType, useUpdateRoomType, useUpdateUnit } from '../../lib/admin-queries'
 import { roomsQuery } from '../../lib/queries'
 import { BED_PRESETS, SOCIAL_FIELDS, type RoomTypeInput } from '../../lib/types'
 import { Button, Card, ConfirmModal, ErrorNote, Field, Img, Input, Modal, Select, Switch, Textarea } from '../../components/ui'
@@ -21,9 +21,13 @@ import { ViewOnlyNote } from '../../components/admin/ViewOnlyNote'
 import { SampleBadge, SetupBadge, SetupPrompt } from '../../components/admin/SetupPrompt'
 import { WidgetCard } from '../../components/admin/WidgetCard'
 import { WebsiteCard } from '../../components/admin/WebsiteCard'
+import { DomainCard } from '../../components/admin/DomainCard'
+import { UpgradeCard } from '../../components/admin/UpgradeCard'
+import { layoutLabel, PROPERTY_TYPES, typeLabel, wordsFor } from '../../lib/property-types'
+import { hrefOn } from '../../lib/tenant'
 import { toast } from '../../lib/toast'
 import {
-  SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type HotelSettings,
+  SERVICE_PRICING_LABEL, type ContentHotelDetail, type ContentRoomType, type HotelPatch, type HotelService, type PropertyType, type HotelSettings,
   type RoomPhoto, type ServiceInput, type ServicePricing,
 } from '../../lib/types'
 import { CURRENCIES, PAY_LATER, PAYSTACK_CURRENCIES, cn, money } from '../../lib/utils'
@@ -39,15 +43,17 @@ export function HotelDetailPage() {
   const canEdit = can.canEditHotel(hotel.id)
   // Website managers see the website and its booking widget only.
   const websiteOnly = can.websiteOnlyAt(hotel.id)
+  const website = can.has('website', hotel)
 
   return (
     <div className="space-y-6">
-      <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Hotels', to: '/dashboard/hotels' }, { label: hotel.name }]} className="-mt-1 px-1" />
+      <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Properties', to: '/dashboard/hotels' }, { label: hotel.name }]} className="-mt-1 px-1" />
       <header className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-strong sm:text-3xl">{hotel.name}</h1>
         {hotel.isActive ? <ToneBadge tone="success">Active</ToneBadge>
           : hotel.setup ? <SetupBadge status={hotel.setup.status} submittedAt={hotel.setup.submittedAt} />
           : <ToneBadge tone="danger">Inactive · hidden from guests</ToneBadge>}
+        <ToneBadge tone="neutral" dot={false}>{typeLabel(hotel.propertyType)}</ToneBadge>
         {hotel.isFeatured && <ToneBadge tone="accent">Featured</ToneBadge>}
       </header>
       {websiteOnly ? (
@@ -59,7 +65,7 @@ export function HotelDetailPage() {
       ) : (<>
       <SetupPrompt hotelId={hotel.id} />
 
-      {!canEdit && <ViewOnlyNote>You can see this hotel but not change it: details, rooms, prices, services and photos are for owners and managers.</ViewOnlyNote>}
+      {!canEdit && <ViewOnlyNote>You can see this property but not change it: details, rooms, prices, services and photos are for owners and managers.</ViewOnlyNote>}
       <fieldset disabled={!canEdit} className="min-w-0 space-y-6">
         <div className="grid gap-6 xl:grid-cols-2">
           <DetailsCard hotel={hotel} canToggle={user?.role === 'main_admin'} />
@@ -67,12 +73,34 @@ export function HotelDetailPage() {
         </div>
         <RoomTypesCard hotel={hotel} />
         <ServicesCard hotel={hotel} />
-        <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} />
+        <PhotosCard roomTypes={hotel.roomTypes} currency={hotel.currency} shortlet={hotel.propertyType === 'shortlet'} />
       </fieldset>
-      <WebsiteCard hotel={hotel} canEdit={can.canEditSite(hotel.id)} />
-      <WidgetCard hotel={hotel} />
+      {website ? <>
+        <WebsiteCard hotel={hotel} canEdit={can.canEditSite(hotel.id)} />
+        {canEdit && (can.has('custom_domain', hotel) ? <DomainCard hotel={hotel} />
+          : hotel.propertyType === 'shortlet' && <UpgradeCard title="Your own domain" text="Let guests book at a name you own, like lekkistays.com." plan="Scale" />)}
+        <WidgetCard hotel={hotel} />
+      </> : <>
+        <MarketplaceNote hotel={hotel} />
+        <UpgradeCard title="Your own booking site" text="A website at your own address, in your colours, and a booking widget for a site you already have." />
+      </>}
       </>)}
     </div>
+  )
+}
+
+/** Basic has no website: its page on the marketplace is where guests find it. */
+function MarketplaceNote({ hotel }: { hotel: ContentHotelDetail }) {
+  const href = hrefOn('marketing', `/hotels/${hotel.slug}`)
+  return (
+    <Card className="flex flex-wrap items-center gap-4 p-5">
+      <span className="grid size-11 shrink-0 place-items-center rounded-2xl bg-success-soft text-success"><Store className="size-5" /></span>
+      <div className="min-w-0 flex-1">
+        <h2 className="font-semibold text-strong">Your page on the Roomsville marketplace</h2>
+        <p className="mt-0.5 text-sm text-muted">{hotel.isActive ? 'Share this link: guests see your unit and book it there.' : 'It opens once Roomsville approves the property.'}</p>
+      </div>
+      {hotel.isActive && <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 text-sm font-semibold text-primary hover:underline">Open your page <ExternalLink className="size-4" /></a>}
+    </Card>
   )
 }
 
@@ -90,6 +118,7 @@ function SectionTitle({ icon: Icon, title, children }: { icon: typeof Hotel; tit
 export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelDetail; canToggle: boolean; wizard?: boolean }) {
   const update = useUpdateHotel()
   const [form, setForm] = useState({
+    propertyType: hotel.propertyType ?? 'hotel' as PropertyType,
     name: hotel.name, description: hotel.description, address: hotel.address, city: hotel.city, country: hotel.country,
     starRating: hotel.starRating ? String(hotel.starRating) : '', coverImage: hotel.coverImage ?? '', logoUrl: hotel.logoUploaded ? '' : hotel.logoUrl ?? '',
     latitude: hotel.latitude != null ? String(hotel.latitude) : '', longitude: hotel.longitude != null ? String(hotel.longitude) : '',
@@ -98,6 +127,8 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
   })
   const [problem, setProblem] = useState<string | null>(null)
   const set = (k: keyof typeof form) => (v: string) => setForm((f) => ({ ...f, [k]: v }))
+  // The type decides the plans, so it is fixed once the property has gone live (the super admin can still change it).
+  const canChangeType = canToggle || hotel.setup?.status === 'pending'
 
   function save(e: FormEvent) {
     e.preventDefault()
@@ -112,13 +143,14 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
     const badSocial = SOCIAL_FIELDS.find(([k]) => form[k].trim() && !/^https:\/\/\S+$/.test(form[k].trim()))
     if (badSocial) return setProblem(`The ${badSocial[1]} link must start with https://`)
     const patch: HotelPatch = {
+      ...(form.propertyType !== (hotel.propertyType ?? 'hotel') ? { propertyType: form.propertyType } : {}),
       name: form.name, description: form.description, address: form.address, city: form.city, country: form.country,
       starRating: form.starRating ? Number(form.starRating) : null, coverImage: form.coverImage.trim() || null,
       // An uploaded logo stays unless a link replaces it (LogoField uploads and removes files itself).
       ...(hotel.logoUploaded && !form.logoUrl.trim() ? {} : { logoUrl: form.logoUrl.trim() || null }), latitude: lat, longitude: lng, placeId: form.placeId, formattedAddress: form.formattedAddress,
       phone: form.phone.trim() || null, ...Object.fromEntries(SOCIAL_FIELDS.map(([k]) => [k, form[k].trim() || null])),
     }
-    update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Hotel details saved') })
+    update.mutate({ id: hotel.id, patch }, { onSuccess: () => toast.success('Details saved') })
   }
 
   function flag(patch: HotelPatch, done: string, after?: () => void) {
@@ -132,7 +164,12 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
     <Card className="p-6">
       <SectionTitle icon={Hotel} title="Details and location" />
       <form onSubmit={save} className="space-y-4">
-        <Field label="Name" hint="Hotel names are unique across Roomsville.">
+        <Field label="Property type" hint={canChangeType ? 'Shortlets have units and their own plans; the others have rooms.' : 'Fixed now that the property is live. Ask us if it is wrong.'}>
+          <Select value={form.propertyType} disabled={!canChangeType} onChange={(e) => set('propertyType')(e.target.value)}>
+            {PROPERTY_TYPES.map((t) => <option key={t.id} value={t.id}>{t.label}</option>)}
+          </Select>
+        </Field>
+        <Field label="Name" hint="Property names are unique across Roomsville.">
           <Input required maxLength={120} value={form.name} onChange={(e) => set('name')(e.target.value)} />
         </Field>
         <Field label="Description">
@@ -153,12 +190,12 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
           <Field label="Country"><Input required maxLength={80} value={form.country} onChange={(e) => set('country')(e.target.value)} /></Field>
           <Field label="Latitude"><Input inputMode="decimal" placeholder="35.898900" value={form.latitude} onChange={(e) => set('latitude')(e.target.value)} /></Field>
           <Field label="Longitude"><Input inputMode="decimal" placeholder="14.514600" value={form.longitude} onChange={(e) => set('longitude')(e.target.value)} /></Field>
-          <Field label="Stars">
+          {form.propertyType !== 'shortlet' && <Field label="Stars">
             <Select value={form.starRating} onChange={(e) => set('starRating')(e.target.value)}>
               <option value="">Not rated</option>
               {[1, 2, 3, 4, 5].map((n) => <option key={n} value={n}>{n} star{n > 1 ? 's' : ''}</option>)}
             </Select>
-          </Field>
+          </Field>}
           <Field label="Cover image URL"><Input type="url" placeholder="https://…" value={form.coverImage} onChange={(e) => set('coverImage')(e.target.value)} /></Field>
           <LogoField hotel={hotel} link={form.logoUrl} onLink={set('logoUrl')} />
           <Field label="Phone" hint="Guests call it from your site, e.g. to confirm a booking.">
@@ -183,14 +220,17 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
       </form>
 
       {!wizard && <div className="mt-6 space-y-4 border-t border-border pt-5">
-        <Switch label="Active" hint="Inactive hotels are hidden from guests and can't be booked. Deactivating also removes it from Featured."
+        <Switch label="Active" hint="Inactive properties are hidden from guests and can't be booked. Deactivating also removes it from Featured."
           checked={hotel.isActive} disabled={!canToggle || update.isPending}
           onChange={(on) => flag({ isActive: on }, on ? `${hotel.name} is live again` : `${hotel.name} is hidden from guests`)} />
-        <Switch label="Featured" hint={hotel.isActive ? 'Shown on the home page.' : 'Activate the hotel before featuring it.'}
+        <Switch label="Featured" hint={hotel.isActive ? 'Shown on the home page.' : 'Activate the property before featuring it.'}
           checked={hotel.isFeatured} disabled={!canToggle || !hotel.isActive || update.isPending}
           onChange={(on) => flag({ isFeatured: on }, on ? `${hotel.name} is featured` : `${hotel.name} is no longer featured`)} />
+        <Switch label="On the marketplace" hint="Listed on Roomsville with the other properties while it is live. Its own address works either way."
+          checked={hotel.onMarketplace !== false} disabled={!canToggle || update.isPending}
+          onChange={(on) => flag({ onMarketplace: on }, on ? `${hotel.name} is on the marketplace` : `${hotel.name} is off the marketplace`)} />
         <div className="flex flex-wrap items-end gap-3">
-          <div className="min-w-56 flex-1"><Field label="Currency" hint="Every price at this hotel (rates, child fees, extras) is in it.">
+          <div className="min-w-56 flex-1"><Field label="Currency" hint="Every price at this property (rates, child fees, extras) is in it.">
             <Select value={currency} disabled={!canToggle || update.isPending} onChange={(e) => setCurrency(e.target.value)}>
               {currencyOptions.map((c) => <option key={c.code} value={c.code}>{c.code} · {c.name}</option>)}
             </Select>
@@ -200,14 +240,14 @@ export function DetailsCard({ hotel, canToggle, wizard }: { hotel: ContentHotelD
           )}
         </div>
         {!(PAYSTACK_CURRENCIES as readonly string[]).includes(currency) && (
-          <p className="text-xs text-warning">Paystack can't charge {currency}: guests will only be able to pay at the hotel.</p>
+          <p className="text-xs text-warning">Paystack can't charge {currency}: guests will only be able to pay at the property.</p>
         )}
         {!canToggle && <p className="text-xs text-subtle">Only the main admin can change these.</p>}
       </div>}
       <ConfirmModal open={confirmCurrency} title={`Price ${hotel.name} in ${currency}?`} confirmLabel={`Change to ${currency}`} loading={update.isPending}
         onClose={() => { setConfirmCurrency(false); setCurrency(hotel.currency) }}
         onConfirm={() => flag({ currency }, `${hotel.name} now prices in ${currency}`, () => setConfirmCurrency(false))}
-        message={<>Amounts are <strong>not converted</strong>: a rate of {money(1000, hotel.currency)} becomes {money(1000, currency)}. Update room rates, child fees and extras right after. This is refused while the hotel has live holds or confirmed bookings.</>} />
+        message={<>Amounts are <strong>not converted</strong>: a rate of {money(1000, hotel.currency)} becomes {money(1000, currency)}. Update room rates, child fees and extras right after. This is refused while the property has live holds or confirmed bookings.</>} />
     </Card>
   )
 }
@@ -243,8 +283,8 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
     if (s.infantMaxAge >= s.childMaxAge) return setProblem('Infants must be younger than children: lower the infant age limit or raise the child one.')
     const twoDp = (n: number) => Math.abs(Math.round(n * 100) - n * 100) < 1e-6
     if ([s.infantFee, s.childFee, s.teenFee].some((n) => !(n >= 0 && n <= 10_000_000) || !twoDp(n))) return setProblem(`Child fees must be amounts in ${currency} from 0 to 10,000,000 with at most 2 decimals (use 0 for free).`)
-    if (!s.acceptPayAtHotel && !s.acceptOnlinePayment) return setProblem('Keep at least one way to pay: at the hotel or online.')
-    if (!s.acceptPayAtHotel && !paystackCurrency) return setProblem(`Paystack can't charge ${currency}, so pay at the hotel has to stay on.`)
+    if (!s.acceptPayAtHotel && !s.acceptOnlinePayment) return setProblem('Keep at least one way to pay: at the property or online.')
+    if (!s.acceptPayAtHotel && !paystackCurrency) return setProblem(`Paystack can't charge ${currency}, so pay at the property has to stay on.`)
     if (!(s.taxRate >= 0 && s.taxRate <= 50) || !twoDp(s.taxRate)) return setProblem('Tax must be a percentage from 0 to 50 with at most 2 decimals.')
     if (!Number.isInteger(s.freeCancellationHours) || s.freeCancellationHours < 0 || s.freeCancellationHours > 720) return setProblem('Free cancellation must be a whole number of hours from 0 to 720 (30 days).')
     if (!Number.isInteger(s.lateCancellationRefundPercent) || s.lateCancellationRefundPercent < 0 || s.lateCancellationRefundPercent > 100) return setProblem('The late refund must be a whole percentage from 0 to 100.')
@@ -283,7 +323,7 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
         </fieldset>}
         {show('payments') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">How guests pay</legend>
-          <Switch label="Pay at the hotel" hint={`Guests reserve now and pay you when they arrive. You call them, then confirm or release the booking under Bookings: within 24 hours, or 2 hours if they arrive that day, or the room goes back on sale. Up to ${PAY_LATER.rooms} rooms and ${PAY_LATER.nights} nights.`}
+          <Switch label="Pay at the property" hint={`Guests reserve now and pay you when they arrive. You call them, then confirm or release the booking under Bookings: within 24 hours, or 2 hours if they arrive that day, or the room goes back on sale. Up to ${PAY_LATER.rooms} rooms and ${PAY_LATER.nights} nights.`}
             checked={s.acceptPayAtHotel} onChange={(v) => setS({ ...s, acceptPayAtHotel: v })} />
           <Switch label="Pay online now (Paystack)"
             hint={paystackCurrency ? 'Card payment when booking; the booking is confirmed once Paystack says it is paid.' : `Paystack can't charge ${currency}, so guests can't pay online here even when this is on.`}
@@ -291,7 +331,7 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
         </fieldset>}
         {show('refunds') && <fieldset className="space-y-3 rounded-2xl border border-border p-4">
           <legend className="px-1 text-sm font-semibold text-strong">Cancellation refunds</legend>
-          <p className="text-xs text-muted">For bookings paid online. Guests cancel from their confirmation until check-in time (counted in UTC); bookings cancelled at the desk are refunded in full. Pay-at-hotel bookings are never charged.</p>
+          <p className="text-xs text-muted">For bookings paid online. Guests cancel from their confirmation until check-in time (counted in UTC); bookings cancelled at the desk are refunded in full. Pay-at-the-property bookings are never charged.</p>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Free cancellation until" hint="hours before check-in, 0–720">
               <Input type="number" min={0} max={720} step={1} value={Number.isNaN(s.freeCancellationHours) ? '' : s.freeCancellationHours} onChange={num('freeCancellationHours')} />
@@ -319,7 +359,7 @@ export function PoliciesCard({ hotelId, currency, settings, sections = ALL_SECTI
         </>}
         {(problem || update.error) && <ErrorNote>{problem ?? update.error?.message}</ErrorNote>}
         <div className="flex items-center justify-between gap-3">
-          <p className="flex items-center gap-1.5 text-xs text-subtle"><Clock className="size-3.5" /> Rooms in this hotel show these times.</p>
+          <p className="flex items-center gap-1.5 text-xs text-subtle"><Clock className="size-3.5" /> Guests see these times when they book.</p>
           <Button type="submit" loading={update.isPending}>Save policies</Button>
         </div>
       </form>
@@ -341,7 +381,7 @@ export function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
         <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add service</Button>
       </SectionTitle>
       {hotel.services.length === 0 ? (
-        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">No services yet. Add airport transfers, breakfast, spa credit and the like.</p>
+        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">No services yet. Add airport transfers, breakfast, extra cleaning and the like.</p>
       ) : (
         <ul className="divide-y divide-border">
           {hotel.services.map((s) => (
@@ -372,12 +412,12 @@ export function ServicesCard({ hotel }: { hotel: ContentHotelDetail }) {
           onSuccess: () => { toast.success(`${deleting.name} deleted`); setDeleting(null) },
           onError: (err) => { toast.fromError(err); setDeleting(null) },
         })} />
-      {editing && <ServiceModal hotelId={hotel.id} service={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {editing && <ServiceModal hotelId={hotel.id} currency={hotel.currency} service={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
     </Card>
   )
 }
 
-function ServiceModal({ hotelId, service, onClose }: { hotelId: string; service: HotelService | null; onClose: () => void }) {
+function ServiceModal({ hotelId, currency, service, onClose }: { hotelId: string; currency: string; service: HotelService | null; onClose: () => void }) {
   const create = useCreateService()
   const update = useUpdateService()
   const m = service ? update : create
@@ -400,7 +440,7 @@ function ServiceModal({ hotelId, service, onClose }: { hotelId: string; service:
         <Field label="Name"><Input required maxLength={80} value={f.name} onChange={(e) => setF({ ...f, name: e.target.value })} /></Field>
         <Field label="Description"><Textarea rows={2} maxLength={500} value={f.description} onChange={(e) => setF({ ...f, description: e.target.value })} /></Field>
         <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="Price (USD)"><Input required type="number" min={0} max={100000} step="0.01" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field>
+          <Field label={`Price (${currency})`}><Input required type="number" min={0} max={10_000_000} step="0.01" value={f.price} onChange={(e) => setF({ ...f, price: e.target.value })} /></Field>
           <Field label="Charged">
             <Select value={f.pricing} onChange={(e) => setF({ ...f, pricing: e.target.value as ServicePricing })}>
               {Object.entries(SERVICE_PRICING_LABEL).map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -420,15 +460,15 @@ function ServiceModal({ hotelId, service, onClose }: { hotelId: string; service:
 
 /* ------------------------------------------------------------------ room type photos */
 
-function PhotosCard({ roomTypes, currency }: { roomTypes: ContentRoomType[]; currency: string }) {
+function PhotosCard({ roomTypes, currency, shortlet }: { roomTypes: ContentRoomType[]; currency: string; shortlet: boolean }) {
   return (
     <Card className="p-6">
-      <SectionTitle icon={ImagePlus} title="Room photos" />
+      <SectionTitle icon={ImagePlus} title={shortlet ? 'Unit photos' : 'Room photos'} />
       <p className="-mt-3 mb-5 text-sm text-muted">The first photo is the cover guests see first. JPEG, PNG, WebP or AVIF, up to 5 MB each.</p>
       {roomTypes.length === 0 ? (
-        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">This hotel has no room types yet.</p>
+        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Nothing to photograph yet: add {shortlet ? 'a unit' : 'a room type'} first.</p>
       ) : (
-        <div className="space-y-6">{roomTypes.map((t) => <RoomTypePhotos key={t.id} type={t} currency={currency} />)}</div>
+        <div className="space-y-6">{roomTypes.map((t) => <RoomTypePhotos key={t.id} type={t} currency={currency} shortlet={shortlet} />)}</div>
       )}
     </Card>
   )
@@ -477,7 +517,7 @@ function LogoField({ hotel, link, onLink }: { hotel: ContentHotelDetail; link: s
   )
 }
 
-function RoomTypePhotos({ type, currency }: { type: ContentRoomType; currency: string }) {
+function RoomTypePhotos({ type, currency, shortlet }: { type: ContentRoomType; currency: string; shortlet: boolean }) {
   const upload = useUploadPhoto()
   const move = useMovePhoto()
   const remove = useDeletePhoto()
@@ -509,13 +549,13 @@ function RoomTypePhotos({ type, currency }: { type: ContentRoomType; currency: s
     <section>
       <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
         <h3 className="font-semibold text-text">
-          {type.name} <span className="font-normal text-subtle">· {type.roomCount} room{type.roomCount === 1 ? '' : 's'} · {money(Number(type.basePrice), currency)}/night</span>
+          {type.name} <span className="font-normal text-subtle">· {type.roomCount} {shortlet ? 'unit' : 'room'}{type.roomCount === 1 ? '' : 's'} · {money(Number(type.basePrice), currency)}/night</span>
         </h3>
         <input ref={input} type="file" accept="image/jpeg,image/png,image/webp,image/avif" multiple hidden onChange={(e) => onFiles(e.target.files)} />
         <Button size="sm" variant="outline" loading={uploading > 0} onClick={() => input.current?.click()}><Upload className="size-4" /> Upload photos</Button>
       </div>
       {type.photos.length === 0 ? (
-        <p className="rounded-2xl border border-dashed border-border-strong px-4 py-6 text-center text-sm text-muted">No photos yet. Guests will see the hotel cover instead.</p>
+        <p className="rounded-2xl border border-dashed border-border-strong px-4 py-6 text-center text-sm text-muted">No photos yet. Guests will see the property's cover instead.</p>
       ) : (
         <ul className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
           {type.photos.map((p, i) => (
@@ -574,17 +614,19 @@ export function RoomTypesCard({ hotel, mode = 'all' }: { hotel: ContentHotelDeta
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const [editing, setEditing] = useState<ContentRoomType | 'new' | null>(null)
   const [addingUnit, setAddingUnit] = useState<ContentRoomType | null>(null)
+  const w = wordsFor(hotel.propertyType)
+  const shortlet = hotel.propertyType === 'shortlet'
   const unitsOf = (t: ContentRoomType) => rooms.filter((r) => (r.roomTypeId ?? r.id) === t.id)
   return (
     <Card className="p-6">
-      <SectionTitle icon={BedDouble} title={mode === 'types' ? 'Room types' : mode === 'rooms' ? 'Rooms' : 'Room types and units'}>
-        {mode !== 'rooms' && <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add room type</Button>}
+      <SectionTitle icon={BedDouble} title={shortlet ? 'Units' : mode === 'types' ? 'Room types' : mode === 'rooms' ? 'Rooms' : 'Room types and rooms'}>
+        {mode !== 'rooms' && <Button size="sm" onClick={() => setEditing('new')}><Plus className="size-4" /> Add {shortlet ? 'a unit' : 'room type'}</Button>}
       </SectionTitle>
       {oneUnitPerType && (
-        <p className="-mt-3 mb-4 text-xs text-subtle">Demo mode keeps one unit per room type: a new unit is added as a copy of its room type.</p>
+        <p className="-mt-3 mb-4 text-xs text-subtle">Demo mode keeps one {w.room} per {w.type}: a new one is added as a copy.</p>
       )}
       {hotel.roomTypes.length === 0 ? (
-        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">No room types yet. Add one, then add its rooms.</p>
+        <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">{shortlet ? 'No units yet. Add your first apartment or house.' : 'No room types yet. Add one, then add its rooms.'}</p>
       ) : (
         <ul className="divide-y divide-border rounded-2xl border border-border">
           {hotel.roomTypes.map((t) => (
@@ -594,7 +636,7 @@ export function RoomTypesCard({ hotel, mode = 'all' }: { hotel: ContentHotelDeta
                   {t.name} {t.isSample && <SampleBadge className="ml-1" />} {t.isActive === false && <ToneBadge tone="neutral" className="ml-1">Switched off</ToneBadge>}
                 </p>
                 <p className="text-xs text-subtle">
-                  {money(Number(t.basePrice), hotel.currency)}/night · up to {t.maxAdults ?? '?'} adult{t.maxAdults === 1 ? '' : 's'}{t.maxChildren ? ` + ${t.maxChildren} ${t.maxChildren === 1 ? 'child' : 'children'}` : ''}{t.beds ? ` · ${t.beds}` : ''}
+                  {money(Number(t.basePrice), hotel.currency)}/night · up to {t.maxAdults ?? '?'} adult{t.maxAdults === 1 ? '' : 's'}{t.maxChildren ? ` + ${t.maxChildren} ${t.maxChildren === 1 ? 'child' : 'children'}` : ''}{t.beds ? ` · ${t.beds}` : ''}{layoutLabel(t) && ` · ${layoutLabel(t)}`}
                 </p>
                 <p className="mt-1 flex flex-wrap gap-1.5 text-xs">
                   {unitsOf(t).map((r) => (
@@ -603,27 +645,32 @@ export function RoomTypesCard({ hotel, mode = 'all' }: { hotel: ContentHotelDeta
                       {r.roomNumber ?? r.name}{r.isSample && !t.isSample ? ' (sample)' : ''}
                     </Link>
                   ))}
-                  {unitsOf(t).length === 0 && <span className="text-subtle">No rooms yet</span>}
+                  {unitsOf(t).length === 0 && <span className="text-subtle">No {w.rooms} yet</span>}
                 </p>
               </div>
-              {mode !== 'types' && <Button size="sm" variant={mode === 'rooms' ? 'primary' : 'outline'} onClick={() => setAddingUnit(t)}><DoorOpen className="size-4" /> Add {mode === 'rooms' ? 'room' : 'unit'}</Button>}
+              {mode !== 'types' && <Button size="sm" variant={mode === 'rooms' ? 'primary' : 'outline'} onClick={() => setAddingUnit(t)}><DoorOpen className="size-4" /> {shortlet ? 'Add one like it' : 'Add room'}</Button>}
               {mode !== 'rooms' && <Button size="sm" variant="ghost" onClick={() => setEditing(t)} aria-label={`Edit ${t.name}`}><Pencil className="size-4" /></Button>}
             </li>
           ))}
         </ul>
       )}
-      {editing && <RoomTypeModal hotelId={hotel.id} currency={hotel.currency} type={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
-      {addingUnit && <AddUnitModal type={addingUnit} onClose={() => setAddingUnit(null)} />}
+      {editing && <RoomTypeModal shortlet={shortlet} unitCount={hotel.roomTypes.reduce((n, t) => n + unitsOf(t).length, 0)} hotelId={hotel.id} currency={hotel.currency} type={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
+      {addingUnit && <AddUnitModal shortlet={shortlet} type={addingUnit} onClose={() => setAddingUnit(null)} />}
     </Card>
   )
 }
 
-function RoomTypeModal({ hotelId, currency, type, onClose }: { hotelId: string; currency: string; type: ContentRoomType | null; onClose: () => void }) {
+/** For a shortlet this is the whole unit: saving a new one makes the type and its first unit together. */
+function RoomTypeModal({ shortlet, unitCount, hotelId, currency, type, onClose }: { shortlet: boolean; unitCount: number; hotelId: string; currency: string; type: ContentRoomType | null; onClose: () => void }) {
   const create = useCreateRoomType()
   const update = useUpdateRoomType()
+  const addUnit = useAddUnit()
+  const renameUnit = useUpdateUnit()
+  const [unit, setUnit] = useState(`Unit ${unitCount + 1}`)
   const [f, setF] = useState<RoomTypeInput>({
     name: type?.name ?? '', description: type?.description ?? '', basePrice: Number(type?.basePrice ?? 100), maxAdults: type?.maxAdults ?? 2,
     maxChildren: type?.maxChildren ?? 0, beds: type?.beds ?? BED_PRESETS[0]!, sizeSqm: type?.sizeSqm ?? null, isActive: type?.isActive ?? true,
+    bedrooms: type?.bedrooms ?? (shortlet && !type ? 1 : null), bathrooms: type?.bathrooms ?? (shortlet && !type ? 1 : null),
   })
   const set = <K extends keyof RoomTypeInput>(k: K, v: RoomTypeInput[K]) => setF((x) => ({ ...x, [k]: v }))
   const m = type ? update : create
@@ -631,16 +678,33 @@ function RoomTypeModal({ hotelId, currency, type, onClose }: { hotelId: string; 
     e.preventDefault()
     const done = { onSuccess: () => { toast.success(type ? `Saved ${f.name}` : `Added ${f.name}`, type ? undefined : { description: 'Now add its rooms (units).' }); onClose() } }
     if (type) update.mutate({ id: type.id, patch: f }, done)
-    else create.mutate({ hotelId, input: f }, done)
+    else if (shortlet) {
+      create.mutate({ hotelId, input: f }, {
+        onSuccess: async (made) => {
+          try {
+            // Demo mode has already made the unit with the type; it only needs its name.
+            if (oneUnitPerType) await renameUnit.mutateAsync({ roomId: made.id, patch: { roomNumber: unit.trim() } })
+            else await addUnit.mutateAsync({ roomTypeId: made.id, input: { roomNumber: unit.trim(), floor: null } })
+            toast.success(`Added ${unit.trim()}`, { description: 'Add photos next, so guests can see it.' })
+          } catch (err) {
+            toast.fromError(err, `${f.name} was saved, but ${unit.trim()} could not be added to it`)
+          }
+          onClose()
+        },
+      })
+    } else create.mutate({ hotelId, input: f }, done)
   }
   return (
-    <Modal open onClose={onClose} title={type ? `Edit ${type.name}` : 'Add a room type'}>
+    <Modal open onClose={onClose} title={type ? `Edit ${type.name}` : shortlet ? 'Add a unit' : 'Add a room type'}>
       <form onSubmit={save} className="space-y-4">
-        <Field label="Name"><Input value={f.name} onChange={(e) => set('name', e.target.value)} required maxLength={120} placeholder="Deluxe King" /></Field>
+        {shortlet && !type && <Field label="Unit name or number" hint="What you and your team call it. Guests see the name below."><Input value={unit} onChange={(e) => setUnit(e.target.value)} required maxLength={20} /></Field>}
+        <Field label={shortlet ? 'Name guests see' : 'Name'}><Input value={f.name} onChange={(e) => set('name', e.target.value)} required maxLength={120} placeholder={shortlet ? 'Two-bedroom apartment' : 'Deluxe King'} /></Field>
         <Field label="Description"><Textarea value={f.description} onChange={(e) => set('description', e.target.value)} maxLength={4000} /></Field>
         <div className="grid grid-cols-2 gap-3">
           <Field label={`Price per night (${currency})`}><Input type="number" min={0} step="0.01" value={f.basePrice} onChange={(e) => set('basePrice', Number(e.target.value))} required /></Field>
           <Field label="Size in m² (optional)"><Input type="number" min={1} value={f.sizeSqm ?? ''} onChange={(e) => set('sizeSqm', e.target.value ? Number(e.target.value) : null)} /></Field>
+          <Field label={shortlet ? 'Bedrooms (0 for a studio)' : 'Bedrooms (optional)'}><Input type="number" min={0} max={20} value={f.bedrooms ?? ''} required={shortlet} onChange={(e) => set('bedrooms', e.target.value === '' ? null : Number(e.target.value))} /></Field>
+          <Field label={shortlet ? 'Bathrooms' : 'Bathrooms (optional)'}><Input type="number" min={0} max={20} value={f.bathrooms ?? ''} required={shortlet} onChange={(e) => set('bathrooms', e.target.value === '' ? null : Number(e.target.value))} /></Field>
           <Field label="Adults (max)"><Input type="number" min={1} max={20} value={f.maxAdults} onChange={(e) => set('maxAdults', Number(e.target.value))} required /></Field>
           <Field label="Children (max)"><Input type="number" min={0} max={20} value={f.maxChildren} onChange={(e) => set('maxChildren', Number(e.target.value))} required /></Field>
         </div>
@@ -654,34 +718,34 @@ function RoomTypeModal({ hotelId, currency, type, onClose }: { hotelId: string; 
         {m.error && <ErrorNote>{m.error.message}</ErrorNote>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" loading={m.isPending}>{type ? 'Save' : 'Add room type'}</Button>
+          <Button type="submit" loading={m.isPending || addUnit.isPending || renameUnit.isPending}>{type ? 'Save' : shortlet ? 'Add unit' : 'Add room type'}</Button>
         </div>
       </form>
     </Modal>
   )
 }
 
-function AddUnitModal({ type, onClose }: { type: ContentRoomType; onClose: () => void }) {
+function AddUnitModal({ shortlet, type, onClose }: { shortlet: boolean; type: ContentRoomType; onClose: () => void }) {
   const add = useAddUnit()
   const [roomNumber, setRoomNumber] = useState('')
   const [floor, setFloor] = useState('')
   function save(e: FormEvent) {
     e.preventDefault()
     add.mutate({ roomTypeId: type.id, input: { roomNumber, floor: floor === '' ? null : Number(floor) } }, {
-      onSuccess: () => { toast.success(`Added room ${roomNumber} to ${type.name}`); onClose() },
+      onSuccess: () => { toast.success(`Added ${shortlet ? '' : 'room '}${roomNumber} to ${type.name}`); onClose() },
     })
   }
   return (
-    <Modal open onClose={onClose} title={`Add a ${type.name} room`}>
+    <Modal open onClose={onClose} title={shortlet ? `Another unit like ${type.name}` : `Add a ${type.name} room`}>
       <form onSubmit={save} className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Room number" hint="Unique in this hotel."><Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} required maxLength={20} placeholder="204" /></Field>
+          <Field label={shortlet ? 'Unit name or number' : 'Room number'} hint="Unique at this property."><Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} required maxLength={20} placeholder={shortlet ? 'Unit 2' : '204'} /></Field>
           <Field label="Floor (optional)"><Input type="number" min={-5} max={200} value={floor} onChange={(e) => setFloor(e.target.value)} /></Field>
         </div>
         {add.error && <ErrorNote>{add.error.message}</ErrorNote>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" loading={add.isPending}><DoorOpen className="size-4" /> Add unit</Button>
+          <Button type="submit" loading={add.isPending}><DoorOpen className="size-4" /> Add {shortlet ? 'unit' : 'room'}</Button>
         </div>
       </form>
     </Modal>

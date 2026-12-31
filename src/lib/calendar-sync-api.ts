@@ -4,6 +4,8 @@
  */
 import { latency, localDb, staffToken } from './api'
 import { demoCalendar, readDemoCalendars, saveDemoCalendar } from './demo-admin'
+import { staffAuth } from './auth'
+import { orgHas } from './plans'
 import { ApiRequestError, fetchAPI } from './http'
 import { functionsUrl, isSupabaseConfigured } from './supabase'
 import type { CalendarSync, OutsideDates } from './types'
@@ -47,14 +49,20 @@ const demoFeed = (id: string) => {
   return cal
 }
 
+const demoMaySync = () => {
+  const o = staffAuth.user?.role === 'main_admin' ? undefined : staffAuth.user?.organizations?.[0]
+  if (o && !orgHas(o, 'calendar_sync')) throw problem(409, 'Calendar sync is part of the Business plan and up')
+}
+
 const localCalendars: CalendarSyncApi = {
   async get(roomId) { return latency(demoState(roomId)) },
   async addFeed(roomId, input) {
     let url: URL
     try { url = new URL(input.url.trim().replace(/^webcals?:\/\//i, 'https://')) } catch { throw problem(422, 'That is not a link: paste the whole address, starting with https://') }
+    demoMaySync()
     if (url.protocol !== 'https:') throw problem(422, 'The calendar link must start with https://')
     const cal = demoCalendar(roomId)
-    if (cal.feeds.some((f) => f.url === url.href)) throw problem(409, 'This room already follows that calendar')
+    if (cal.feeds.some((f) => f.url === url.href)) throw problem(409, 'That calendar is already followed here')
     if (cal.feeds.length >= 5) throw problem(409, 'A room can follow at most 5 calendars: remove one first')
     const id = uid()
     const at = (n: number) => toISO(addDays(new Date(), n + cal.feeds.length * 3))
@@ -81,6 +89,7 @@ const localCalendars: CalendarSyncApi = {
   },
   async link(roomId, renew) {
     const cal = demoCalendar(roomId)
+    demoMaySync()
     if (!cal.token || renew) saveDemoCalendar({ ...cal, token: (crypto.randomUUID() + crypto.randomUUID()).replaceAll('-', ''), linkedAt: new Date().toISOString() })
     return latency(demoState(roomId))
   },

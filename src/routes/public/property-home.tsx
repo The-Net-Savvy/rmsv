@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Link } from '@tanstack/react-router'
 import {
-  ArrowDown, ArrowRight, Ban, BedDouble, CalendarDays, ChevronLeft, ChevronRight, Clock, CreditCard, Dog, MapPin, Star, Users,
+  ArrowDown, ArrowRight, Ban, BedDouble, CalendarDays, ChevronLeft, ChevronRight, Clock, CreditCard, Dog, DoorOpen, MapPin, Star, Users,
 } from 'lucide-react'
 import { Img } from '../../components/ui'
 import { WishlistButton } from '../../components/public/HotelCard'
@@ -10,6 +10,7 @@ import { usePropertySite } from '../../lib/property-site'
 import { IMG } from '../../lib/seed'
 import { guestsLabel, nightsLabel, stayFromSearch, staySearch, type StaySearch } from '../../lib/search'
 import type { PublicRoomType, HotelSiteContent, Stay } from '../../lib/types'
+import { layoutLabel, wordsFor } from '../../lib/property-types'
 import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
 import { Amenities, Extras, GoodToKnow, Reviews, StayPicker, type HotelDetail } from './hotel'
 import { addressOf, heading, hotelPhotos, LocationBlock, wrap } from './property-pages'
@@ -100,8 +101,8 @@ export function PropertyHome({ hotel, search, home }: { hotel: HotelDetail; sear
       )}
 
       {sisters.length > 0 && (
-        <section className={cn(wrap, section, 'space-y-4')} aria-label="Our other hotels">
-          <h2 className={heading}>Our other hotels</h2>
+        <section className={cn(wrap, section, 'space-y-4')} aria-label="Our other properties">
+          <h2 className={heading}>Our other properties</h2>
           <div className="flex flex-wrap gap-3">
             {sisters.map((p) => (
               <Link key={p.slug} to="/hotels/$slug" params={{ slug: p.slug }} search={s}
@@ -164,7 +165,7 @@ function Hero({ hotel, site, photos, roomPhotos, from, home, links }: { hotel: H
               <Go to={links.rooms} className="inline-flex h-12 items-center gap-2 rounded-full bg-primary px-7 text-sm font-semibold text-white shadow-lg hover:bg-primary-hover">
                 Book a room <ArrowRight className="size-4" />
               </Go>
-              <Go to={links.about} label="About the hotel"
+              <Go to={links.about} label="About us"
                 className="grid size-12 place-items-center rounded-full border border-white/50 bg-white/15 text-white backdrop-blur hover:bg-white/25">
                 <ArrowDown className="size-5 -rotate-90" />
               </Go>
@@ -187,7 +188,7 @@ function Hero({ hotel, site, photos, roomPhotos, from, home, links }: { hotel: H
               </span>
               <span className="min-w-0 text-xs text-muted">
                 <span className="block text-sm font-semibold text-strong">Our rooms</span>
-                {hotel.roomTypes.length} room type{hotel.roomTypes.length === 1 ? '' : 's'}{from != null && <>, from {money(from, hotel.currency)} a night</>}
+                {hotel.roomTypes.length} {hotel.roomTypes.length === 1 ? wordsFor(hotel.propertyType).type : wordsFor(hotel.propertyType).types}{from != null && <>, from {money(from, hotel.currency)} a night</>}
               </span>
             </span>
           </Go>
@@ -296,6 +297,7 @@ function RoomSlide({ type, currency, city, stay, search, wide }: { type: PublicR
         <p className="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted">
           {city && <span className="inline-flex items-center gap-1.5"><MapPin className="size-3.5" />{city}</span>}
           <span className="inline-flex items-center gap-1.5"><Users className="size-3.5" />{sleeps(type)}</span>
+          {layoutLabel(type) && <span className="inline-flex items-center gap-1.5"><DoorOpen className="size-3.5" />{layoutLabel(type)}</span>}
           {type.beds && <span className="inline-flex items-center gap-1.5"><BedDouble className="size-3.5" />{type.beds}</span>}
         </p>
       </div>
@@ -328,7 +330,7 @@ function HowItWorks({ site, photo, links }: { site: HotelSiteContent; photo: str
     <section className={cn(wrap, section)}>
       <div className="mx-auto max-w-xl text-center">
         <h2 className={heading}>{site.howTitle || 'Booking with us is simple'}</h2>
-        <p className="mt-3 text-sm text-muted">{site.howText || 'Book directly with the hotel: no middlemen, and your room is held while you pay.'}</p>
+        <p className="mt-3 text-sm text-muted">{site.howText || 'Book directly with the property: no middlemen, and your room is held while you pay.'}</p>
       </div>
       <div className="mt-10 grid gap-4 lg:grid-cols-3 lg:items-center lg:gap-0">
         <div className={cn(side, 'lg:rounded-r-none')}>

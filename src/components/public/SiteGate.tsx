@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useEffect, type ReactNode } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Clock, MapPinOff, PauseCircle, WifiOff } from 'lucide-react'
 import { Logo } from '../ui'
@@ -25,7 +25,7 @@ export function SiteGate({ children, current = site }: { children: ReactNode; cu
     const e = status.error
     if (e instanceof ApiRequestError && e.status === 404) return <NoProperty />
     return (
-      <SiteMessage icon={<WifiOff className="size-7" />} title="We couldn't load this hotel"
+      <SiteMessage icon={<WifiOff className="size-7" />} title="We couldn't load this site"
         text={e instanceof Error ? e.message : 'Check your connection, then try again.'}
         action={<button type="button" onClick={() => status.refetch()} className="font-semibold text-primary hover:underline">Try again</button>} />
     )
@@ -45,21 +45,34 @@ function Pending({ status, children }: { status: SiteStatus; children: ReactNode
   if (view.isLoading) return <Loading />
   if (view.data?.slug === status.slug) return children
   return <SiteMessage hotel icon={<Clock className="size-7" />} title={`${status.name} is coming soon`}
-    text={privateProblem() ?? (view.isError ? view.error.message : 'This hotel is getting its booking site ready. Check back soon to see its rooms and book a stay.')} />
+    text={privateProblem() ?? (view.isError ? view.error.message : 'This property is getting its booking site ready. Check back soon to see its rooms and book a stay.')} />
 }
 
 function PropertyState({ status, children }: { status: SiteStatus; children: ReactNode }) {
   // Stage 18.10: a live property whose free trial has ended is paused like a suspended one.
-  if (status.status === 'active' && !status.locked) return children
+  if (status.status === 'active' && !status.locked) {
+    // Basic (shortlets) has no website: its page is on the marketplace.
+    return status.website === false && !site.ownDomain && site.kind === 'property' ? <ToMarketplace slug={status.slug} /> : children
+  }
   if (status.status === 'pending') return <Pending status={status}>{children}</Pending>
   return <SiteMessage hotel icon={<PauseCircle className="size-7" />} title={`${status.name} isn't taking bookings right now`}
-    text="Online booking for this hotel is paused. If you already have a booking, it still stands: contact the hotel for anything about your stay." />
+    text="Online booking here is paused. If you already have a booking, it still stands: contact the property for anything about your stay." />
+}
+
+/** Pages only a property's own site has go to its marketplace page; bookings and links in emails keep their path and #code. */
+function ToMarketplace({ slug }: { slug: string }) {
+  useEffect(() => {
+    const { pathname, search, hash } = window.location
+    const own = /^\/(rooms|about|reviews|location|contact)?\/?$/.test(pathname)
+    window.location.replace(hrefOn('marketing', (own ? `/hotels/${slug}` : pathname) + search + hash))
+  }, [slug])
+  return <Loading />
 }
 
 export function NoProperty() {
   return (
-    <SiteMessage icon={<MapPinOff className="size-7" />} title="404 · No hotel at this address" code
-      text="Check the address for typos. The hotel may also have moved to a new address." />
+    <SiteMessage icon={<MapPinOff className="size-7" />} title="404 · No property at this address" code
+      text="Check the address for typos. The property may also have moved to a new address." />
   )
 }
 

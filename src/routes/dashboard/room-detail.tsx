@@ -12,6 +12,8 @@ import { Avatar, Button, Card, ConfirmModal, ErrorNote, FacilityIcon, Field, Img
 import { api } from '../../lib/api'
 import { roomQuery, roomStaysQuery, useUpdateRoom } from '../../lib/queries'
 import { roomCalendarQuery, useAddBlock, useRemoveBlock, useUpdateUnit } from '../../lib/admin-queries'
+import { UpgradeCard } from '../../components/admin/UpgradeCard'
+import { layoutLabel } from '../../lib/property-types'
 import { CalendarSyncCard } from '../../components/admin/CalendarSyncCard'
 import { DeskBookingForm } from '../../components/admin/DeskBookingForm'
 import { cn, fmtDate, fmtRange, fmtTime, money, toISO, todayISO, addDays } from '../../lib/utils'
@@ -37,6 +39,7 @@ export function RoomDetailPage() {
   const updateRoom = useUpdateRoom()
   // Stage 18.3: front desk sees rooms and blocked dates but doesn't change them (Postgres refuses it too).
   const can = useStaffPermissions()
+  const w = can.words
   const canEdit = room.hotelId ? can.canEditHotel(room.hotelId) : can.canEditAnyHotel
 
   const [active, setActive] = useState(0)
@@ -51,22 +54,22 @@ export function RoomDetailPage() {
 
   return (
     <div className="space-y-6">
-    <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Rooms', to: '/dashboard/rooms' }, { label: room.name }]} className="-mt-1 px-1" />
+    <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: w.Rooms, to: '/dashboard/rooms' }, { label: room.name }]} className="-mt-1 px-1" />
     <PageBanner
       image={gallery[active] ?? room.image}
-      chip={maintenance ? `Under maintenance · ${room.reopensOn ? `reopens ${fmtDate(room.reopensOn)}` : 'bookings paused'}` : `${stays.total} upcoming stays · ${CATEGORY_LABEL[room.category]}`}
+      chip={maintenance ? `Under maintenance · ${room.reopensOn ? `reopens ${fmtDate(room.reopensOn)}` : 'bookings paused'}` : `${stays.total} upcoming stays${can.shortlet ? '' : ` · ${CATEGORY_LABEL[room.category]}`}`}
       eyebrow={room.location}
       title={room.name}
       accent={`${money(room.price, room.currency ?? 'USD')} / night`}
       subtitle={room.description || undefined}
       action={
         <div className="flex shrink-0 items-center gap-2">
-          <Link to="/dashboard/rooms" aria-label="Back to rooms" title="Back to rooms"
+          <Link to="/dashboard/rooms" aria-label={`Back to ${w.rooms}`} title={`Back to ${w.rooms}`}
             className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
             <ChevronLeft className="size-5" />
           </Link>
           {canEdit && (
-            <button type="button" onClick={() => (api.supports.editRooms ? setEditing(true) : setEditingUnit(true))} aria-label="Edit room" title="Edit room"
+            <button type="button" onClick={() => (api.supports.editRooms ? setEditing(true) : setEditingUnit(true))} aria-label={`Edit ${w.room}`} title={`Edit ${w.room}`}
               className="grid size-11 place-items-center rounded-full border border-white/20 bg-white/10 text-white backdrop-blur-md transition hover:bg-white/20">
               <Pencil className="size-4" />
             </button>
@@ -112,17 +115,17 @@ export function RoomDetailPage() {
         <Card className="p-6">
           {!api.supports.editRooms && room.hotelId && (
             <p className="mb-4 rounded-2xl bg-surface-2 px-4 py-3 text-sm text-muted">
-              Name, price, guests and beds belong to the room type: edit them on the <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: room.hotelId }} className="font-medium text-primary hover:underline">hotel page</Link>.
+              Name, price, guests and beds belong to the {w.type}: edit them on the <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: room.hotelId }} className="font-medium text-primary hover:underline">property page</Link>.
             </p>
           )}
           {maintenance && (
             <p className="mb-4 flex items-center gap-2 rounded-2xl bg-warning-soft px-4 py-3 text-sm text-warning">
-              <Wrench className="size-4" /> This room is under maintenance and hidden from occupancy
+              <Wrench className="size-4" /> This {w.room} is under maintenance and hidden from occupancy
               {room.reopensOn ? ` until ${fmtDate(room.reopensOn, { weekday: 'short', month: 'short', day: 'numeric' })}.` : '.'}
             </p>
           )}
           <div className="flex items-center justify-between">
-            <h2 className="text-xl font-semibold text-strong">Room facts</h2>
+            <h2 className="text-xl font-semibold text-strong">{w.Room} facts</h2>
             <div className="flex items-center gap-2">
               <span className={cn('rounded-lg px-2.5 py-1 text-xs font-semibold', maintenance ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success')}>
                 {maintenance ? 'Maintenance' : 'Available'}
@@ -133,13 +136,15 @@ export function RoomDetailPage() {
           </div>
           <dl className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3">
             {[
-              { icon: BedDouble, label: 'Category', value: CATEGORY_LABEL[room.category]?.replace(/s$/, '') ?? room.category },
+              can.shortlet || room.bedrooms != null
+                ? { icon: BedDouble, label: 'Layout', value: layoutLabel(room) || 'Not set' }
+                : { icon: BedDouble, label: 'Category', value: CATEGORY_LABEL[room.category]?.replace(/s$/, '') ?? room.category },
               { icon: Users, label: 'Sleeps', value: `Up to ${room.capacity}` },
               { icon: BedSingle, label: 'Beds', value: room.beds || bedSetup(room.capacity) },
               { icon: LogIn, label: 'Check-in', value: `From ${fmtTime(room.checkInTime ?? DEFAULT_CHECK_IN)}` },
               { icon: LogOut, label: 'Check-out', value: `By ${fmtTime(room.checkOutTime ?? DEFAULT_CHECK_OUT)}` },
               { icon: MapPin, label: 'Location', value: room.location },
-              { icon: Hash, label: 'Room number', value: room.roomNumber ?? '—' },
+              { icon: Hash, label: can.shortlet ? 'Unit' : 'Room number', value: room.roomNumber ?? '—' },
               { icon: Layers, label: 'Floor', value: room.floor ?? '—' },
               { icon: Ban, label: 'Offered', value: room.isActive === false ? 'Switched off' : 'Yes' },
             ].map(({ icon: Icon, label, value }) => (
@@ -167,22 +172,23 @@ export function RoomDetailPage() {
       <div className="space-y-6">
         <Card className="p-5 sm:p-6">
           <div className="mb-4 flex items-center justify-between">
-            <h2 className="text-lg font-medium text-text">Book at the desk</h2>
+            <h2 className="text-lg font-medium text-text">{can.shortlet ? 'Book for a guest' : 'Book at the desk'}</h2>
             <span className="text-sm font-semibold text-primary">{money(room.price, room.currency ?? 'USD')} <span className="text-xs font-normal text-subtle">/night</span></span>
           </div>
           {room.isActive === false
-            ? <p className="rounded-2xl bg-surface-2 px-4 py-3 text-sm text-muted">This room is switched off. Switch it on to book it.</p>
+            ? <p className="rounded-2xl bg-surface-2 px-4 py-3 text-sm text-muted">This {w.room} is switched off. Switch it on to book it.</p>
             : <DeskBookingForm room={room} />}
         </Card>
 
-        {!canEdit && <ViewOnlyNote>Room status, details and blocked dates are changed by owners and managers.</ViewOnlyNote>}
+        {!canEdit && <ViewOnlyNote>{w.Room} status, details and blocked dates are changed by owners and managers.</ViewOnlyNote>}
         <fieldset disabled={!canEdit} className="min-w-0"><BlocksCard roomId={room.id} roomName={room.name} /></fieldset>
-        <CalendarSyncCard roomId={room.id} canEdit={canEdit} />
+        {can.has('calendar_sync') ? <CalendarSyncCard roomId={room.id} canEdit={canEdit} />
+          : <UpgradeCard title="Calendar sync" text="Keep Airbnb, Booking.com and other sites in step, so a night sold on one closes on the rest." />}
 
         <Card className="p-5 sm:p-6">
           <h2 className="text-lg font-medium text-text">Upcoming stays</h2>
           {upcoming.length === 0 ? (
-            <p className="mt-3 text-sm text-subtle">Nothing scheduled for this room.</p>
+            <p className="mt-3 text-sm text-subtle">Nothing scheduled for this {w.room}.</p>
           ) : (
             <ul className="mt-3 divide-y divide-border">
               {upcoming.map((b) => (
@@ -212,6 +218,7 @@ export function RoomDetailPage() {
 /** Put a room under maintenance, optionally with the date it reopens. */
 function MaintenanceModal({ open, onClose, roomId, roomName }: { open: boolean; onClose: () => void; roomId: string; roomName: string }) {
   const updateRoom = useUpdateRoom()
+  const w = useStaffPermissions().words
   const [reopensOn, setReopensOn] = useState('')
   const tomorrow = toISO(addDays(new Date(), 1))
 
@@ -220,7 +227,7 @@ function MaintenanceModal({ open, onClose, roomId, roomName }: { open: boolean; 
     updateRoom.mutate({ id: roomId, patch: { status: 'maintenance', reopensOn: reopensOn || null } }, {
       onSuccess: () => {
         toast.warning(`${roomName} is under maintenance`, {
-          description: reopensOn ? `New bookings are paused until ${fmtDate(reopensOn)}.` : 'New bookings are paused for this room.',
+          description: reopensOn ? `New bookings are paused until ${fmtDate(reopensOn)}.` : 'New bookings are paused for now.',
         })
         setReopensOn('')
         onClose()
@@ -234,13 +241,13 @@ function MaintenanceModal({ open, onClose, roomId, roomName }: { open: boolean; 
         <p className="text-sm leading-relaxed text-muted">
           {roomName} stops taking new bookings. Stays already booked are not changed.
         </p>
-        <Field label="Reopens on (optional)" hint="Leave empty if you don't know yet. Marking the room available clears it.">
+        <Field label="Reopens on (optional)" hint="Leave empty if you don't know yet. Marking it available clears it.">
           <Input type="date" min={tomorrow} value={reopensOn} onChange={(e) => setReopensOn(e.target.value)} />
         </Field>
         {updateRoom.error && <ErrorNote>{updateRoom.error.message}</ErrorNote>}
         <div className="flex justify-end gap-2">
           <Button type="button" variant="ghost" onClick={onClose}>Cancel</Button>
-          <Button type="submit" loading={updateRoom.isPending}><Wrench className="size-4" /> Pause room</Button>
+          <Button type="submit" loading={updateRoom.isPending}><Wrench className="size-4" /> Pause {w.room}</Button>
         </div>
       </form>
     </Modal>
@@ -271,7 +278,7 @@ function BlocksCard({ roomId, roomName }: { roomId: string; roomName: string }) 
   return (
     <Card className="p-5 sm:p-6">
       <h2 className="text-lg font-medium text-text">Blocked nights</h2>
-      <p className="mt-1 text-sm text-muted">Take the room out of service for some nights. Guests and the desk can't book them.</p>
+      <p className="mt-1 text-sm text-muted">Take it out of service for some nights. Guests and the desk can't book them.</p>
       {data.blocks.length > 0 && (
         <ul className="mt-4 divide-y divide-border rounded-2xl border border-border">
           {data.blocks.map((b) => (
@@ -302,20 +309,21 @@ function BlocksCard({ roomId, roomName }: { roomId: string; roomName: string }) 
 /** The physical room: its number, floor and whether it is offered at all. */
 function UnitModal({ room, onClose }: { room: Room; onClose: () => void }) {
   const update = useUpdateUnit()
+  const w = useStaffPermissions().words
   const [roomNumber, setRoomNumber] = useState(room.roomNumber ?? '')
   const [floor, setFloor] = useState(room.floor == null ? '' : String(room.floor))
   const [isActive, setIsActive] = useState(room.isActive !== false)
   function save(e: FormEvent) {
     e.preventDefault()
     update.mutate({ roomId: room.id, patch: { roomNumber, floor: floor === '' ? null : Number(floor), isActive } }, {
-      onSuccess: () => { toast.success(`Saved room ${roomNumber}`); onClose() },
+      onSuccess: () => { toast.success(`Saved ${roomNumber}`); onClose() },
     })
   }
   return (
     <Modal open onClose={onClose} title="Edit unit">
       <form onSubmit={save} className="space-y-4">
         <div className="grid grid-cols-2 gap-3">
-          <Field label="Room number"><Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} required maxLength={20} /></Field>
+          <Field label={w.room === 'unit' ? 'Unit name or number' : 'Room number'}><Input value={roomNumber} onChange={(e) => setRoomNumber(e.target.value)} required maxLength={20} /></Field>
           <Field label="Floor (optional)"><Input type="number" min={-5} max={200} value={floor} onChange={(e) => setFloor(e.target.value)} /></Field>
         </div>
         <Switch checked={isActive} onChange={setIsActive} label="Offered to guests and the desk" hint="Switched off, it can't be booked; stays already booked are kept." />
