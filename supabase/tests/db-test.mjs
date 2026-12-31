@@ -3614,6 +3614,9 @@ check('a shortlet plan takes shortlets only (RVG05)', js(wSl) === js(['RVG05', '
 wSl = await onPlan(null, async () => { const a = Array.isArray(await codeAs(SL, `update hotels set property_type = 'guest_house' where id = $1`, [sl.id]))
   await db.query(`update hotels set status = 'active' where id = $1`, [sl.id]); return [a, await codeAs(SL, `update hotels set property_type = 'hotel' where id = $1`, [sl.id])] })
 check('the type can be corrected while pending, and is fixed once live (RVO14)', js(wSl) === js([true, 'RVO14']), js(wSl))
+wSl = await onPlan(null, async () => [await codeAs(SL, `update hotels set on_marketplace = false where id = $1`, [sl.id]),
+  Array.isArray(await codeAs(U.main, `update hotels set on_marketplace = false where id = $1`, [sl.id]))])
+check('only the super admin takes a property off the marketplace', js(wSl) === js(['42501', true]), js(wSl))
 
 const paySl = (plan, months = 1) => payStart(SL, plan, months, sl.org).then((p) => Number(p.amount), (e) => e.code)
 wSl = await onPlan(null, async () => [await paySl('basic'), await paySl('business', 3), await paySl('scale'), await payStart(owner184, 'basic', 1).then(() => 'started', (e) => e.code)])

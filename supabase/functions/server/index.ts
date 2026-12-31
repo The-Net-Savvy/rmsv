@@ -4265,6 +4265,7 @@ app.patch('/admin/hotels/:id', async (c) => {
   if (('isActive' in body || 'isFeatured' in body) && role !== 'main_admin') {
     throw new ApiError(403, 'Only the main admin can activate, deactivate or feature a property')
   }
+  if ('onMarketplace' in body && role !== 'main_admin') throw new ApiError(403, 'Only the main admin can put a property on the marketplace or take it off')
   if ('currency' in body) {
     if (role !== 'main_admin') throw new ApiError(403, "Only the main admin can change a property's currency")
     body.currency = String(body.currency).toUpperCase()

@@ -1909,7 +1909,7 @@ if (SERVICE_KEY) {
     // --- Stage 18.6: property addresses and single-tenant hosting ---
     r = await call('/site/harbour-house-valletta')
     check('18.6 GET /site: a live property opens its booking site', r.status === 200 && r.json.status === 'active' && r.json.name === 'Harbour House Valletta'
-      && Object.keys(r.json).sort().join() === 'brandColor,brandColorDark,locked,logoUrl,name,properties,slug,status' && r.json.locked === false
+      && Object.keys(r.json).sort().join() === 'brandColor,brandColorDark,locked,logoUrl,name,properties,propertyType,slug,status,website' && r.json.website === true && r.json.locked === false
       && r.json.properties.every((p) => Object.keys(p).sort().join() === 'logoUrl,name,slug'), show(r))
     r = await call(`/site/${slug184}`)
     check('18.6 … the new (submitted, not approved) property is "coming soon"', r.status === 200 && r.json.status === 'pending' && r.json.name === 'Apitest Sunrise Lekki', show(r))
@@ -2084,7 +2084,7 @@ if (SERVICE_KEY) {
     r = await call('/hotels?marketplace=true&type=shortlet&pageSize=50')
     check('shortlets … then it is on the marketplace as a shortlet', r.status === 200 && r.json.items.some((h) => h.id === hotel18.id && h.propertyType === 'shortlet'), show(r))
     r = await call(h18, { method: 'PATCH', token: ownerToken, json: { onMarketplace: false } })
-    check("shortlets the owner can't move it on or off the marketplace", r.status === 403 || r.status === 409 || r.status === 400, show(r))
+    check("shortlets the owner can't move it on or off the marketplace", isErr(r, 403, /marketplace/), show(r))
     r = await call('/me', { token: ownerToken })
     check('shortlets GET /me says the organization is a shortlet', r.json.organizations?.[0]?.shortlet === true, show(r))
     r = await call(`/admin/room-types/${type18.id}`, { method: 'PATCH', token: ownerToken, json: { bedrooms: 2, bathrooms: 21 } })
@@ -2112,7 +2112,7 @@ if (SERVICE_KEY) {
     r = await ask18('something.vercel.app')
     check("domains a shared address can't be claimed → 400", isErr(r, 400), show(r))
     r = await ask18('https://www.Apitest-Bayside.com/')
-    check('domains the owner asks for theirs → waiting', r.status === 200 && r.json.domain === 'www.apitest-bayside.com' && r.json.status !== 'connected', show(r))
+    check('domains the owner asks for theirs → waiting', r.status === 200 && r.json.domain === 'apitest-bayside.com' && r.json.status !== 'connected', show(r))
     r = await call('/site-by-domain/www.apitest-bayside.com')
     check('domains … it opens nothing until it is connected → 404', isErr(r, 404), show(r))
     r = await call(`/admin/properties/${hotel18.id}/domain/connect`, { method: 'POST', token: ownerToken })
@@ -2128,7 +2128,9 @@ if (SERVICE_KEY) {
     r = await call('/site/apitest-bayside')
     check('plans Basic has no website', r.status === 200 && r.json.website === false && r.json.status === 'active', show(r))
     r = await call(perf18, { token: ownerToken })
-    check('plans … nor analytics → 409, says which plan has it', isErr(r, 409, /Business/), show(r))
+    check('plans … nor unit figures', r.status === 200 && r.json.items.length === 0, show(r))
+    r = await call('/admin/earnings?from=2026-12-01&to=2026-12-30', { token: ownerToken })
+    check('plans … nor earnings → 409, says which plan has them', isErr(r, 409, /Business/), show(r))
     r = await call('/admin/units/board?days=14', { token: ownerToken })
     check('plans … but keeps its calendar', r.status === 200, show(r))
   } finally {
