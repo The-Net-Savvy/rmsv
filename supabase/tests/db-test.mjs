@@ -2633,8 +2633,8 @@ check('… an address no property uses is null (a 404)', w186.ok && w186.rows[0]
 w186 = await site186('anon', '  Harbour-House-Valletta ')
 check('… case and spaces are ignored', w186.ok && w186.rows[0].s?.slug === 'harbour-house-valletta', JSON.stringify(w186))
 w186 = await site186('anon', 'sunrise-lekki')
-check('… and it reveals nothing else (slug, name, status, since 18.10 whether its trial locked it, and its logo and live sister properties)',
-  w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,logo_path,logo_url,name,properties,slug,status', JSON.stringify(w186))
+check('… and it reveals nothing else (slug, name, status, since 18.10 whether its trial locked it, its logo and live sister properties, what kind of property it is and whether it has a website)',
+  w186.ok && Object.keys(w186.rows[0].s).sort().join() === 'locked,logo_path,logo_url,name,properties,property_type,slug,status,website', JSON.stringify(w186))
 check('… a property still being set up lists no sister properties (only live ones are listed)', w186.ok && w186.rows[0].s.properties.length === 0, JSON.stringify(w186))
 
 // The property site: the hotel's own logo, and the organization's live properties for its Hotels/Rooms link.
@@ -3388,6 +3388,9 @@ const GUEST_FUNCTIONS = ['cancel_booking', 'my_reviews', 'complete_checkout', 'c
   'create_hotel_preview', 'hotel_preview',
   // Register a hotel: the super admin only (each checks); private_hotel stays server-only
   'register_hotel', 'renew_private_link', 'hand_over_hotel', 'remove_registered_hotel',
+  // Property types and shortlets: the unit board and performance (scoped by app.manages_hotel / app.edits_hotel), own domains (each checks
+  // app.edits_hotel or app.is_super_admin), and which property a domain opens (nothing private in the answer)
+  'admin_unit_board', 'admin_unit_performance', 'request_custom_domain', 'remove_custom_domain', 'connect_custom_domain', 'site_by_domain',
   // Stage 18.12: keep or remove a new property's sample data (checks app.edits_hotel itself)
   'resolve_sample_data',
   // Calendar sync: a room's link and card (each checks app.manages_hotel / app.edits_hotel itself)
@@ -3546,6 +3549,117 @@ for (const [what, sql, code] of [['a taken address', register(takenSlug), 'RVO02
   ['the same name twice', `select register_hotel('Twin', 'twin-a', 'Ikeja', 'Nigeria'), register_hotel('Twin', 'twin-b', 'Ikeja', 'Nigeria')`, 'RVO09']]) {
   const r = await attempt('authenticated', U.main, sql)
   check(`register: ${what} is refused (${code})`, !r.ok && r.code === code, r.code)
+}
+
+// --- property types and shortlets ----------------------------------------------------------------
+const SL = '00000000-0000-4000-8000-00000000c001'
+await db.query(`insert into auth.users (id, email, raw_user_meta_data) values ($1, 'host@lekkistays.test', $2)`, [SL, JSON.stringify({ signup: 'owner',
+  full_name: 'Host One', property_name: 'Lekki Stays', slug: 'lekki-stays', city: 'Lagos', country: 'Nigeria', currency: 'NGN', property_type: 'shortlet' })])
+const sl = await one(`select h.id, h.organization_id org, h.property_type, h.on_marketplace from hotels h where slug = 'lekki-stays'`)
+const slUnit = await one(`select r.id, r.room_number, t.name, t.bedrooms, t.bathrooms, r.is_sample from rooms r join room_types t on t.id = r.room_type_id where r.hotel_id = $1`, [sl.id])
+check('shortlet: signing up as a shortlet makes a shortlet, open to the marketplace', sl.property_type === 'shortlet' && sl.on_marketplace, js(sl))
+check('shortlet: it starts with one sample apartment (bedrooms and bathrooms), not a hotel\'s rooms',
+  (await one('select count(*)::int n from rooms where hotel_id = $1', [sl.id])).n === 1 && slUnit.is_sample && slUnit.bedrooms === 2 && slUnit.bathrooms === 2, js(slUnit))
+const slTodo = (await one('select app.setup_problems($1) p', [sl.id])).p.map((p) => p.message)
+check('shortlet: the checklist speaks of units', slTodo.some((m) => /sample unit types/.test(m)) && !slTodo.some((m) => /\broom/.test(m)), js(slTodo))
+check('hotels keep theirs: an owner who names no type gets a hotel', (await one('select property_type t from hotels where id = $1', [hotel184])).t === 'hotel')
+let wSl = await db.query('savepoint slbad').then(() => db.query(`insert into auth.users (id, email, raw_user_meta_data) values (gen_random_uuid(), 'x@castle.test', $1)`,
+  [JSON.stringify({ signup: 'owner', full_name: 'X', property_name: 'Castle', slug: 'a-castle', city: 'Lagos', country: 'Nigeria', property_type: 'castle' })])).then(() => 'made', (e) => e.code)
+await db.exec('rollback to savepoint slbad')
+check('an unknown property type is refused at sign-up (22023)', wSl === '22023', wSl)
+
+/** Put the shortlet's organization on a plan, then act as its owner (the scenario is rolled back). */
+const onPlan = (plan, fn) => trial1810(async () => {
+  await db.query(`update organizations set subscription = $2, plan = $3, paid_until = now() + interval '30 days' where id = $1`, [sl.org, plan ? 'active' : 'trial', plan])
+  return fn()
+})
+const codeAs = (uid, sql, params = []) => asKeep('authenticated', uid, (tx) => tx.query(sql, params)).then((r) => r.rows, (e) => e.code)
+const addSl = (slug, type = 'shortlet') => [`select create_property($1, $2, $2, 'Lagos', 'Nigeria', null, 'NGN', $3) p`, [sl.org, slug, type]]
+const addUnit = (n) => [`insert into rooms (hotel_id, room_type_id, room_number) select hotel_id, room_type_id, $2 from rooms where id = $1 returning id`, [slUnit.id, n]]
+const fill = async (n) => { for (let i = 0; i < n; i++) await db.query(...addUnit(`fill-${i}`)) }
+const addMember = async (n) => { for (let i = 0; i < n; i++) {
+  const id = (await one(`insert into auth.users (id, email, raw_app_meta_data) values (gen_random_uuid(), $1, '{"staff": true}') returning id`, [`helper${i}-${Math.random()}@lekkistays.test`])).id
+  const r = await codeAs(SL, `select admin_set_member($1, $2, 'front_desk', true)`, [id, sl.org])
+  if (typeof r === 'string') return r
+} return 'added' }
+
+wSl = await as('authenticated', SL, async (tx) => (await tx.query('select billing_overview() b')).rows[0].b)
+check('shortlet: Billing offers the shortlet plans at ₦7,000, ₦18,000 and ₦30,000, with its units and team', wSl[0].plans === 'shortlet' && wSl[0].units === 1 && wSl[0].team === 0
+  && Number(wSl[0].prices.basic) === 7000 && Number(wSl[0].prices.business) === 18000 && Number(wSl[0].prices.scale) === 30000, js(wSl))
+check('hotel: Billing still offers the hotel plans', (await as('authenticated', owner184, async (tx) => (await tx.query('select billing_overview() b')).rows[0].b))[0].plans === 'hotel')
+
+const has = async () => (await one(`select app.hotel_has($1,'website') w, app.hotel_has($1,'calendar_sync') c, app.hotel_has($1,'analytics') a, app.hotel_has($1,'custom_domain') d`, [sl.id]))
+const flags = {}
+for (const p of [null, 'basic', 'business', 'scale', 'enterprise']) flags[p ?? 'trial'] = Object.values(await onPlan(p, has)).map(Number).join('')
+check('plans: features are website, calendar sync, analytics, own domain: trial 1110, Basic 0000, Business 1110, Scale and Enterprise 1111',
+  js(flags) === js({ trial: '1110', basic: '0000', business: '1110', scale: '1111', enterprise: '1111' }), js(flags))
+wSl = await onPlan('basic', async () => (await one(`select site_status('lekki-stays') s`)).s)
+check('Basic has no website: site_status says so', wSl.website === false && wSl.property_type === 'shortlet', js(wSl))
+
+wSl = await onPlan('basic', async () => [await codeAs(SL, ...addSl('lekki-two')), await codeAs(SL, ...addUnit('Unit 2')), await addMember(1),
+  await codeAs(SL, `insert into calendar_feeds (hotel_id, room_id, name, url) values ($1, $2, 'Airbnb', 'https://www.airbnb.com/x.ics')`, [sl.id, slUnit.id]),
+  await codeAs(SL, 'select room_calendar_link($1)', [slUnit.id]), await codeAs(SL, `select admin_earnings(current_date - 7, current_date)`)])
+check('Basic: one property, one unit, nobody else, no calendar sync, no analytics', js(wSl) === js(['RVG01', 'RVG01', 'RVG01', 'RVG05', 'RVG05', 'RVG05']), js(wSl))
+wSl = await onPlan('business', async () => { await fill(18); const a = await codeAs(SL, ...addUnit('u20')); const b = await codeAs(SL, ...addUnit('u21')); return [Array.isArray(a), b, await addMember(3), await addMember(1)] })
+check('Business: 20 units and 3 team members, not one more (RVG01)', js(wSl) === js([true, 'RVG01', 'added', 'RVG01']), js(wSl))
+wSl = await onPlan('business', async () => { const out = []; for (const i of [2, 3, 4, 5, 6]) out.push(Array.isArray(await codeAs(SL, ...addSl(`lekki-${i}x`)))); return out })
+check('Business: 5 properties, not 6', js(wSl) === js([true, true, true, true, false]), js(wSl))
+wSl = await onPlan('scale', async () => { await fill(74); const b = await codeAs(SL, ...addUnit('u76')); return [b, await addMember(10), await addMember(1)] })
+check('Scale: 75 units and 10 team members, not one more (RVG01)', js(wSl) === js(['RVG01', 'added', 'RVG01']), js(wSl))
+wSl = await onPlan('business', async () => { await fill(19); await db.query('update rooms set is_active = false where id = $1', [slUnit.id])
+  const swap = Array.isArray(await codeAs(SL, ...addUnit('swap'))); return [swap, await codeAs(SL, 'update rooms set is_active = true where id = $1', [slUnit.id])] })
+check('a switched-off unit frees its place, and switching it back on is counted', js(wSl) === js([true, 'RVG01']), js(wSl))
+wSl = await onPlan('business', async () => [await codeAs(SL, ...addSl('lekki-hotel', 'hotel')), await codeAs(SL, `update hotels set property_type = 'hotel' where id = $1`, [sl.id])])
+check('a shortlet plan takes shortlets only (RVG05)', js(wSl) === js(['RVG05', 'RVG05']), js(wSl))
+wSl = await onPlan(null, async () => { const a = Array.isArray(await codeAs(SL, `update hotels set property_type = 'guest_house' where id = $1`, [sl.id]))
+  await db.query(`update hotels set status = 'active' where id = $1`, [sl.id]); return [a, await codeAs(SL, `update hotels set property_type = 'hotel' where id = $1`, [sl.id])] })
+check('the type can be corrected while pending, and is fixed once live (RVO14)', js(wSl) === js([true, 'RVO14']), js(wSl))
+
+const paySl = (plan, months = 1) => payStart(SL, plan, months, sl.org).then((p) => Number(p.amount), (e) => e.code)
+wSl = await onPlan(null, async () => [await paySl('basic'), await paySl('business', 3), await paySl('scale'), await payStart(owner184, 'basic', 1).then(() => 'started', (e) => e.code)])
+check('paying: Basic ₦7,000, Business 3 × ₦18,000, Scale ₦30,000; a hotel can\'t take a shortlet plan (RVG05)', js(wSl) === js([7000, 54000, 30000, 'RVG05']), js(wSl))
+wSl = await onPlan(null, async () => { await fill(1); const units = await paySl('basic'); await db.query(`delete from rooms where room_number = 'fill-0'`)
+  await addMember(1); const team = await paySl('basic'); await db.query(`delete from memberships where organization_id = $1 and role <> 'owner'`, [sl.org])
+  await db.query(`insert into calendar_feeds (hotel_id, room_id, name, url) values ($1, $2, 'Airbnb', 'https://www.airbnb.com/x.ics')`, [sl.id, slUnit.id]); return [units, team, await paySl('basic'), await paySl('business')] })
+check('paying for Basic is refused with 2 units, a team member (RVG01) or connected calendars (RVG05); Business takes them', js(wSl) === js(['RVG01', 'RVG01', 'RVG05', 18000]), js(wSl))
+wSl = await onPlan(null, async () => { const p = await payStart(SL, 'basic', 1, sl.org); await payConfirm(p.reference, 700000, 'NGN'); return one('select plan, subscription from organizations where id = $1', [sl.org]) })
+check('a verified Basic payment activates it', js(wSl) === js({ plan: 'basic', subscription: 'active' }), js(wSl))
+wSl = [await attempt('authenticated', U.main, `select admin_set_subscription('${org1810}', 'activate', 'scale')`), await attempt('authenticated', U.main, `select admin_set_subscription('${sl.org}', 'activate', 'scale')`)]
+check('the super admin can\'t put a hotel on a shortlet plan by mistake (RVG05)', wSl[0].code === 'RVG05' && wSl[1].ok, js(wSl.map((x) => x.code ?? 'ok')))
+
+// Own domains
+const ask = (d) => codeAs(SL, 'select request_custom_domain($1, $2) d', [sl.id, d])
+wSl = await onPlan('scale', async () => {
+  const first = (await ask('https://WWW.LekkiStays.com/rooms'))[0].d
+  const before = (await one(`select site_by_domain('www.lekkistays.com') s`)).s
+  const told = (await one(`select count(*)::int n from notifications where kind = 'domain_requested' and user_id = $1`, [U.main])).n
+  const own = await codeAs(SL, 'select connect_custom_domain($1)', [sl.id])
+  await asKeep('authenticated', U.main, (tx) => tx.query('select connect_custom_domain($1)', [sl.id]))
+  const after = [(await one(`select site_by_domain('www.lekkistays.com') s`)).s, (await one(`select site_by_domain('lekkistays.com') s`)).s]
+  const note = (await one(`select count(*)::int n from notifications where kind = 'domain_connected' and user_id = $1`, [SL])).n
+  const bad = await ask('not a domain')
+  await db.query(`update organizations set plan = 'business' where id = $1`, [sl.org])
+  const lost = (await one(`select site_by_domain('lekkistays.com') s`)).s
+  return [first.domain, first.status, before, told, own, after, note, bad, lost]
+})
+check('own domain: asked for (any spelling), connected only by the super admin, both told, and it follows the plan',
+  js(wSl) === js(['lekkistays.com', 'requested', null, 1, '42501', ['lekki-stays', 'lekki-stays'], 1, '22023', null]), js(wSl))
+wSl = [await onPlan('business', () => ask('lekkistays.com')), await attempt('authenticated', U.ekoAdmin, `select request_custom_domain('${sl.id}', 'x.com')`), await attempt('anon', null, `select * from custom_domains`)]
+check('own domain: not on Business (RVG05), not for another team (P0002), not readable by visitors (42501)', wSl[0] === 'RVG05' && wSl[1].code === 'P0002' && wSl[2].code === '42501', js(wSl))
+
+// The board and performance
+wSl = await trial1810(async () => {
+  await db.query(`insert into room_blocks (hotel_id, room_id, starts_on, ends_on) values ($1, $2, current_date + 1, current_date + 3)`, [sl.id, slUnit.id])
+  const get = (uid) => as('authenticated', uid, async (tx) => [(await tx.query('select admin_unit_board(current_date, 14) b')).rows[0].b, (await tx.query('select admin_unit_performance(current_date - 29, current_date) b')).rows[0].b])
+  return { mine: await get(SL), other: await get(U.ekoAdmin), guest: await attempt('authenticated', U.alice, 'select admin_unit_board(current_date, 14)') }
+})
+check('unit board: the owner sees their unit and its blocked nights', wSl.mine[0].length === 1 && wSl.mine[0][0].stays.length === 1 && wSl.mine[0][0].stays[0].kind === 'blocked', js(wSl.mine[0]))
+check('unit board and performance: only the caller\'s own properties; guests are refused', wSl.other.every((l) => l.length > 0 && l.every((u) => u.hotel_id !== sl.id)) && wSl.guest.code === '42501' && wSl.mine[1].length === 1, js(wSl.guest))
+{
+  const rows = await as('authenticated', U.ekoAdmin, async (tx) => ({ board: (await tx.query(`select admin_unit_board(current_date - 10, 62) b`)).rows[0].b, desk: (await tx.query(`select id::text, room_id from app.desk_bookings() where status <> 'cancelled' and check_in < current_date + 52 and check_out > current_date - 10`)).rows }))
+  const onBoard = rows.board.flatMap((u) => u.stays.filter((s) => s.kind === 'booking').map((s) => s.booking_id)).sort()
+  const roomsShown = new Set(rows.board.map((u) => u.room_id))
+  check('unit board: exactly the desk\'s bookings for those nights', js(onBoard) === js(rows.desk.filter((d) => roomsShown.has(d.room_id)).map((d) => d.id).sort()) && onBoard.length > 0, `${onBoard.length} vs ${rows.desk.length}`)
 }
 
 // --- optional: write the policy table --------------------------------------------------
