@@ -135,7 +135,7 @@ const demoRequests: DemoRequestsApi = {
       const next = save({ ...r, status: 'confirmed', scheduledAt: new Date(at).toISOString(), meetingLink: link, message, updatedAt: now })
       const when = fmtWhen(next.scheduledAt!)
       logDemoEmail(r.contactEmail, `Your Roomsville demo is booked for ${when}`, [
-        `Hello ${r.contactName},`, `Your demo call for ${r.organizationName ?? 'your hotel'} is booked for ${when}.`,
+        `Hello ${r.contactName},`, `Your demo call for ${r.organizationName ?? 'your property'} is booked for ${when}.`,
         link ? `Join here at that time: ${link}` : `We'll call you on ${r.phone}.`, ...(message ? [message] : []),
       ])
       demoNotifyStaffEmail(r.contactEmail, {
@@ -153,7 +153,7 @@ const demoRequests: DemoRequestsApi = {
     const message = (change.message ?? '').trim() || r.message
     const next = save({ ...r, status: 'cancelled', cancelledBy: 'admin', message, updatedAt: now })
     logDemoEmail(r.contactEmail, 'Your Roomsville demo call was cancelled', [
-      `Hello ${r.contactName},`, `We've had to cancel the demo call for ${r.organizationName ?? 'your hotel'}.`, ...(message ? [message] : []),
+      `Hello ${r.contactName},`, `We've had to cancel the demo call for ${r.organizationName ?? 'your property'}.`, ...(message ? [message] : []),
       'You can ask for another one from your dashboard whenever suits you.',
     ])
     demoNotifyStaffEmail(r.contactEmail, {

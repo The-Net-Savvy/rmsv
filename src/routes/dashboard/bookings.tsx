@@ -85,7 +85,7 @@ export function BookingsPage() {
           <Input value={search} onChange={(e) => { setSearch(e.target.value); setPage(1) }} placeholder="Reference, guest, email or room" className="pl-10" />
         </label>
         <Select aria-label="Hotel" value={hotelId} onChange={(e) => narrow({ hotelId: e.target.value })}>
-          <option value="">All hotels</option>
+          <option value="">All properties</option>
           {data?.hotels.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
         </Select>
         <label className="flex items-center gap-2 text-sm text-muted">From <Input type="date" value={from} onChange={(e) => narrow({ from: e.target.value })} aria-label="Stays from" className="w-auto" /></label>

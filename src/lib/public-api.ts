@@ -6,7 +6,7 @@
 import { demoRoomBlocked, demoRoomTakenElsewhere } from './demo-admin'
 import { latency, localDb } from './api'
 import { demoCatalog, demoStatus, type DemoHotel } from './content-api'
-import { demoHotelLocked } from './platform-api'
+import { demoHotelHas, demoHotelLocked } from './platform-api'
 import { loadPrivateSite, type PrivateKey } from './private-view'
 import { readDemoRegistrations, writeDemoRegistrations } from './register-api'
 import { ApiRequestError, fetchAPI } from './http'
@@ -59,7 +59,7 @@ function demoProblem(message: string, status = 400) {
 function demoRoomType(r: Room, hotelId: string, amenities: AmenityRef[]): PublicRoomType {
   return {
     id: r.id, hotelId, name: r.name, description: r.description, basePrice: r.price,
-    maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null,
+    maxAdults: r.capacity, maxChildren: r.capacity >= 3 ? 1 : 0, beds: r.beds, sizeSqm: null, bedrooms: r.bedrooms ?? null, bathrooms: r.bathrooms ?? null,
     images: r.gallery.length ? r.gallery : r.image ? [r.image] : [],
     amenities: r.facilities.flatMap((code) => amenities.filter((a) => a.code === code)),
     roomCount: 1,
@@ -151,13 +151,13 @@ const localPublic: PublicApi = {
       .filter((x) => (x.organizationId ?? null) === (h.organizationId ?? null) && x.isActive && demoStatus(x) === 'active' && !demoHotelLocked(x))
       .sort((a, b) => a.name.localeCompare(b.name))
       .map((x) => ({ slug: x.slug, name: x.name, logoUrl: x.logoUrl ?? null }))
-    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h), logoUrl: h.logoUrl ?? null, properties, ...hotelColours(readDemoSiteContent(h.id)) }
+    return { slug: h.slug, name: h.name, status: demoStatus(h), locked: demoHotelLocked(h), logoUrl: h.logoUrl ?? null, properties, propertyType: h.propertyType ?? 'hotel', website: demoHotelHas(h, 'website'), ...hotelColours(readDemoSiteContent(h.id)) }
   },
   async searchHotels(q) {
     checkStay(q.stay)
     const { cat, amenities, hotelOf } = demoWorld()
     const text = q.q?.toLowerCase()
-    let list = cat.hotels.filter((h) => h.isActive).map((h) => {
+    let list = cat.hotels.filter((h) => h.isActive && (!q.type || (h.propertyType ?? 'hotel') === q.type) && (!q.marketplace || h.onMarketplace !== false)).map((h) => {
       const rooms = hotelOf(h)
       return { hotel: demoHotel(h, rooms, q.stay ?? null, amenities), codes: demoHotelAmenities(rooms, cat).map((a) => a.code) }
     })
@@ -236,12 +236,12 @@ const localPublic: PublicApi = {
     if (!room || !h) throw demoProblem('Room type not found', 404)
     const t = demoRoomType(room, h.id, amenities)
     const rules = cat.settings[h.id]
-    if (!rules) throw demoProblem('This hotel has not published its prices yet', 409)
+    if (!rules) throw demoProblem('This property has not published its prices yet', 409)
     const offered = demoServices(cat, h.id)
     const seen = new Set<string>()
     const services = req.services.map(({ serviceId, quantity }) => {
       const sv = offered.find((x) => x.id === serviceId)
-      if (!sv) throw demoProblem("That extra isn't offered by this hotel")
+      if (!sv) throw demoProblem("That extra isn't offered by this property")
       if (seen.has(serviceId)) throw demoProblem('Each extra can be added once (change its quantity instead)')
       if (!(quantity >= 1 && quantity <= 20)) throw demoProblem('Service quantity must be from 1 to 20')
       seen.add(serviceId)
@@ -307,6 +307,7 @@ const supabasePublic: PublicApi = {
     const set = (k: string, v: string | number | boolean | undefined) => { if (v !== undefined && v !== '') p.set(k, String(v)) }
     set('q', q.q); set('sort', q.sort); set('page', q.page); set('pageSize', q.pageSize)
     set('minPrice', q.minPrice); set('maxPrice', q.maxPrice); if (q.minPrice !== undefined || q.maxPrice !== undefined) set('currency', q.currency); set('minStars', q.minStars); set('minRating', q.minRating)
+    set('type', q.type); if (q.marketplace) set('marketplace', true)
     set('featured', q.featured); set('amenities', q.amenities?.join(','))
     return fetchAPI(withQuery('/hotels', p))
   },
@@ -343,7 +344,7 @@ const supabasePublic: PublicApi = {
     }
   },
   async locations(q) {
-    return (await fetchAPI<{ items: PlaceSuggestion[] }>(withQuery('/locations', new URLSearchParams(q.trim() ? { q: q.trim() } : {})))).items
+    return (await fetchAPI<{ items: PlaceSuggestion[] }>(withQuery('/locations', new URLSearchParams({ ...(q.trim() ? { q: q.trim() } : {}), ...(site.kind === 'marketing' ? { marketplace: 'true' } : {}) })))).items
   },
   async hotelAmenities() {
     return (await fetchAPI<{ items: AmenityRef[] }>('/amenities?scope=hotel')).items
@@ -400,7 +401,7 @@ export const publicApi: PublicApi = {
     const type = p?.hotel.roomTypes.find((t) => t.id === req.roomTypeId)
     if (!p || !type) return backend.quote(req)
     const rules = p.hotel.settings
-    if (!rules) throw new ApiRequestError(409, 'This hotel has not published its prices yet')
+    if (!rules) throw new ApiRequestError(409, 'This property has not published its prices yet')
     const services = req.services.flatMap(({ serviceId, quantity }) => {
       const s = p.hotel.services.find((x) => x.id === serviceId)
       return s ? [{ id: s.id, name: s.name, price: Number(s.price), pricing: s.pricing, quantity }] : []

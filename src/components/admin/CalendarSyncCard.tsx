@@ -27,7 +27,7 @@ export function CalendarSyncCard({ roomId, canEdit }: { roomId: string; canEdit:
     <Card className="p-5 sm:p-6">
       <h2 className="flex items-center gap-2 text-lg font-medium text-text"><SyncIcon className="size-4 text-primary" /> Calendar sync</h2>
       <p className="mt-1 text-sm text-muted">
-        Is this room also on Airbnb, Booking.com or another site? Swap calendar links so a night sold on one closes on the other.
+        Is it also on Airbnb, Booking.com or another site? Swap calendar links so a night sold on one closes on the other.
       </p>
       {isLoading && <div className="mt-4"><LoadingSpinner /></div>}
       {error && <div className="mt-4"><ErrorNote>Couldn't load the calendars: {error.message}</ErrorNote></div>}
@@ -53,7 +53,7 @@ export function CalendarSyncCard({ roomId, canEdit }: { roomId: string; canEdit:
                 {data.feeds.map((f) => <FeedRow key={f.id} feed={f} canEdit={canEdit} dates={data.events.filter((e) => e.feedId === f.id).length} />)}
               </ul>
             )}
-            {!canEdit && data.feeds.length === 0 && <p className="mt-2 text-sm text-subtle">This room follows no other calendar.</p>}
+            {!canEdit && data.feeds.length === 0 && <p className="mt-2 text-sm text-subtle">It follows no other calendar.</p>}
             {canEdit && <AddFeed roomId={roomId} />}
           </section>
 
@@ -169,12 +169,12 @@ function OwnLink({ roomId, link }: { roomId: string; link: { token: string; last
   }
   return (
     <section>
-      <h3 className="text-sm font-semibold text-strong">2. Send this room's dates to other sites</h3>
+      <h3 className="text-sm font-semibold text-strong">2. Send these dates to other sites</h3>
       <p className="mt-1 text-sm text-muted">Paste this link into the other site's “Import calendar”. It shows dates only, never guests or prices.</p>
       {link ? (
         <>
           <div className="mt-3 flex gap-2">
-            <Input readOnly value={url} aria-label="This room's calendar link" onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
+            <Input readOnly value={url} aria-label="Your calendar link" onFocus={(e) => e.currentTarget.select()} className="font-mono text-xs" />
             <Button type="button" variant="outline" onClick={copy}>{copied ? <Check className="size-4" /> : <Copy className="size-4" />} {copied ? 'Copied' : 'Copy'}</Button>
           </div>
           <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-subtle">

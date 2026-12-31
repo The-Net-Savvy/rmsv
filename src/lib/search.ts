@@ -3,7 +3,9 @@
  * navigated back to. These helpers read it (TanStack Router `validateSearch`) and check a stay
  * with the same rules and messages as the server.
  */
-import type { HotelQuery, HotelSort, Stay } from './types'
+import type { HotelQuery, HotelSort, PropertyType, Stay } from './types'
+import { PROPERTY_TYPES } from './property-types'
+import { site } from './tenant'
 import { nightsBetween, todayISO } from './utils'
 
 /** Stay fields as they appear in the URL. */
@@ -27,6 +29,8 @@ export interface HotelsSearch extends StaySearch {
   currency?: string
   minStars?: number
   amenities?: string
+  /** Hotels, shortlets, guest houses or hostels only. */
+  type?: PropertyType
 }
 
 const ISO = /^\d{4}-\d{2}-\d{2}$/
@@ -61,6 +65,7 @@ export function parseHotelsSearch(s: Record<string, unknown>): HotelsSearch {
     maxPrice: int(s.maxPrice, 0, 1_000_000_000),
     currency: typeof s.currency === 'string' && /^[A-Z]{3}$/.test(s.currency) ? s.currency : undefined,
     minStars: int(s.minStars, 1, 5),
+    type: PROPERTY_TYPES.find((p) => p.id === s.type)?.id,
     amenities: typeof s.amenities === 'string' && /^[a-z0-9-]+(,[a-z0-9-]+)*$/.test(s.amenities) ? s.amenities : undefined,
   }
 }
@@ -113,6 +118,9 @@ export function hotelQueryFrom(s: HotelsSearch, pageSize = 9): HotelQuery {
   return {
     q: s.q, sort: s.sort, page: s.page ?? 1, pageSize, minPrice: s.minPrice, maxPrice: s.maxPrice, currency: s.currency, minStars: s.minStars,
     amenities: s.amenities?.split(','), stay: stayFromSearch(s),
+    type: s.type,
+    // On Roomsville's own address the list is the marketplace; a single site lists everything it has.
+    marketplace: site.kind === 'marketing' || undefined,
   }
 }
 

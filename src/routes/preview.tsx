@@ -203,7 +203,7 @@ function MakeItYours({ hotel }: { hotel: HotelPreviewPage }) {
         </p>
         <ul className="mt-5 list-disc space-y-1 pl-5 text-sm text-text">
           <li>Free for {TRIAL_DAYS} days, no card needed</li>
-          <li>Then {money(nigeria.prices.starter, nigeria.currency)} a month for one property</li>
+          <li>Then {money(nigeria.prices.starter!, nigeria.currency)} a month for one property</li>
           <li>No commission to {site.siteName}. Paystack's fee applies to online payments</li>
         </ul>
         <div className="mt-8 flex flex-wrap gap-3">

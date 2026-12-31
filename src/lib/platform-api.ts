@@ -12,11 +12,11 @@ import { demoCatalog, demoProblemsFor, demoStatus, demoWriteStatus, type DemoHot
 import { DEMO_ORG } from './demo-admin'
 import { demoNotifyStaffEmail } from './demo-notifications'
 import { ApiRequestError, fetchAPI } from './http'
-import { DEMO_STAFF, isSupabaseConfigured } from './supabase'
+import { DEMO_HOST, DEMO_STAFF, isSupabaseConfigured } from './supabase'
 import type {
   NotificationKind, PlanName, PlatformOrganization, PlatformOverview, PlatformProperty, PropertyStatus, PropertyStatusResult, Subscription, SubscriptionResult,
 } from './types'
-import { TRIAL_DAYS } from './plans'
+import { isShortletPlan, orgHas, PLAN_NAME, TRIAL_DAYS, type PlanFeature } from './plans'
 import { uid } from './utils'
 
 export interface PlatformApi {
@@ -48,8 +48,14 @@ export const BILLING_GRACE_DAYS = 7
 export const orgLocked = (o: Pick<DemoOrganization, 'subscription' | 'trialEndsAt' | 'paidUntil'>) =>
   o.subscription === 'trial' ? !!o.trialEndsAt && Date.parse(o.trialEndsAt) <= Date.now()
     : (o.subscription ?? 'active') === 'active' && !!o.paidUntil && Date.parse(o.paidUntil) + BILLING_GRACE_DAYS * 86_400_000 <= Date.now()
+const HOST_ORG: DemoOrganization = {
+  ...DEMO_HOST.organization, ownerName: DEMO_HOST.name, ownerEmail: DEMO_HOST.email, createdAt: '2026-09-01T09:00:00.000Z', subscribedAt: '2026-09-08T09:00:00.000Z',
+}
+/** The organizations signed up on this browser, and the demo shortlet host's (until it is changed and saved with them). */
 const readOrgs = (): DemoOrganization[] => {
-  try { return JSON.parse(localStorage.getItem(ORGS_KEY) ?? '[]') as DemoOrganization[] } catch { return [] }
+  let saved: DemoOrganization[] = []
+  try { saved = JSON.parse(localStorage.getItem(ORGS_KEY) ?? '[]') as DemoOrganization[] } catch { /* storage unavailable */ }
+  return saved.some((o) => o.id === HOST_ORG.id) ? saved : [...saved, HOST_ORG]
 }
 /** Billing (demo mode): the organizations signed up on this browser, and saving a change to one. */
 export const readDemoOrganizations = readOrgs
@@ -70,6 +76,11 @@ export const removeDemoOrganization = (id: string) => writeOrgs(readOrgs().filte
 /** Stage 18.10: whether a demo property's organization is on a trial that has run out (its site is paused). */
 export function demoHotelLocked(h: DemoHotel): boolean {
   return orgLocked(orgOf(h, readOrgs()))
+}
+/** Demo mode's app.hotel_has: does this property's plan include the feature? */
+export function demoHotelHas(h: DemoHotel, feature: PlanFeature): boolean {
+  const o = orgOf(h, readOrgs())
+  return orgHas({ subscription: o.subscription ?? 'active', plan: o.plan ?? null }, feature)
 }
 /** Demo calls: an organization's name and whether it is the platform's own (demo mode). */
 export function demoOrganizationInfo(id: string): { name: string; isDefault: boolean } | null {
@@ -111,6 +122,7 @@ function demoOverview(): PlatformOverview {
       rooms: roomIds.size,
       bookings30d: mine.filter((b) => LIVE.includes(b.status) && Date.parse(b.createdAt) >= since).length,
       upcoming: mine.filter((b) => b.status === 'confirmed' && b.checkOut > today).length,
+      propertyType: h.propertyType ?? 'hotel', customDomain: h.customDomain ?? null,
       lastChange: last ? { to: last.to, from: last.from, reason: last.reason, at: last.at } : null,
     }
     const org = orgOf(h, orgs)
@@ -200,6 +212,9 @@ function demoSetSubscription(organizationId: string, change: { action: 'activate
   }
   if (o.awaitingOwner) throw new ApiRequestError(409, `${o.name} has no owner yet: hand it over first, and its trial starts then`)
   if (change.action === 'activate') {
+    if (isShortletPlan(change.plan) && demoCatalog().hotels.some((h) => h.organizationId === o.id && (h.propertyType ?? 'hotel') !== 'shortlet')) {
+      throw new ApiRequestError(409, `The ${PLAN_NAME[change.plan]} plan is for shortlets only, and ${o.name} has other properties`)
+    }
     Object.assign(o, { subscription: 'active', plan: change.plan, subscribedAt: o.subscribedAt ?? new Date().toISOString() })
     if (o.ownerEmail) {
       demoNotifyStaffEmail(o.ownerEmail, {

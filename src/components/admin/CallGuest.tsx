@@ -4,7 +4,7 @@ import { useStatusChange } from './StatusChange'
 import type { BookingWithRelations } from '../../lib/types'
 import { cn, telHref, whatsappHref } from '../../lib/utils'
 
-/** Reserved online to pay at the hotel, and nobody has confirmed it yet. */
+/** Reserved online to pay at the property, and nobody has confirmed it yet. */
 export const needsCall = (b: Pick<BookingWithRelations, 'status' | 'confirmBy'>) => b.status === 'pending' && !!b.confirmBy
 
 /** "by 15:05", or "by Thu 15:05" when that isn't today (the desk's own clock). */
@@ -27,7 +27,7 @@ export function CallGuest({ booking: b, className }: { booking: BookingWithRelat
       {change.modal}
       <div>
         <p className="font-semibold text-strong">Call {b.guest.fullName} to confirm</p>
-        <p className="mt-1 text-sm text-text">Nothing is paid yet: they pay at the hotel. Check they are coming, then confirm.</p>
+        <p className="mt-1 text-sm text-text">Nothing is paid yet: they pay at the property. Check they are coming, then confirm.</p>
         <p className="mt-1.5 flex items-center gap-1.5 text-sm font-medium text-text"><Clock className="size-4 text-warning" /> Confirm {confirmByLabel(b.confirmBy!)}, or the room goes back on sale.</p>
       </div>
       {phone ? (

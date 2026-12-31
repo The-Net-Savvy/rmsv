@@ -88,7 +88,7 @@ function demoReviewNotices(r: DemoReview, event: 'new' | 'edited' | 'moderated')
     demoNotifyGuest(r.userId, { kind: published ? 'review_published' : 'review_hidden', hotelId: r.hotelId, bookingReference: r.stayReference || null,
       title: published ? 'Your review is live' : 'Your review was hidden', link: published ? `/hotels/${hotel.slug}` : '/account/bookings',
       source: 'db:reviews.moderated', dedupeKey: `review_${r.status}:${r.id}:${r.moderatedAt}`,
-      body: `${published ? `Your review of ${hotel.name} is on its page.` : `The hotel hid your review of ${hotel.name}.`}${r.moderationNote ? ` Note from the hotel: ${r.moderationNote}` : ''}` })
+      body: `${published ? `Your review of ${hotel.name} is on its page.` : `The property hid your review of ${hotel.name}.`}${r.moderationNote ? ` Note from the property: ${r.moderationNote}` : ''}` })
   }
 }
 
@@ -179,7 +179,7 @@ const localReviews: ReviewsApi = {
     if (text && text.length > NOTE_MAX) throw new ApiRequestError(400, `The note can be at most ${NOTE_MAX} characters`)
     const all = readDemoReviews()
     const i = all.findIndex((r) => r.id === id && mine(r.hotelId))
-    if (i < 0) throw new ApiRequestError(404, 'Review not found (or it belongs to a hotel you do not manage)')
+    if (i < 0) throw new ApiRequestError(404, 'Review not found (or it belongs to a property you do not manage)')
     const r = { ...all[i]!, status, moderationNote: text, moderatedAt: new Date().toISOString(), moderatedBy: staffAuth.user!.id }
     all[i] = r
     writeDemoReviews(all)

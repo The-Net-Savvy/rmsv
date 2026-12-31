@@ -8,9 +8,10 @@ import { demoHotelOf } from './admin-api'
 import { staffAuth } from './auth'
 import { demoCatalog } from './content-api'
 import {
-  DEMO_ORG, demoMembership, readAllDemoDeskPayments, readDemoSettings, readDemoStaff, writeDemoSettings, writeDemoStaff, type DemoStaff,
+  DEMO_ORG, demoMembership, readAllDemoDeskPayments, readDemoHostStaff, readDemoSettings, readDemoStaff, writeDemoHostStaff, writeDemoSettings, writeDemoStaff, type DemoStaff,
 } from './demo-admin'
 import { ORG_ROLE_LABEL } from './permissions'
+import { orgHas, PLAN_LIMITS, PLAN_NAME } from './plans'
 import { demoHoldMinutes, setDemoHoldMinutes } from './demo-holds'
 import { logDemoEmail } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
@@ -51,6 +52,18 @@ const withMe = (s: DemoStaff): StaffMember => ({ ...s, isMe: s.email.toLowerCase
 function mustBeMain(action: string) {
   if (!isMainAdmin()) throw problem(403, `Only the main admin can ${action}`)
 }
+/** Whose team the demo pages show: Roomsville's for the demo manager, the demo shortlet host's own for the host. */
+const myOrg = () => (isMainAdmin() ? DEMO_ORG : staffAuth.user!.organizations![0]!)
+const readTeam = () => (isMainAdmin() ? readDemoStaff(me()) : readDemoHostStaff())
+const writeTeam = (rows: DemoStaff[]) => (isMainAdmin() ? writeDemoStaff(rows) : writeDemoHostStaff(rows))
+/** As app.limit_team: a shortlet plan includes so many team members besides the owner. */
+function teamPlace(rows: DemoStaff[]) {
+  const o = isMainAdmin() ? null : staffAuth.user?.organizations?.[0]
+  const limit = o?.subscription === 'active' && o.plan && o.plan !== 'enterprise' ? PLAN_LIMITS[o.plan].team : undefined
+  if (limit === undefined || rows.length <= limit) return
+  throw problem(409, limit === 0 ? 'The Basic plan is for you alone: move to the Business plan on Billing to add your team'
+    : `The ${PLAN_NAME[o!.plan!]} plan includes ${limit} team members besides you: choose a bigger plan on Billing to add more`)
+}
 /** Same rules as admin_set_member: a limited member needs at least one property; owners cover every property. */
 function checkProperties(role: OrgRole, allProperties: boolean, hotelIds: string[]) {
   if (role === 'owner' || allProperties) return []
@@ -64,7 +77,7 @@ function checkProperties(role: OrgRole, allProperties: boolean, hotelIds: string
 function placed(row: DemoStaff, role: TeamRole, allProperties: boolean, hotelIds: string[]): DemoStaff {
   if (role === 'main_admin') return { ...row, role: 'main_admin', hotelIds: [], memberships: row.memberships.length ? row.memberships : demoMembership('owner') }
   const ids = checkProperties(role, allProperties, hotelIds)
-  return { ...row, role: row.role === 'main_admin' ? 'main_admin' : 'hotel_admin', hotelIds: ids, memberships: demoMembership(role, ids) }
+  return { ...row, role: row.role === 'main_admin' ? 'main_admin' : 'hotel_admin', hotelIds: ids, memberships: demoMembership(role, ids, myOrg()) }
 }
 /** An organization keeps an owner (RVS04 in Postgres). */
 function keepsAnOwner(rows: DemoStaff[]) {
@@ -115,6 +128,7 @@ const hotelOfBooking = (b: Booking) => {
   const room = localDb.load().rooms.find((r) => r.id === b.roomId)
   return room ? demoHotelOf(room) : null
 }
+const demoMine = (hotelId: string) => staffAuth.user?.hotelIds == null || staffAuth.user.hotelIds.includes(hotelId)
 function checkRange(from: string, to: string) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(from) || !/^\d{4}-\d{2}-\d{2}$/.test(to)) throw problem(400, 'Dates must look like 2027-01-31')
   if (to < from) throw problem(400, '"to" can\'t be before "from"')
@@ -127,29 +141,30 @@ function demoSettings(): PlatformSettings {
 
 const localTeam: TeamApi = {
   async team() {
-    return latency({ items: readDemoStaff(me()).map(withMe), canEdit: isMainAdmin(), canAddMainAdmins: isMainAdmin(),
-      organizations: isMainAdmin() ? [DEMO_ORG] : [] })
+    return latency({ items: readTeam().map(withMe), canEdit: true, canAddMainAdmins: isMainAdmin(),
+      organizations: [{ id: myOrg().id, name: myOrg().name }] })
   },
 
   async addStaff(input) {
-    mustBeMain('add staff')
+    if (input.role === 'main_admin') mustBeMain('add main admins')
     const email = input.email.trim().toLowerCase()
     if (!EMAIL_RE.test(email)) throw problem(400, '"email" must be an email address')
-    const rows = readDemoStaff(me())
+    const rows = readTeam()
     if (rows.some((r) => r.email.toLowerCase() === email)) throw problem(409, `${email} is already on the team: change their role or properties instead`)
     if (isDemoGuestEmail(email)) throw problem(409, `${email} is a guest account: staff need their own work email`)
+    teamPlace(rows)
     const fullName = input.fullName?.trim() || email.split('@')[0]!
     const blank: DemoStaff = { id: `st-${uid()}`, email, fullName, role: 'hotel_admin', hotelIds: [], memberships: [],
       createdAt: new Date().toISOString(), lastSignInAt: null, invitePending: true }
     const row = placed(blank, input.role, input.allProperties ?? input.hotelIds.length === 0, input.hotelIds)
-    writeDemoStaff([...rows, row])
+    writeTeam([...rows, row])
     inviteEmail(email, fullName, input.role)
     return latency({ ...withMe(row), invited: true })
   },
 
   async updateStaff(id, patch) {
-    mustBeMain('change staff')
-    const rows = readDemoStaff(me())
+    if (patch.role === 'main_admin') mustBeMain('add main admins')
+    const rows = readTeam()
     const row = rows.find((r) => r.id === id)
     if (!row) throw problem(404, 'That person is not on the team')
     const current = roleOf(row)
@@ -167,25 +182,23 @@ const localTeam: TeamApi = {
     next = { ...next, fullName: patch.fullName?.trim() || row.fullName }
     const after = rows.map((r) => (r.id === id ? next : r))
     keepsAnOwner(after)
-    writeDemoStaff(after)
+    writeTeam(after)
     return latency(withMe(next))
   },
 
   async removeStaff(id) {
-    mustBeMain('remove staff')
-    const rows = readDemoStaff(me())
+    const rows = readTeam()
     const row = rows.find((r) => r.id === id)
     if (!row) throw problem(404, 'That person is not on the team')
     if (withMe(row).isMe) throw problem(409, "You can't remove yourself: ask another owner")
     const after = rows.filter((r) => r.id !== id)
     keepsAnOwner(after)
-    writeDemoStaff(after)
+    writeTeam(after)
     await latency(null)
   },
 
   async resendInvite(id) {
-    mustBeMain('invite staff')
-    const row = readDemoStaff(me()).find((r) => r.id === id)
+    const row = readTeam().find((r) => r.id === id)
     if (!row) throw problem(404, 'That person is not on the team')
     if (!row.invitePending) throw problem(409, `${row.email} has already signed in: they can reset their password from the staff login`)
     inviteEmail(row.email, row.fullName, roleOf(row))
@@ -195,6 +208,8 @@ const localTeam: TeamApi = {
   async earnings({ from, to, hotelId }) {
     checkRange(from, to)
     const db = localDb.load()
+    const orgs = staffAuth.user?.organizations ?? []
+    if (!isMainAdmin() && !orgs.some((o) => orgHas(o, 'analytics'))) throw problem(409, 'Earnings and analytics are part of the Business plan and up')
     const ledger = demoLedger()
     type G = { hotelId: string; hotelName: string; currency: string; day: string; bookings: number; cancelled: number; booked: number; cancelledValue: number; collected: number; refunded: number }
     const groups: G[] = []
@@ -203,7 +218,7 @@ const localTeam: TeamApi = {
       const day = b.createdAt.slice(0, 10) // demo bookings are confirmed when made
       if (day < from || day > to) continue
       const hotel = hotelOfBooking(b)
-      if (!hotel || (hotelId && hotel.id !== hotelId)) continue
+      if (!hotel || (hotelId && hotel.id !== hotelId) || !demoMine(hotel.id)) continue
       const money = ledger.filter((l) => l.booking.id === b.id)
       const cancelled = b.status === 'cancelled'
       groups.push({ hotelId: hotel.id, hotelName: hotel.name, currency: b.currency ?? 'USD', day, bookings: cancelled ? 0 : 1, cancelled: cancelled ? 1 : 0,
@@ -241,7 +256,8 @@ const localTeam: TeamApi = {
     const rows = demoLedger().filter((l) => {
       const day = l.createdAt.slice(0, 10)
       if (day < from || day > to || (kind && l.kind !== kind) || (provider && l.provider !== provider)) return false
-      return !hotelId || hotelOfBooking(l.booking)?.id === hotelId
+      const at = hotelOfBooking(l.booking)?.id
+      return !!at && demoMine(at) && (!hotelId || at === hotelId)
     }).sort((a, b) => b.createdAt.localeCompare(a.createdAt))
     const sums = new Map<string, { currency: string; payments: number; refunds: number; net: number; count: number }>()
     for (const r of rows) {

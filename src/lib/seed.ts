@@ -88,6 +88,25 @@ const baseRooms: SeedRoom[] = [
     description: 'Compact and quiet, with blackout blinds, a rain shower and a desk by the window.',
     facilities: ['wifi', 'ac', 'tv'], status: 'available', createdAt: created,
   },
+  // The demo shortlet host's units: each is a whole apartment.
+  {
+    id: 'r11', name: 'Two-bedroom apartment', location: 'Lekki Haven, Lagos', category: 'suite', price: 95000, currency: 'NGN', rating: 4.8, capacity: 4,
+    image: IMG.hotel3, gallery: [IMG.hotel3, IMG.room1, IMG.pool], roomNumber: 'Unit 1', bedrooms: 2, bathrooms: 2,
+    description: 'A bright two-bedroom flat in Lekki Phase 1 with a full kitchen, fast Wi-Fi, 24-hour power and parking.',
+    facilities: ['wifi', 'ac', 'tv', 'parking', 'pool'], status: 'available', createdAt: created,
+  },
+  {
+    id: 'r12', name: 'Studio apartment', location: 'Lekki Haven, Lagos', category: 'standard', price: 55000, currency: 'NGN', rating: 4.6, capacity: 2,
+    image: IMG.room5, gallery: [IMG.room5, IMG.room2], roomNumber: 'Unit 2', bedrooms: 0, bathrooms: 1,
+    description: 'A quiet studio with a kitchenette, a work desk and self check-in.',
+    facilities: ['wifi', 'ac', 'tv', 'parking'], status: 'available', createdAt: created,
+  },
+  {
+    id: 'r13', name: 'Three-bedroom duplex', location: 'Ikeja GRA, Lagos', category: 'villa', price: 160000, currency: 'NGN', rating: 4.9, capacity: 6,
+    image: IMG.exterior, gallery: [IMG.exterior, IMG.room3, IMG.room4], roomNumber: 'The Duplex', bedrooms: 3, bathrooms: 3,
+    description: 'A whole house near the airport for families and small groups, with a garden, kitchen and generator.',
+    facilities: ['wifi', 'ac', 'tv', 'parking'], status: 'available', createdAt: created,
+  },
 ]
 
 /** Per-room bed layout and arrival/departure times (villas check in earlier, suites leave later). */
@@ -102,6 +121,9 @@ const ROOM_EXTRAS: Record<string, Pick<Room, 'beds' | 'checkInTime' | 'checkOutT
   r8: { beds: '1 queen bed', checkInTime: '15:00', checkOutTime: '11:00' },
   r9: { beds: '1 king bed', checkInTime: '14:00', checkOutTime: '12:00' },
   r10: { beds: '1 queen bed', checkInTime: '14:00', checkOutTime: '12:00' },
+  r11: { beds: '2 queen beds', checkInTime: '14:00', checkOutTime: '12:00' },
+  r12: { beds: '1 queen bed', checkInTime: '14:00', checkOutTime: '12:00' },
+  r13: { beds: '1 king + 2 queen beds', checkInTime: '14:00', checkOutTime: '12:00' },
 }
 
 export const seedRooms: Room[] = baseRooms.map((r) => ({
@@ -137,6 +159,13 @@ const plan: [string, string, number, number, BookingStatus][] = [
   ['r5', 'g4', -8, -4, 'checked_out'],
   ['r7', 'g6', 5, 9, 'confirmed'],
   ['r6', 'g7', -4, -1, 'checked_out'],
+  ['r11', 'g1', -1, 3, 'checked_in'],
+  ['r11', 'g7', 5, 8, 'confirmed'],
+  ['r12', 'g4', 0, 2, 'confirmed'],
+  ['r12', 'g8', -9, -4, 'checked_out'],
+  ['r13', 'g3', 3, 9, 'confirmed'],
+  ['r11', 'g6', -16, -11, 'checked_out'],
+  ['r13', 'g2', -12, -5, 'checked_out'],
 ]
 
 export function makeSeedBookings(today = new Date()): Booking[] {

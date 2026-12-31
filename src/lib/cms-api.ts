@@ -51,7 +51,7 @@ export interface CmsApi {
 }
 
 export const TOPIC_LABEL: Record<(typeof ENQUIRY_TOPICS)[number], string> = {
-  booking: 'A booking', hotel: 'A hotel', partnership: 'Partnerships', press: 'Press', other: 'Something else',
+  booking: 'A booking', hotel: 'A property', partnership: 'Partnerships', press: 'Press', other: 'Something else',
 }
 export const ENQUIRY_STATUS_LABEL: Record<EnquiryStatus, string> = { new: 'New', read: 'Read', replied: 'Replied', archived: 'Archived' }
 
@@ -510,7 +510,7 @@ const localCms: CmsApi = {
     const all = loadEnquiries()
     const mine = new Set(staffAuth.user?.hotelIds ?? [])
     const i = all.findIndex((e) => e.id === id && (isMainAdmin() || (e.hotelId && mine.has(e.hotelId))))
-    if (i < 0) throw problem(404, 'Message not found (or it is about a hotel you do not manage)')
+    if (i < 0) throw problem(404, 'Message not found (or it is about a property you do not manage)')
     const e = { ...all[i]!, status, handledBy: staffAuth.user?.id ?? null, handledAt: now() }
     all[i] = e
     saveEnquiries(all)

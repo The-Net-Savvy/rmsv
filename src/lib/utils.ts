@@ -68,7 +68,7 @@ export function sumByCurrency(items: { amount: number; currency?: string | null 
   for (const { amount, currency } of items) sums.set(currency || 'USD', (sums.get(currency || 'USD') ?? 0) + amount)
   return [...sums].sort(([a], [b]) => a.localeCompare(b)).map(([currency, amount]) => ({ currency, amount: Math.round(amount * 100) / 100 }))
 }
-/** Currencies Paystack charges by card; hotels in any other currency take payment at the hotel. */
+/** Currencies Paystack charges by card; hotels in any other currency take payment at the property. */
 export const PAYSTACK_CURRENCIES = ['NGN', 'GHS', 'ZAR', 'KES', 'USD'] as const
 /** Currencies a hotel can price in (ISO 4217). */
 export const CURRENCIES = [

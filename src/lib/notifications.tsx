@@ -33,6 +33,7 @@ const TONE: Record<NotificationKind, ToastKind> = {
   trial_ending: 'warning', trial_ended: 'error', trial_removal_held: 'warning', subscription_active: 'success',
   subscription_ending: 'warning', subscription_ended: 'error', subscription_locked: 'error',
   calendar_clash: 'error', calendar_failed: 'warning',
+  domain_requested: 'info', domain_connected: 'success',
   demo_requested: 'info', demo_confirmed: 'success', demo_cancelled: 'info',
 }
 

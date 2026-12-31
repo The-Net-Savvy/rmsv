@@ -39,7 +39,7 @@ export function SearchBar({ initial = {}, className, compact }: { initial?: Hote
   }
 
   return (
-    <form onSubmit={submit} className={cn('rounded-[28px] bg-surface p-2 shadow-soft', className)} role="search" aria-label="Find a hotel">
+    <form onSubmit={submit} className={cn('rounded-[28px] bg-surface p-2 shadow-soft', className)} role="search" aria-label="Find a place to stay">
       <div className={cn('grid gap-2', compact ? 'md:grid-cols-[1.3fr_1.2fr_1fr_auto]' : 'lg:grid-cols-[1.3fr_1.2fr_1fr_auto]')}>
         <LocationAutocomplete value={q} onChange={setQ} />
         <DateRangeField checkIn={dates.checkIn} checkOut={dates.checkOut} onChange={(d) => { setProblem(null); setDates(d) }} />

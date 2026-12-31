@@ -32,6 +32,8 @@ export interface Room {
   isSample?: boolean
   /** false = switched off: not offered to guests or the desk. Missing = on. */
   isActive?: boolean
+  bedrooms?: number | null
+  bathrooms?: number | null
   /** Free-text bed layout, e.g. "1 king bed". Null → derived from capacity. */
   beds: string | null
   /** "HH:MM" (24h). Null → house default. */
@@ -80,7 +82,7 @@ export interface Booking {
   currency?: string
   paymentStatus?: PaymentStatus
   paymentMethod?: PaymentMethod | null
-  /** Reserved online to pay at the hotel: the hotel confirms it by then, or its rooms are released. */
+  /** Reserved online to pay at the property: the hotel confirms it by then, or its rooms are released. */
   confirmBy?: string | null
   notes: string | null
   createdAt: string
@@ -290,7 +292,9 @@ export interface MeResponse {
 
 /** Stage 18.10: an organization on a free trial is locked once trialEndsAt has passed, until it subscribes. */
 export type Subscription = 'trial' | 'active'
-export type PlanName = 'starter' | 'group' | 'enterprise'
+export type PlanName = 'starter' | 'group' | 'basic' | 'business' | 'scale' | 'enterprise'
+/** hotels.property_type. */
+export type PropertyType = 'hotel' | 'shortlet' | 'guest_house' | 'hostel'
 export interface StaffOrganization {
   id: string
   name: string
@@ -301,6 +305,8 @@ export interface StaffOrganization {
   /** Billing: the end of the paid time (null = no end, or not paid online). */
   paidUntil?: string | null
   locked?: boolean
+  /** Every property is a shortlet: the dashboard then speaks of units, and Billing offers the shortlet plans. */
+  shortlet?: boolean
 }
 
 /* ------------------------------------------------------------ staff API shapes (Stage 4) */
@@ -321,7 +327,7 @@ export interface AdminRoom {
   }
   roomType: {
     id: string; name: string; description: string; basePrice: number; maxAdults: number; maxChildren: number
-    beds: string | null; sizeSqm: number | null; images: string[]; amenities: string[]; isActive?: boolean
+    beds: string | null; sizeSqm: number | null; bedrooms?: number | null; bathrooms?: number | null; images: string[]; amenities: string[]; isActive?: boolean
   }
 }
 export interface AdminGuest {
@@ -437,10 +443,18 @@ export interface ContentHotel extends HotelContact {
   reviewCount?: number
   settings: HotelSettings | null
   unitCount: number
+  propertyType?: PropertyType
+  /** Listed on Roomsville's marketplace while it is live. */
+  onMarketplace?: boolean
+  organizationId?: string
+  /** On the detail endpoint: the property's own web address, if it asked for one. */
+  customDomain?: CustomDomain | null
 }
+/** A property's own domain, without www. Connected by hand by the super admin. */
+export interface CustomDomain { domain: string; status: 'requested' | 'connected'; connectedAt?: string | null }
 export type HotelPatch = Partial<Pick<ContentHotel,
   'name' | 'description' | 'address' | 'city' | 'country' | 'starRating' | 'coverImage' | 'logoUrl' |
-  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured' | 'currency'> & HotelContact>
+  'latitude' | 'longitude' | 'placeId' | 'formattedAddress' | 'isActive' | 'isFeatured' | 'currency' | 'propertyType' | 'onMarketplace'> & HotelContact>
 
 export interface RoomPhoto {
   id: string
@@ -463,6 +477,8 @@ export interface ContentRoomType {
   maxChildren?: number
   beds?: string | null
   sizeSqm?: number | null
+  bedrooms?: number | null
+  bathrooms?: number | null
   isActive?: boolean
   /** Stage 18.12: added as sample data and not yet checked. */
   isSample?: boolean
@@ -513,6 +529,8 @@ export interface PlatformProperty {
   bookings30d: number
   upcoming: number
   lastChange: { to: PropertyStatus; from: PropertyStatus | null; reason: string | null; at: string } | null
+  propertyType?: PropertyType
+  customDomain?: CustomDomain | null
 }
 export interface PlatformOrganization {
   id: string
@@ -587,6 +605,9 @@ export interface SiteStatus {
   /** The hotel's own main colour on its site, light and dark mode; null = Roomsville's. */
   brandColor?: string | null
   brandColorDark?: string | null
+  propertyType?: PropertyType
+  /** false: its plan has no website (Basic), so its address opens its marketplace page. */
+  website?: boolean
 }
 export interface PropertyLink { slug: string; name: string; logoUrl: string | null }
 
@@ -665,6 +686,7 @@ export interface PublicHotel extends HotelContact {
   maxPrice: number | null
   /** With a stay: free rooms that fit the party, across room types. */
   availableRooms?: number
+  propertyType?: PropertyType
 }
 
 export interface PublicRoomType {
@@ -677,6 +699,8 @@ export interface PublicRoomType {
   maxChildren: number
   beds: string | null
   sizeSqm: number | null
+  bedrooms?: number | null
+  bathrooms?: number | null
   images: string[]
   amenities: AmenityRef[]
   roomCount: number
@@ -806,6 +830,9 @@ export interface HotelQuery {
   minRating?: number
   amenities?: string[]
   featured?: boolean
+  type?: PropertyType
+  /** Only what is listed on Roomsville's marketplace. */
+  marketplace?: boolean
   stay?: Stay | null
 }
 
@@ -974,13 +1001,14 @@ export type NotificationKind = 'booking_confirmed' | 'booking_pending' | 'bookin
   | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled'
   | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'
   | 'calendar_clash' | 'calendar_failed'
+  | 'domain_requested' | 'domain_connected'
 /** The events staff can be notified about (the main admin switches them per staff member). Property submissions
  * (18.5) always reach the super admin, and approvals and suspensions (18.8) always reach the owners, so they
  * aren't switchable. */
 export type StaffNotificationKind = Exclude<NotificationKind, 'review_published' | 'review_hidden' | 'property_submitted' | 'booking_updated' | 'stay_completed'
   | 'property_approved' | 'property_suspended' | 'property_reactivated'
   | 'trial_ending' | 'trial_ended' | 'trial_removal_held' | 'subscription_active'
-  | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled' | 'subscription_ending' | 'subscription_ended' | 'subscription_locked'>
+  | 'demo_requested' | 'demo_confirmed' | 'demo_cancelled' | 'subscription_ending' | 'subscription_ended' | 'subscription_locked' | 'domain_requested' | 'domain_connected'>
 export const STAFF_NOTIFICATION_KINDS: StaffNotificationKind[] = [
   'booking_pending', 'booking_confirmed', 'booking_cancelled', 'payment_failed', 'hold_expired', 'refund_processed', 'refund_failed', 'review_pending', 'enquiry_received',
   'calendar_clash', 'calendar_failed',
@@ -1101,6 +1129,8 @@ export interface RoomTypeInput {
   maxChildren: number
   beds: string | null
   sizeSqm: number | null
+  bedrooms?: number | null
+  bathrooms?: number | null
   isActive: boolean
 }
 export interface UnitInput { roomNumber: string; floor: number | null }
@@ -1332,7 +1362,7 @@ export interface EnquiryPage { items: Enquiry[]; total: number; page: number; pa
 
 /* ------------------------------------------------------------ subscription billing */
 
-export type PaidPlan = 'starter' | 'group'
+export type PaidPlan = Exclude<PlanName, 'enterprise'>
 export interface SubscriptionPayment {
   id: string
   reference: string
@@ -1368,6 +1398,11 @@ export interface BillingOrganization {
   /** Its properties' currency; null when they differ. */
   currency: string | null
   properties: number
+  /** Switched-on units and team members besides the first owner, against the shortlet plans' limits. */
+  units?: number
+  team?: number
+  /** Which plans fit: shortlet when every property is one. */
+  plans?: 'hotel' | 'shortlet'
   /** Monthly price per plan in that currency; null = online payment not offered there. */
   prices: Partial<Record<PaidPlan, number>> | null
   payments: SubscriptionPayment[]
@@ -1410,3 +1445,11 @@ export interface HandOverResult { email: string; invited: boolean; trialEndsAt: 
 export interface PrivateSite { live: false; slug: string; awaitingOwner: boolean; hotel: HotelPage }
 /** What a preview link shows. `slug` is null once a hotel has taken the suggested address. */
 export interface HotelPreviewPage { name: string; area: string; slug: string | null; expiresAt: string }
+
+/* ------------------------------------------------------------ units (shortlets) */
+
+/** What fills some of a unit's nights: a booking, nights the team blocked, or a booking from another site. */
+export interface UnitStay { startsOn: string; endsOn: string; kind: 'booking' | 'blocked' | 'outside'; bookingId: string | null; reference: string | null; label: string; status: string | null }
+export interface UnitRow { roomId: string; roomTypeId: string; hotelId: string; hotelName: string; name: string; typeName: string; status: RoomStatus; stays: UnitStay[] }
+/** Nights sold and earned per unit in a period; each stay's price is spread evenly over its nights. */
+export interface UnitPerformance { roomId: string; hotelId: string; hotelName: string; name: string; typeName: string; currency: string; days: number; nights: number; stays: number; amount: number }

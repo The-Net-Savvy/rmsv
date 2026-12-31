@@ -6,6 +6,7 @@ import { site } from '../../lib/tenant'
 import type { StaySearch } from '../../lib/search'
 import type { PublicHotel } from '../../lib/types'
 import { cn, money } from '../../lib/utils'
+import { typeLabel } from '../../lib/property-types'
 import { IMG } from '../../lib/seed'
 
 export function WishlistButton({ hotelId, hotelName, className }: { hotelId: string; hotelName: string; className?: string }) {
@@ -29,7 +30,10 @@ export function HotelCard({ hotel: h, stay, nights }: { hotel: PublicHotel; stay
       <div className="relative">
         <Img src={(h.coverImage ?? IMG.hotel2).replace('w=1200', 'w=700')} alt={h.name} className="aspect-[4/3] w-full transition duration-500 group-hover:scale-[1.03]" />
         <div className="absolute inset-x-3 top-3 flex items-start justify-between">
-          {h.isFeatured ? <span className="rounded-lg bg-highlight px-2 py-1 text-[11px] font-bold text-black">Featured</span> : <span />}
+          <span className="flex gap-1.5">
+            {h.isFeatured && <span className="rounded-lg bg-highlight px-2 py-1 text-[11px] font-bold text-black">Featured</span>}
+            {(h.propertyType ?? 'hotel') !== 'hotel' && <span className="rounded-lg bg-black/70 px-2 py-1 text-[11px] font-bold text-white backdrop-blur">{typeLabel(h.propertyType)}</span>}
+          </span>
           <WishlistButton hotelId={h.id} hotelName={h.name} className="relative z-10" />
         </div>
         {h.rating != null && (
@@ -51,7 +55,7 @@ export function HotelCard({ hotel: h, stay, nights }: { hotel: PublicHotel; stay
         <div className="mt-auto flex items-end justify-between gap-3">
           {h.availableRooms !== undefined ? (
             <span className={cn('rounded-lg px-2.5 py-1 text-xs font-semibold', h.availableRooms <= 2 ? 'bg-warning-soft text-warning' : 'bg-success-soft text-success')}>
-              {h.availableRooms} room{h.availableRooms === 1 ? '' : 's'} left for your dates
+              {h.availableRooms} {h.propertyType === 'shortlet' ? 'unit' : 'room'}{h.availableRooms === 1 ? '' : 's'} left for your dates
             </span>
           ) : <span className="text-xs text-subtle">Add dates to see availability</span>}
           {h.minPrice != null && (

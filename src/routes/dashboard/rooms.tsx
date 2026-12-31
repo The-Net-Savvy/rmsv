@@ -13,7 +13,9 @@ import { cn, moneyTotals } from '../../lib/utils'
 import { toast } from '../../lib/toast'
 
 export function RoomsPage() {
-  const canAdd = useStaffPermissions().canEditAnyHotel // Stage 18.3: not front desk
+  const can = useStaffPermissions()
+  const canAdd = can.canEditAnyHotel && !can.shortlet // Stage 18.3: not front desk; a shortlet adds units on its property page
+  const w = can.words
   const { data: rooms } = useSuspenseQuery(roomsQuery())
   const [cat, setCat] = useState<RoomCategory | 'all'>('all')
   const [q, setQ] = useState('')
@@ -36,14 +38,15 @@ export function RoomsPage() {
     <div>
       <PageBanner
         image={IMG.room4}
-        chip={`${available} of ${rooms.length} rooms open for booking`}
-        eyebrow="Room inventory"
-        title="Every room,"
+        chip={`${available} of ${rooms.length} ${w.rooms} open for booking`}
+        eyebrow={can.shortlet ? 'Your units' : 'Room inventory'}
+        title={`Every ${w.room},`}
         accent="ready to book."
-        subtitle={`${rooms.length} rooms across ${new Set(rooms.map((r) => r.location)).size} locations, from courtyard standards to overwater villas.`}
+        subtitle={can.shortlet ? 'Open a unit to book it for a guest, block nights or sync its calendar with other sites. Add units on your property page.'
+          : `${rooms.length} rooms across ${new Set(rooms.map((r) => r.location)).size} locations, from courtyard standards to overwater villas.`}
         action={api.supports.editRooms && canAdd && <BannerButton onClick={() => setAdding(true)}><Plus className="size-4" /> Add room</BannerButton>}
         aside={<BannerStats items={[
-          { label: 'Rooms', value: rooms.length },
+          { label: w.Rooms, value: rooms.length },
           { label: 'Avg / night', value: avgRate },
           { label: 'Offline', value: rooms.length - available },
         ]} />}
@@ -53,9 +56,9 @@ export function RoomsPage() {
       <BannerBar className="flex flex-col gap-2 lg:flex-row lg:items-center">
         <label className="relative lg:w-72">
           <Search className="pointer-events-none absolute left-4 top-1/2 size-4 -translate-y-1/2 text-subtle" />
-          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search rooms" className="border-transparent bg-surface-2 pl-10" />
+          <Input value={q} onChange={(e) => setQ(e.target.value)} placeholder={`Search ${w.rooms}`} className="border-transparent bg-surface-2 pl-10" />
         </label>
-      <div className="no-scrollbar flex gap-2 overflow-x-auto">
+      {!can.shortlet && <div className="no-scrollbar flex gap-2 overflow-x-auto">
         {[{ value: 'all' as const, label: 'All' }, ...CATEGORIES].map((c) => {
           const count = c.value === 'all' ? rooms.length : rooms.filter((r) => r.category === c.value).length
           return (
@@ -72,11 +75,11 @@ export function RoomsPage() {
             </button>
           )
         })}
-      </div>
+      </div>}
       </BannerBar>
 
       {filtered.length === 0 ? (
-        <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-muted">No rooms match that filter.</p>
+        <p className="mt-10 rounded-[28px] bg-surface p-10 text-center text-muted">No {w.rooms} match that filter.</p>
       ) : (
         <div className="mt-6 grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
           {filtered.map((r) => <RoomCard key={r.id} room={r} />)}

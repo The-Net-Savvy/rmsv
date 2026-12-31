@@ -10,7 +10,7 @@ const isWaiting = (b: Changing) => b.status === 'pending' && !!b.confirmBy
 
 /** What the guest will see after the change, so staff know what they are about to send. */
 function consequence(to: BookingStatus, b: Changing): string {
-  if (isWaiting(b) && to === 'confirmed') return 'The guest gets a notification and a confirmation email. They pay at the hotel: record the payment when they do. Rooms booked together are confirmed together.'
+  if (isWaiting(b) && to === 'confirmed') return 'The guest gets a notification and a confirmation email. They pay at the property: record the payment when they do. Rooms booked together are confirmed together.'
   if (isWaiting(b) && to === 'cancelled') return 'The room goes back on sale, and the guest is told the booking could not be confirmed. Rooms booked together are released together.'
   switch (to) {
     case 'confirmed':

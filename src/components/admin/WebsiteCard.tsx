@@ -228,7 +228,7 @@ function PhotoField({ hotelId, label, many, value, previews, onUploaded, onChang
           <Button type="button" variant="outline" onClick={addLink} disabled={!link.trim()}><Link2 className="size-4" />Add</Button>
         </div>
       )}
-      {!value.length && <p className="text-xs text-subtle">None chosen: the site uses the hotel's own photos.</p>}
+      {!value.length && <p className="text-xs text-subtle">None chosen: the site uses the property's own photos.</p>}
     </div>
   )
 }

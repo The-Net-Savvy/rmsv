@@ -49,7 +49,7 @@ function guestProblem(g: CheckoutGuest): string | null {
   if (!g.fullName.trim()) return "Enter the guest's full name"
   if (g.fullName.trim().length > 120) return 'The name can be at most 120 characters'
   if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(g.email.trim())) return 'Enter a valid email address for the confirmation'
-  if (g.phone.replace(/\D/g, '').length < 7) return 'Enter a phone number with at least 7 digits so the hotel can reach you'
+  if (g.phone.replace(/\D/g, '').length < 7) return 'Enter a phone number with at least 7 digits so the property can reach you'
   return null
 }
 
@@ -149,14 +149,14 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
   const onlineWorks = hold.paymentOptions.online && !!payMode
   // In naira Paystack's window also offers a one-time account number to transfer to (confirmed automatically).
   const paystackTransfer = onlineWorks && payMode === 'paystack' && hold.currency === 'NGN'
-  // Nothing is paid, so a reservation to pay at the hotel stays small (Postgres refuses more).
+  // Nothing is paid, so a reservation to pay at the property stays small (Postgres refuses more).
   const nights = nightsBetween(hold.checkIn, hold.checkOut)
   const tooMuch = hold.rooms > PAY_LATER.rooms ? `up to ${PAY_LATER.rooms} rooms` : nights > PAY_LATER.nights ? `stays of up to ${PAY_LATER.nights} nights` : null
   const payLater = hold.paymentOptions.payAtHotel && !tooMuch
   const [method, setMethod] = useState<PaymentMethod | null>(null)
   // A hotel seen through its private link: both choices are shown, switched off, so the booking can't be finished.
   const notLive = !!privateViewOf(hold.hotel.slug)
-  // Pay at the hotel: the rooms are reserved, and the hotel calls the guest to confirm.
+  // Pay at the property: the rooms are reserved, and the hotel calls the guest to confirm.
   const chosen: PaymentMethod | null = method ?? (onlineWorks ? 'online' : payLater ? 'pay_at_hotel' : null)
   const [simulated, setSimulated] = useState<PaymentStart | null>(null)
 
@@ -181,7 +181,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
     rememberBooking(group, booking.reference, booking.guest.email)
     const pending = booking.status === 'pending'
     if (alreadyConfirmed) toast.info(`${booking.reference} was already ${pending ? 'reserved' : 'confirmed'} (this was a repeat attempt), so nothing was booked twice`)
-    else if (pending) toast.success(`Reserved: ${booking.reference} at ${booking.hotel.name}. The hotel will call you to confirm`)
+    else if (pending) toast.success(`Reserved: ${booking.reference} at ${booking.hotel.name}. The property will call you to confirm`)
     else toast.success(booking.paymentStatus === 'paid' ? `Paid and booked: ${booking.reference} at ${booking.hotel.name}` : `Booked: ${booking.reference} at ${booking.hotel.name}`)
     void qc.invalidateQueries({ queryKey: ['public'] })
     onBooked(booking.reference)
@@ -202,8 +202,8 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
     if (problem) return setFailure({ kind: 'input', message: problem })
     if (requests.length > 1000) return setFailure({ kind: 'input', message: 'Special requests can be at most 1000 characters' })
     if (!chosen) return setFailure({ kind: 'other', message: tooMuch && hold.paymentOptions.payAtHotel
-      ? `Paying at the hotel is for ${tooMuch}. Choose fewer, or call ${hold.hotel.name}.`
-      : 'This hotel only takes online payment, and online payment is not available on this site right now.' })
+      ? `Paying at the property is for ${tooMuch}. Choose fewer, or call ${hold.hotel.name}.`
+      : 'This property only takes online payment, and online payment is not available on this site right now.' })
     setSubmitting(true)
     setFailure(null)
     const req: CheckoutRequest = {
@@ -235,7 +235,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
       onPaying(false)
       setSubmitting(false)
       setFailure({ kind: 'closed', message: outcome === 'closed'
-        ? `The payment window was closed before paying. Nothing was charged and your rooms are still held: try again${payLater ? ' or choose Pay at the hotel' : ''}.`
+        ? `The payment window was closed before paying. Nothing was charged and your rooms are still held: try again${payLater ? ' or choose Pay at the property' : ''}.`
         : 'Paystack has not confirmed this payment yet. If you were charged, the booking confirms itself within a few minutes; otherwise try again.' })
     } catch (err) {
       fail(err)
@@ -282,14 +282,14 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
           </div>
           <div className="grid gap-4 sm:grid-cols-2">
             <Field label="Full name"><Input value={guest.fullName} onChange={set('fullName')} autoComplete="name" required maxLength={120} /></Field>
-            <Field label="Phone" hint={chosen === 'pay_at_hotel' ? 'The hotel calls this number to confirm your booking.' : 'The hotel calls this number if your plans change.'}><Input type="tel" value={guest.phone} onChange={set('phone')} autoComplete="tel" required maxLength={40} /></Field>
+            <Field label="Phone" hint={chosen === 'pay_at_hotel' ? 'The property calls this number to confirm your booking.' : 'The property calls this number if your plans change.'}><Input type="tel" value={guest.phone} onChange={set('phone')} autoComplete="tel" required maxLength={40} /></Field>
             <div className="sm:col-span-2">
               <Field label="Email" hint="Your confirmation goes here. Use it with your reference to open the booking again.">
                 <Input type="email" value={guest.email} onChange={set('email')} autoComplete="email" required maxLength={254} />
               </Field>
             </div>
             <div className="sm:col-span-2">
-              <Field label="Special requests (optional)" hint={`${requests.length}/1000 · The hotel will do its best; requests are not guaranteed.`}>
+              <Field label="Special requests (optional)" hint={`${requests.length}/1000 · The property will do its best; requests are not guaranteed.`}>
                 <Textarea value={requests} onChange={(e) => { setRequests(e.target.value); setFailure(null) }} maxLength={1000} placeholder="Arrival time, cot, quiet room…" />
               </Field>
             </div>
@@ -305,8 +305,8 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
           <div role="radiogroup" aria-label="How you pay" className="grid gap-3">
             {notLive && (
               <>
-                <PayOption icon={CreditCard} title="Pay now" selected={false} disabled onSelect={() => {}} text="Off until the hotel goes live." />
-                <PayOption icon={Hotel} title="Reserve now, pay at the hotel" selected={false} disabled onSelect={() => {}} text="Off until the hotel goes live." />
+                <PayOption icon={CreditCard} title="Pay now" selected={false} disabled onSelect={() => {}} text="Off until the property goes live." />
+                <PayOption icon={Hotel} title="Reserve now, pay at the property" selected={false} disabled onSelect={() => {}} text="Off until the property goes live." />
               </>
             )}
             {hold.paymentOptions.online && (
@@ -319,7 +319,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
                     : `Paid securely with Paystack in ${hold.currency}${payMode === 'simulated' ? ' (test mode: a simulated payment window, no real card is charged)' : ''}. Your booking is confirmed once the payment clears.`} />
             )}
             {hold.paymentOptions.payAtHotel && (
-              <PayOption icon={Hotel} title="Reserve now, pay at the hotel" selected={chosen === 'pay_at_hotel'} disabled={!payLater || submitting}
+              <PayOption icon={Hotel} title="Reserve now, pay at the property" selected={chosen === 'pay_at_hotel'} disabled={!payLater || submitting}
                 onSelect={() => { setMethod('pay_at_hotel'); setFailure(null) }}
                 text={tooMuch
                   ? `Only for ${tooMuch}. For more, ${onlineWorks ? 'pay now or ' : ''}call ${hold.hotel.name}.`
@@ -358,7 +358,7 @@ function Checkout({ hold, group, target, onEnded, onPaying, onBooked }: {
                 </div>
               </dl>
             )}
-          <p className="flex items-center gap-1.5 text-xs text-subtle"><ShieldCheck className="size-3.5 text-success" /> The hotel's own rates, fees and taxes. Your booking is priced again on our server.</p>
+          <p className="flex items-center gap-1.5 text-xs text-subtle"><ShieldCheck className="size-3.5 text-success" /> The property's own rates, fees and taxes. Your booking is priced again on our server.</p>
         </Card>
       </aside>
       <SimulatedPaystack payment={simulated} onDone={(outcome) => simulated && void settle(simulated.reference, outcome)} />

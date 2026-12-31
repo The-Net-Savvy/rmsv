@@ -107,7 +107,7 @@ const publicRoute = createRoute({
   component: PublicLayout,
 })
 
-/** Home: the property's own page on {slug}.<root>, the Roomsville placeholder on the root, else the catalogue home. */
+/** Home: the property's own page on {slug}.<root>, the marketing page on the root, else the catalogue home. */
 const landingRoute = createRoute({
   getParentRoute: () => publicRoute,
   path: '/',
@@ -119,12 +119,12 @@ const landingRoute = createRoute({
       : site.kind === 'single' ? qc.ensureQueryData(ownerSignupQuery()).catch(() => undefined) : undefined,
   component: site.kind === 'property' ? function PropertyHome() { return <HotelPage slug={site.slug!} /> }
     : site.kind === 'marketing' ? MarketingPage : SingleSiteHome,
-  errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="property" />,
 })
 
 /**
  * Stage 18.9: one site with no root domain. While it takes owner sign-ups it is the Roomsville platform, so its
- * home markets to hotels (guests still have /hotels and Find my booking); with sign-ups off it is a single hotel
+ * home markets to owners (guests still have /hotels and Find my booking); with sign-ups off it is a single hotel
  * group's own site and keeps the guest home.
  */
 const ownerSignupQuery = () => queryOptions({ queryKey: ['owner-signup-open'], queryFn: ownerSignupOpen, staleTime: 60_000 })
@@ -134,8 +134,8 @@ function SingleSiteHome() {
   return open.data === true ? <MarketingPage /> : <LandingPage />
 }
 /**
- * The guest's hotel pages (hotels list, compare, wishlist): every hotel on a single site, the organization's own on a
- * property site (the all-hotels catalogue waits for the Phase 2 marketplace). Elsewhere these go home.
+ * The guest's property pages (list, compare, wishlist): everything on a single site, the marketplace on the root domain,
+ * the organization's own on a property site. Elsewhere these go home.
  */
 const hotelPagesOnly = () => { if (!site.hotelPages) throw redirect({ to: '/' }) }
 /** This property site's organization (null anywhere else): already loaded by SiteGate. */
@@ -171,7 +171,7 @@ const publicHotelRoute = createRoute({
   loader: ({ context: { queryClient: qc }, params, deps }) =>
     qc.ensureQueryData(publicHotelQuery(params.slug, stayFromSearch(deps))),
   component: HotelPage,
-  errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="property" />,
 })
 
 const publicRoomRoute = createRoute({
@@ -205,7 +205,7 @@ const propertyPage = <P extends string>(path: P, component: () => React.ReactNod
   loaderDeps: ({ search }) => search,
   loader: ({ context: { queryClient: qc }, deps }) => qc.ensureQueryData(publicHotelQuery(site.slug!, stayFromSearch(deps))),
   component,
-  errorComponent: ({ error }) => <ListingMissing error={error} noun="hotel" />,
+  errorComponent: ({ error }) => <ListingMissing error={error} noun="property" />,
 })
 const propertyRoutes = [
   propertyPage('/rooms', PropertyRoomsPage),
@@ -619,13 +619,13 @@ function NotFound() {
 }
 
 /** Hotel or room page for something that isn't listed (removed, inactive or a bad link). */
-function ListingMissing({ error, noun }: { error: unknown; noun: 'hotel' | 'room' }) {
+function ListingMissing({ error, noun }: { error: unknown; noun: 'property' | 'room' }) {
   const missing = error instanceof ApiRequestError && (error.status === 404 || error.status === 400)
   return (
     <div className="mx-auto max-w-md px-4 py-20 text-center">
       <p className="text-2xl font-bold text-strong">{missing ? `This ${noun} isn't listed` : 'Something went wrong'}</p>
       <p className="mt-2 text-muted">{missing ? `It may have been removed or taken offline. (${error.message})` : error instanceof Error ? error.message : String(error)}</p>
-      <Link to="/hotels" className="mt-6 inline-block font-semibold text-primary">Browse hotels →</Link>
+      <Link to="/hotels" className="mt-6 inline-block font-semibold text-primary">Browse properties →</Link>
     </div>
   )
 }

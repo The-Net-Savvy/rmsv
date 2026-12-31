@@ -15,6 +15,7 @@ import { site as tenant } from '../../lib/tenant'
 import { IMG } from '../../lib/seed'
 import { DEFAULT_PARTY, guestsLabel, nightsLabel, stayFromSearch, staySearch, stayProblem, type StaySearch } from '../../lib/search'
 import { SERVICE_PRICING_LABEL, type PublicRoomType } from '../../lib/types'
+import { typeLabel, wordsFor } from '../../lib/property-types'
 import { cn, fmtDate, fmtRange, fmtTime, money, nightsBetween } from '../../lib/utils'
 import type { publicApi } from '../../lib/public-api'
 import { PropertyHome } from './property-home'
@@ -46,11 +47,12 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
 
   return (
     <div className="mx-auto max-w-7xl space-y-8 px-4 pt-6 sm:px-8">
-      <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Hotels', to: '/hotels' }, { label: hotel.name }]} />
+      <Breadcrumb items={[{ label: 'Home', to: '/' }, { label: 'Properties', to: '/hotels' }, { label: hotel.name }]} />
       <header className="flex flex-wrap items-start justify-between gap-4">
         <div>
           <h1 className="text-3xl font-extrabold tracking-tight text-strong sm:text-4xl">{hotel.name}</h1>
           <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted">
+            {(hotel.propertyType ?? 'hotel') !== 'hotel' && <span className="rounded-full bg-primary-soft px-2.5 py-0.5 text-xs font-semibold text-primary">{typeLabel(hotel.propertyType)}</span>}
             {hotel.starRating && <span className="text-warning" aria-label={`${hotel.starRating} star hotel`}>{'★'.repeat(hotel.starRating)}</span>}
             <span className="inline-flex items-center gap-1"><MapPin className="size-4" /> {hotel.city}, {hotel.country}</span>
             {hotel.rating != null
@@ -67,12 +69,12 @@ function CatalogueHotel({ hotel, search }: { hotel: HotelDetail; search: StaySea
         <div className="min-w-0 space-y-8">
           <section id="rooms" className="scroll-mt-24 space-y-4">
             <div className="flex flex-wrap items-end justify-between gap-3">
-              <h2 className="text-2xl font-bold tracking-tight text-strong">Rooms</h2>
+              <h2 className="text-2xl font-bold tracking-tight text-strong">{wordsFor(hotel.propertyType).Rooms}</h2>
               {stay && <p className="text-sm text-muted">{fmtRange(stay.checkIn, stay.checkOut)} · {nightsLabel(nightsBetween(stay.checkIn, stay.checkOut))} · {guestsLabel(stay)}</p>}
             </div>
             <StayPicker key={JSON.stringify(s)} search={search} />
             {hotel.roomTypes.length === 0
-              ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">This hotel has no rooms listed yet.</p>
+              ? <p className="rounded-[24px] bg-surface p-6 text-center text-muted">No {wordsFor(hotel.propertyType).rooms} listed yet.</p>
               : hotel.roomTypes.map((t) => <RoomTypeCard key={t.id} type={t} currency={hotel.currency} city={hotel.city} stay={stay} search={s} onQuickLook={() => setQuick(t)} />)}
           </section>
 

@@ -12,8 +12,8 @@ import type { HotelSiteContent, HotelSiteContentKey } from './types'
 
 /** Text fields, with the label the editor shows and how long they may be. */
 export const SITE_TEXT_FIELDS: { key: HotelSiteContentKey; label: string; hint?: string; long?: boolean; page: 'home' | 'about' }[] = [
-  { key: 'heroEyebrow', label: 'Banner small line', hint: 'Above the hotel name, e.g. "Welcome to"', page: 'home' },
-  { key: 'heroSubtitle', label: 'Banner text', hint: 'Two lines under the hotel name', long: true, page: 'home' },
+  { key: 'heroEyebrow', label: 'Banner small line', hint: 'Above the property name, e.g. "Welcome to"', page: 'home' },
+  { key: 'heroSubtitle', label: 'Banner text', hint: 'Two lines under the property name', long: true, page: 'home' },
   { key: 'howTitle', label: '"How booking works" title', page: 'home' },
   { key: 'howText', label: '"How booking works" text', long: true, page: 'home' },
   { key: 'storyLine1', label: 'Big story line 1', hint: 'e.g. "Stay a little"', page: 'home' },

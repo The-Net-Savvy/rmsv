@@ -4,7 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { hotelsQuery } from '../../lib/content-queries'
 import {
   Bell, BedDouble, Building2, ListChecks, CalendarDays, Compass, Database, LayoutDashboard, LogOut, MessageSquareQuote, Palette, MapPin, RotateCcw, Users,
-  Banknote, Brush, CreditCard, Ellipsis, Globe, PhoneCall, Settings, UsersRound,
+  Banknote, Brush, CreditCard, Ellipsis, Globe, KeyRound, PhoneCall, Settings, UsersRound,
 } from 'lucide-react'
 import { NotificationBell } from '../../components/NotificationBell'
 import { TrialBanner, TrialEnded, useTrialLocked } from '../../components/admin/TrialNotice'
@@ -32,7 +32,7 @@ const NAV = [
   { to: '/dashboard/bookings', label: 'Bookings', icon: CalendarDays, exact: false },
   { to: '/dashboard/guests', label: 'Guests', icon: Users, exact: false },
   { to: '/dashboard/earnings', label: 'Earnings', icon: Banknote, exact: false },
-  { to: '/dashboard/hotels', label: 'Hotels', icon: Building2, exact: false },
+  { to: '/dashboard/hotels', label: 'Properties', icon: Building2, exact: false },
   { to: '/dashboard/reviews', label: 'Reviews', icon: MessageSquareQuote, exact: false },
   { to: '/dashboard/brand-content', label: 'Brand & content', icon: Brush, exact: false },
   { to: '/dashboard/team', label: 'Team', icon: UsersRound, exact: false },
@@ -61,6 +61,8 @@ export function DashboardLayout() {
     && (n.to !== '/dashboard/brand-content' || can.isSuperAdmin)
     // Website managers see only their hotels (each opens on its Website card).
     && (!can.websiteOnly || n.to === '/dashboard/hotels'))
+    // A shortlet has units, not rooms.
+    .map((n) => (n.to === '/dashboard/rooms' ? { ...n, label: can.words.Rooms, icon: can.shortlet ? KeyRound : n.icon } : n))
   const MAIN_NAV = NAV_FOR_ME.slice(0, FIRST)
   const MORE_NAV = NAV_FOR_ME.slice(FIRST)
   const navigate = useNavigate()
@@ -89,7 +91,7 @@ export function DashboardLayout() {
       resetDemoCallRequests(); resetDemoBilling(); resetDemoPreviews(); resetDemoRegistrations()
       brandTokens.setSite(DEFAULT_BRAND)
       await qc.invalidateQueries()
-      toast.info('Demo data reset', { description: 'Rooms, guests, bookings, hotel content, brand, pages and blog are back to the starting set.' })
+      toast.info('Demo data reset', { description: 'Rooms, guests, bookings, property content, brand, pages and blog are back to the starting set.' })
     } catch (err) {
       toast.fromError(err, 'Could not reset the demo data')
     } finally {
@@ -248,7 +250,7 @@ function BusinessBadge() {
   }
   const org = user?.organizations?.[0]
   const withLogo = hotels?.find((h) => h.logoUrl)
-  const name = hotels?.length === 1 ? hotels[0]!.name : org?.name ?? hotels?.[0]?.name ?? 'Your hotels'
+  const name = hotels?.length === 1 ? hotels[0]!.name : org?.name ?? hotels?.[0]?.name ?? 'Your properties'
   return (
     <span className="hidden max-w-xs items-center gap-2 rounded-2xl border border-border bg-surface px-3 py-2 text-sm font-semibold text-text lg:inline-flex">
       {withLogo?.logoUrl

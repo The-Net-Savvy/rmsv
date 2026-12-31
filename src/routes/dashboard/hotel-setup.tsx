@@ -11,6 +11,7 @@ import { useUpdateRoomType } from '../../lib/admin-queries'
 import { hotelQuery, useResolveSamples, useSetSetupStep, useSubmitForReview } from '../../lib/content-queries'
 import { useStaffPermissions } from '../../lib/permissions'
 import { toast } from '../../lib/toast'
+import { wordsFor } from '../../lib/property-types'
 import type { ContentHotelDetail, ContentRoomType, SampleCounts, SetupProblem, SetupStep } from '../../lib/types'
 import { cn, money } from '../../lib/utils'
 import { DetailsCard, PoliciesCard, RoomTypesCard, ServicesCard } from './hotel-detail'
@@ -25,6 +26,13 @@ const STEPS: { step: SetupStep; label: string; icon: typeof Hotel; intro: string
   { step: 5, label: 'Policies', icon: ScrollText, intro: 'Check-in and check-out times, cancellation refunds and the policy guests read before booking.' },
   { step: 6, label: 'Review', icon: ClipboardCheck, intro: 'Check everything is in place, then send the property to Roomsville for review.' },
 ]
+
+/** A shortlet's steps speak of units; adding a unit in step 2 already makes it, so step 3 is for more of the same. */
+const UNIT_STEPS: Partial<Record<SetupStep, { label: string; intro: string }>> = {
+  2: { label: 'Units', intro: 'Each apartment or house you let: its name, bedrooms, bathrooms and how many people it sleeps.' },
+  3: { label: 'More units', intro: 'Do you have several identical units? Add the others here, each with its own name. If not, carry on.' },
+  4: { label: 'Prices', intro: 'The nightly rate of each unit, child fees, tax, and how guests pay.' },
+}
 
 /**
  * The setup wizard for a new property (Stage 18.5): the hotel page's own editors, one step at a time. The step
@@ -42,10 +50,10 @@ export function HotelSetupPage() {
   if (!setup) {
     return (
       <div className="space-y-6">
-        <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Hotels', to: '/dashboard/hotels' }, { label: hotel.name }]} className="-mt-1 px-1" />
+        <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Properties', to: '/dashboard/hotels' }, { label: hotel.name }]} className="-mt-1 px-1" />
         <Card className="p-6 text-sm text-muted">
           {hotel.name} was set up before the setup wizard existed, so there is nothing to finish here.{' '}
-          <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: hotel.id }} className="font-semibold text-primary hover:underline">Open the hotel</Link>
+          <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: hotel.id }} className="font-semibold text-primary hover:underline">Open the property</Link>
         </Card>
       </div>
     )
@@ -60,11 +68,13 @@ export function HotelSetupPage() {
     // Remember where the team got to (owners and managers only; front desk just looks).
     if (canEdit && next !== setup!.step) saveStep.mutate({ hotelId: hotel.id, step: next }, { onError: (err) => toast.fromError(err) })
   }
-  const meta = STEPS[step - 1]!
+  const shortlet = hotel.propertyType === 'shortlet'
+  const steps = STEPS.map((s) => (shortlet ? { ...s, ...UNIT_STEPS[s.step] } : s))
+  const meta = steps[step - 1]!
 
   return (
     <div className="space-y-6">
-      <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Hotels', to: '/dashboard/hotels' },
+      <Breadcrumb items={[{ label: 'Dashboard', to: '/dashboard' }, { label: 'Properties', to: '/dashboard/hotels' },
         { label: hotel.name, to: `/dashboard/hotels/${hotel.id}` }, { label: 'Setup' }]} className="-mt-1 px-1" />
       <header className="flex flex-wrap items-center gap-3">
         <h1 className="text-2xl font-bold tracking-tight text-strong sm:text-3xl">Set up {hotel.name}</h1>
@@ -73,7 +83,7 @@ export function HotelSetupPage() {
 
       <nav aria-label="Setup steps">
         <ol className="grid grid-cols-3 gap-2 sm:grid-cols-6">
-          {STEPS.map((s) => {
+          {steps.map((s) => {
             // Rooms and prices are per room type: with none yet, there is nothing done there either.
             const done = s.step < 6 && problemsAt(s.step).length === 0 && (s.step < 3 || s.step > 4 || hasTypes)
             const current = s.step === step
@@ -111,7 +121,7 @@ export function HotelSetupPage() {
         {step === 1 && <DetailsCard hotel={hotel} canToggle={false} wizard />}
         {step === 2 && <RoomTypesCard hotel={hotel} mode="types" />}
         {step === 3 && (oneUnitPerType
-          ? <Card className="p-6 text-sm text-muted">Demo mode keeps one room per room type, so the room types you added are the rooms. Carry on to prices.</Card>
+          ? <Card className="p-6 text-sm text-muted">{shortlet ? 'In demo mode each unit is added on the step before. Carry on to prices.' : 'Demo mode keeps one room per room type, so the room types you added are the rooms. Carry on to prices.'}</Card>
           : <RoomTypesCard hotel={hotel} mode="rooms" />)}
         {step === 4 && <>
           <PricesCard hotel={hotel} />
@@ -138,9 +148,10 @@ export function HotelSetupPage() {
 function SampleDataPanel({ hotel, samples, canEdit }: { hotel: ContentHotelDetail; samples: SampleCounts; canEdit: boolean }) {
   const resolve = useResolveSamples()
   const [confirm, setConfirm] = useState(false)
+  const w = wordsFor(hotel.propertyType)
   const left = [
-    samples.roomTypes && `${samples.roomTypes} room type${samples.roomTypes === 1 ? '' : 's'}`,
-    samples.rooms && samples.rooms !== samples.roomTypes && `${samples.rooms} room${samples.rooms === 1 ? '' : 's'}`,
+    samples.roomTypes && `${samples.roomTypes} ${samples.roomTypes === 1 ? w.type : w.types}`,
+    samples.rooms && samples.rooms !== samples.roomTypes && `${samples.rooms} ${samples.rooms === 1 ? w.room : w.rooms}`,
     samples.services && `${samples.services} extra${samples.services === 1 ? '' : 's'}`,
     samples.policy && 'the cancellation policy',
   ].filter(Boolean) as string[]
@@ -149,7 +160,7 @@ function SampleDataPanel({ hotel, samples, canEdit }: { hotel: ContentHotelDetai
     onSuccess: () => {
       setConfirm(false)
       toast.success(action === 'keep' ? 'The samples are now yours' : 'Sample data removed',
-        { description: action === 'keep' ? 'You can still change any of them.' : 'Add your own room types, rooms and extras in the steps.' })
+        { description: action === 'keep' ? 'You can still change any of them.' : `Add your own ${w.rooms} and extras in the steps.` })
     },
     onError: (err) => toast.fromError(err, 'Could not change the sample data'),
   })
@@ -183,9 +194,9 @@ function PricesCard({ hotel }: { hotel: ContentHotelDetail }) {
     <Card className="p-6">
       <h2 className="mb-4 flex items-center gap-2 text-base font-semibold text-strong"><CircleDollarSign className="size-4 text-primary" /> Nightly rates ({hotel.currency})</h2>
       {hotel.roomTypes.length === 0
-        ? <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Add a room type first (step 2).</p>
+        ? <p className="rounded-2xl bg-surface-2 px-4 py-6 text-center text-sm text-muted">Add {hotel.propertyType === 'shortlet' ? 'a unit' : 'a room type'} first (step 2).</p>
         : <ul className="divide-y divide-border rounded-2xl border border-border">{hotel.roomTypes.map((t) => <PriceRow key={t.id} type={t} currency={hotel.currency} />)}</ul>}
-      <p className="mt-3 text-xs text-subtle">Per room, per night, before child fees and tax. Guests see the total before they book.</p>
+      <p className="mt-3 text-xs text-subtle">Per {hotel.propertyType === 'shortlet' ? 'unit' : 'room'}, per night, before child fees and tax. Guests see the total before they book.</p>
     </Card>
   )
 }
@@ -219,8 +230,8 @@ function ReviewStep({ hotel, problems, canEdit, onGo }: { hotel: ContentHotelDet
   return (
     <Card className="space-y-5 p-6">
       <dl className="grid gap-3 text-sm sm:grid-cols-3">
-        <div className="rounded-2xl bg-surface-2 p-4"><dt className="text-xs text-subtle">Room types</dt><dd className="text-xl font-bold text-strong">{hotel.roomTypes.length}</dd></div>
-        <div className="rounded-2xl bg-surface-2 p-4"><dt className="text-xs text-subtle">Rooms</dt><dd className="text-xl font-bold text-strong">{units}</dd></div>
+        <div className="rounded-2xl bg-surface-2 p-4"><dt className="text-xs text-subtle">{wordsFor(hotel.propertyType).Types}</dt><dd className="text-xl font-bold text-strong">{hotel.roomTypes.length}</dd></div>
+        <div className="rounded-2xl bg-surface-2 p-4"><dt className="text-xs text-subtle">{wordsFor(hotel.propertyType).Rooms}</dt><dd className="text-xl font-bold text-strong">{units}</dd></div>
         <div className="rounded-2xl bg-surface-2 p-4"><dt className="text-xs text-subtle">Check-in · check-out</dt><dd className="text-xl font-bold text-strong">{hotel.settings?.checkInTime ?? '—'} · {hotel.settings?.checkOutTime ?? '—'}</dd></div>
       </dl>
 

@@ -55,4 +55,9 @@ export const DEMO_STAFF = {
   email: envStr('VITE_DEMO_ADMIN_EMAIL') ?? 'admin@roomsville.test',
   password: envStr('VITE_DEMO_ADMIN_PASSWORD') ?? (builtIn ? 'roomsville-admin' : ''),
 }
+/** Demo mode's shortlet host: a sample organization on the Business plan (lib/content-api.ts holds its two properties). */
+export const DEMO_HOST = {
+  email: 'host@roomsville.test', name: 'Demo Host', hotelIds: ['h-haven', 'h-ikeja'],
+  organization: { id: 'org-demo-stays', name: 'Haven Stays', subscription: 'active' as const, plan: 'business' as const, trialEndsAt: null, paidUntil: null },
+}
 export const showDemoLogin = builtIn || !isSupabaseConfigured || (envStr('VITE_DEMO_LOGIN') === 'true' && !!DEMO_STAFF.password && !!DEMO_GUEST.password)

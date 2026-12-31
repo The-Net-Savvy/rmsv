@@ -1,11 +1,12 @@
 import { Link } from '@tanstack/react-router'
-import { BedDouble, Check, MapPin, Maximize2, Plus, Rows3, Star, Users } from 'lucide-react'
+import { BedDouble, Check, DoorOpen, MapPin, Maximize2, Plus, Rows3, Star, Users } from 'lucide-react'
 import { Img, Modal } from '../ui'
 import { ImageSlider } from '../shared'
 import { useCompare } from '../../lib/compare'
 import { site } from '../../lib/tenant'
 import type { StaySearch } from '../../lib/search'
 import type { PublicRoomType, Stay } from '../../lib/types'
+import { layoutLabel } from '../../lib/property-types'
 import { cn, money, nightsBetween } from '../../lib/utils'
 
 export const sleeps = (t: Pick<PublicRoomType, 'maxAdults' | 'maxChildren'>) =>
@@ -77,6 +78,7 @@ export function RoomTypeCard({ type, currency, stay, search, onQuickLook, city }
         </div>
         <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-muted">
           <span className="inline-flex items-center gap-1.5"><Users className="size-4" /> {sleeps(type)}</span>
+          {layoutLabel(type) && <span className="inline-flex items-center gap-1.5"><DoorOpen className="size-4" /> {layoutLabel(type)}</span>}
           {type.beds && <span className="inline-flex items-center gap-1.5"><BedDouble className="size-4" /> {type.beds}</span>}
           {type.sizeSqm && <span className="inline-flex items-center gap-1.5"><Maximize2 className="size-4" /> {type.sizeSqm} m²</span>}
         </p>
@@ -110,6 +112,7 @@ export function RoomDetailModal({ type, currency, stay, search, onClose }: { typ
           {type.description && <p className="text-sm leading-relaxed text-muted">{type.description}</p>}
           <ul className="grid grid-cols-2 gap-2 text-sm text-text">
             <li className="flex items-center gap-2"><Users className="size-4 text-primary" /> {sleeps(type)}</li>
+            {layoutLabel(type) && <li className="flex items-center gap-2"><DoorOpen className="size-4 text-primary" /> {layoutLabel(type)}</li>}
             {type.beds && <li className="flex items-center gap-2"><BedDouble className="size-4 text-primary" /> {type.beds}</li>}
             {type.sizeSqm && <li className="flex items-center gap-2"><Maximize2 className="size-4 text-primary" /> {type.sizeSqm} m²</li>}
             {type.amenities.map((a) => <li key={a.code} className="flex items-center gap-2"><Check className="size-4 text-success" /> {a.name}</li>)}

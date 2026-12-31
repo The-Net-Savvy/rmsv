@@ -5,7 +5,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { queryOptions, useMutation, useQueryClient, useSuspenseQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
-import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Hourglass, PhoneCall, Search, UsersRound } from 'lucide-react'
+import { BadgeCheck, Building2, CalendarCheck, CirclePause, CirclePlay, Clock, ExternalLink, Globe, Hourglass, PhoneCall, Search, UsersRound } from 'lucide-react'
 import { Button, Card, Field, Input, Modal, Textarea } from '../../components/ui'
 import { PageBanner, BannerStats } from '../../components/PageBanner'
 import { RegisterHotelCard } from '../../components/admin/RegisterHotelCard'
@@ -18,7 +18,9 @@ import { hrefOn, site } from '../../lib/tenant'
 import { IMG } from '../../lib/seed'
 import { toast } from '../../lib/toast'
 import type { DemoRequest, PlanName, PlatformOrganization, PlatformProperty, PropertyStatus } from '../../lib/types'
-import { GRACE_DAYS, PLANS } from '../../lib/plans'
+import { GRACE_DAYS, PLAN_NAME, plansFor } from '../../lib/plans'
+import { typeLabel } from '../../lib/property-types'
+import { content } from '../../lib/content-api'
 import { cn } from '../../lib/utils'
 
 export const platformQuery = () => queryOptions({ queryKey: ['platform'], queryFn: () => platformApi.overview() })
@@ -64,7 +66,7 @@ export function PlatformPage() {
         image={IMG.resort}
         chip={t.awaitingReview === 0 ? 'Nothing is waiting for review' : t.awaitingReview === 1 ? '1 property is waiting for you' : `${t.awaitingReview} properties are waiting for you`}
         eyebrow="Platform"
-        title="Every hotel on Roomsville,"
+        title="Every property on Roomsville,"
         accent="in one place."
         subtitle="Approve properties their owners have submitted, suspend one that breaks the rules, and bring it back when it's sorted. Owners are told each time."
         aside={<BannerStats items={[
@@ -79,7 +81,7 @@ export function PlatformPage() {
         <Tile icon={BadgeCheck} label="Live properties" value={t.active} hint={`of ${t.properties} in all`} />
         <Tile icon={Building2} label="Organizations" value={t.organizations} hint={`${t.newOrganizations30d} new in the last 30 days`} />
         <Tile icon={CalendarCheck} label="Bookings" value={t.bookings30d} hint="confirmed, last 30 days" />
-        <Tile icon={UsersRound} label="Hotel staff" value={t.staff} hint="across organizations" />
+        <Tile icon={UsersRound} label="Staff" value={t.staff} hint="across organizations" />
         <Tile icon={Hourglass} label="On free trial" value={t.onTrial} hint={`${t.trialEnded} trial${t.trialEnded === 1 ? '' : 's'} ended, not subscribed`} />
       </dl>
 
@@ -228,7 +230,7 @@ function OrganizationCard({ org }: { org: PlatformOrganization & { total: number
             {org.isDefault && <ToneBadge tone="neutral" dot={false}>Original</ToneBadge>}
           </h2>
           <p className="mt-0.5 text-sm text-muted">
-            {org.owner ? <>Owner: {org.owner.name ? `${org.owner.name} · ` : ''}{org.owner.email}</> : unowned(org) ? 'No owner yet: hand it over under Register a hotel' : 'No owner on record'}
+            {org.owner ? <>Owner: {org.owner.name ? `${org.owner.name} · ` : ''}{org.owner.email}</> : unowned(org) ? 'No owner yet: hand it over under Register a property' : 'No owner on record'}
           </p>
           {!org.isDefault && <SubscriptionBar org={org} />}
         </div>
@@ -250,7 +252,11 @@ const unowned = (o: PlatformOrganization) => o.subscription === 'trial' && !o.tr
 /** Stage 18.10: the organization's trial or plan, and the super admin's two moves (mark subscribed, extend the trial). */
 function SubscriptionBar({ org }: { org: PlatformOrganization }) {
   const qc = useQueryClient()
-  const [plan, setPlan] = useState<PlanName>(org.plan ?? 'starter')
+  // Shortlet plans are for organizations with nothing but shortlets (Postgres refuses the rest).
+  const { data } = useSuspenseQuery(platformQuery())
+  const all = data.organizations.find((o) => o.id === org.id)?.properties ?? []
+  const shortlet = all.length > 0 && all.every((p) => p.propertyType === 'shortlet')
+  const [plan, setPlan] = useState<PlanName>(org.plan ?? (shortlet ? 'business' : 'starter'))
   const change = useMutation({
     mutationFn: (v: { action: 'activate'; plan: PlanName } | { action: 'extend'; days: number }) => platformApi.setSubscription(org.id, v),
     onSuccess: (r) => {
@@ -260,7 +266,7 @@ function SubscriptionBar({ org }: { org: PlatformOrganization }) {
     },
     onError: (err) => toast.fromError(err, `Could not change ${org.name}'s subscription`),
   })
-  const planName = PLANS.find((p) => p.id === org.plan)?.name
+  const planName = org.plan ? PLAN_NAME[org.plan] : undefined
   const ends = org.trialEndsAt ? Date.parse(org.trialEndsAt) : null
   let badge: { tone: StatusTone; text: string }
   const paid = org.paidUntil ? Date.parse(org.paidUntil) : null
@@ -280,7 +286,7 @@ function SubscriptionBar({ org }: { org: PlatformOrganization }) {
           <label className="sr-only" htmlFor={`plan-${org.id}`}>Plan for {org.name}</label>
           <select id={`plan-${org.id}`} value={plan} onChange={(e) => setPlan(e.target.value as PlanName)}
             className="h-9 rounded-xl border border-border bg-surface px-3 text-sm text-text focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus">
-            {PLANS.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            {plansFor(shortlet ? 'shortlet' : 'hotel').map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
           </select>
           <Button size="sm" loading={change.isPending && change.variables?.action === 'activate'} disabled={change.isPending}
             onClick={() => change.mutate({ action: 'activate', plan })}>Mark subscribed</Button>
@@ -300,7 +306,7 @@ const STATUS: Record<PropertyStatus, { tone: StatusTone; label: string }> = {
 
 function PropertyRow({ p }: { p: PlatformProperty }) {
   const qc = useQueryClient()
-  const [dialog, setDialog] = useState<'approve' | 'suspend' | 'reactivate' | null>(null)
+  const [dialog, setDialog] = useState<'approve' | 'suspend' | 'reactivate' | 'domain' | null>(null)
   const [reason, setReason] = useState('')
   const move = useMutation({
     mutationFn: (v: { status: 'active' | 'suspended'; reason?: string }) => platformApi.setPropertyStatus(p.id, v.status, v.reason),
@@ -313,6 +319,16 @@ function PropertyRow({ p }: { p: PlatformProperty }) {
       void qc.invalidateQueries({ queryKey: ['hotels'] })
     },
     onError: (err) => toast.fromError(err, `Could not change ${p.name}`),
+  })
+  const connect = useMutation({
+    mutationFn: () => content.connectDomain(p.id),
+    onSuccess: (d) => {
+      toast.success(`${d.domain} now opens ${p.name}`, { description: 'Its owners have been told.' })
+      setDialog(null)
+      void qc.invalidateQueries({ queryKey: ['platform'] })
+      void qc.invalidateQueries({ queryKey: ['hotels'] })
+    },
+    onError: (err) => toast.fromError(err, 'Could not connect the domain'),
   })
   const s = STATUS[p.status]
   const label = awaiting(p) ? 'Awaiting review' : p.status === 'pending' ? 'Being set up' : s.label
@@ -329,6 +345,7 @@ function PropertyRow({ p }: { p: PlatformProperty }) {
         <div className="flex flex-wrap items-center gap-2">
           <Link to="/dashboard/hotels/$hotelId" params={{ hotelId: p.id }} className="truncate font-semibold text-strong hover:text-primary">{p.name}</Link>
           <ToneBadge tone={awaiting(p) ? 'info' : s.tone}>{label}</ToneBadge>
+          {(p.propertyType ?? 'hotel') !== 'hotel' && <ToneBadge tone="neutral" dot={false}>{typeLabel(p.propertyType)}</ToneBadge>}
         </div>
         <p className="mt-0.5 text-sm text-muted">
           {p.city}, {p.country} ·{' '}
@@ -337,6 +354,13 @@ function PropertyRow({ p }: { p: PlatformProperty }) {
           </a>
         </p>
         {why && <p className="mt-1 text-xs text-danger">Reason: {why}</p>}
+        {p.customDomain && (
+          <p className="mt-1.5 flex flex-wrap items-center gap-2 text-xs text-muted">
+            <Globe className="size-3.5 text-primary" />
+            {p.customDomain.status === 'connected' ? <>Own domain: <strong className="text-text">{p.customDomain.domain}</strong></>
+              : <>Wants the domain <strong className="text-text">{p.customDomain.domain}</strong> <button type="button" onClick={() => setDialog('domain')} className="font-semibold text-primary hover:underline">Connect it</button></>}
+          </p>
+        )}
         {p.status === 'pending' && (
           <p className="mt-1 text-xs text-subtle">
             {p.submittedAt ? `Submitted ${date(p.submittedAt)}` : 'Not submitted yet: its team is still setting it up'}
@@ -345,7 +369,7 @@ function PropertyRow({ p }: { p: PlatformProperty }) {
         )}
       </div>
       <dl className="grid grid-cols-3 gap-2 text-sm">
-        <Stat label="Rooms" value={p.rooms} />
+        <Stat label={p.propertyType === 'shortlet' ? 'Units' : 'Rooms'} value={p.rooms} />
         <Stat label="Bookings 30d" value={p.bookings30d} />
         <Stat label="Upcoming" value={p.upcoming} />
       </dl>
@@ -369,6 +393,20 @@ function PropertyRow({ p }: { p: PlatformProperty }) {
         text={dialog === 'reactivate' ? 'Guests can find and book it again straight away. Its owners are told.'
           : 'It goes live at once: guests can find it on its own address and book it. Its owners are told. You can suspend it later if needed.'}
         onConfirm={() => move.mutate({ status: 'active' })} onClose={() => setDialog(null)} />
+      <Modal open={dialog === 'domain'} onClose={() => setDialog(null)} title={`Connect ${p.customDomain?.domain}?`}>
+        <div className="space-y-4 text-sm text-muted">
+          <p>Do these first; the button below only switches it on in Roomsville:</p>
+          <ol className="list-decimal space-y-2 pl-5">
+            <li>In Vercel, open the project, then Settings → Domains, and add <strong className="text-text">{p.customDomain?.domain}</strong> (and its www. form).</li>
+            <li>Send the owner the DNS records Vercel shows, and wait until Vercel says the domain is valid.</li>
+            <li>In Supabase, under Authentication → URL Configuration, add <strong className="break-all text-text">https://{p.customDomain?.domain}/**</strong> to the redirect addresses, so guests can sign in there.</li>
+          </ol>
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="outline" onClick={() => setDialog(null)}>Not yet</Button>
+            <Button loading={connect.isPending} onClick={() => connect.mutate()}>It's ready: switch it on</Button>
+          </div>
+        </div>
+      </Modal>
       <Modal open={dialog === 'suspend'} onClose={() => setDialog(null)} title={`Suspend ${p.name}?`}>
         <form onSubmit={suspend} className="space-y-4">
           <p className="text-sm leading-relaxed text-muted">

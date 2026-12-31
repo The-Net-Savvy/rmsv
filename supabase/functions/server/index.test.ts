@@ -256,7 +256,7 @@ Deno.test('pay now validates the request, and says so when Paystack is not set u
   Deno.env.delete('PAYSTACK_ALLOW_UNVERIFIED_DEV')
   const res = await post(good)
   assertEquals(res.status, 503)
-  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the hotel.' })
+  assertEquals(await res.json(), { error: 'Online payment is not set up on this server (PAYSTACK_SECRET_KEY is missing). Choose Pay at the property.' })
 })
 
 Deno.test('payment verify validates the reference and the outcome', async () => {
@@ -333,8 +333,8 @@ Deno.test('emails: Resend with a key, logged without; templates name the booking
   if (!ok.text.includes('₦555,000.00') || !ok.text.includes('RV-1A2B3C4D, RV-5E6F7A8B')) throw new Error(`amount/refs: ${ok.text}`)
   if (ok.html.includes('<script>') || !ok.html.includes('&lt;script&gt;')) throw new Error('html is escaped')
   const gone = renderEmail('booking_cancelled', booking, { cancelled_by: 'staff' })
-  if (!gone.subject.startsWith('Booking cancelled: RV-1A2B3C4D') || !gone.text.includes('by the hotel')) throw new Error(gone.text)
-  // Reserve now, pay at the hotel: received, not confirmed in time, and the hotel's own email.
+  if (!gone.subject.startsWith('Booking cancelled: RV-1A2B3C4D') || !gone.text.includes('by the property')) throw new Error(gone.text)
+  // Reserve now, pay at the property: received, not confirmed in time, and the hotel's own email.
   const waiting = { ...booking, status: 'pending', payment_status: 'unpaid', payment_method: 'pay_at_hotel', hotel: { ...booking.hotel, phone: '+234 1 000 0000' },
     guest: { name: 'Ann', phone: '0803 123 4567' }, confirm_by: new Date(Date.now() + 2 * 3_600_000).toISOString() }
   const got = renderEmail('booking_received', waiting, {}, 'https://rooms.test')
@@ -815,4 +815,23 @@ Deno.test('calendar sync: endpoints need staff, and a made-up link is a 404', as
   assertEquals((await req(`/admin/rooms/${id}/calendar-sync`)).status, 401)
   assertEquals((await req(`/admin/rooms/${id}/calendar-feeds`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })).status, 401)
   assertEquals((await req('/calendar/nope.ics')).status, 404)
+})
+
+Deno.test('own domains: only a plain https origin is looked up', async () => {
+  const { originDomain } = await import('./index.ts')
+  assertEquals(originDomain('https://www.lekkistays.com'), 'www.lekkistays.com')
+  assertEquals(originDomain('http://lekkistays.com'), null, 'http')
+  assertEquals(originDomain('https://lekkistays.com:8443'), null, 'a port')
+  assertEquals(originDomain('https://lekkistays.com/x'), null, 'a path')
+  assertEquals(originDomain('null'), null)
+})
+
+Deno.test('property types and plans are checked before anything is asked of Postgres', async () => {
+  const signup = await app.request('/server/signup/owner', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
+    email: 'a@b.test', password: 'long-enough-1', fullName: 'A', propertyName: 'B', slug: 'b-stays', city: 'Lagos', country: 'Nigeria', propertyType: 'castle' }) })
+  assertEquals(signup.status, 400)
+  const list = await app.request('/server/hotels?type=castle')
+  assertEquals(list.status, 400)
+  const domain = await app.request('/server/site-by-domain/' + encodeURIComponent('bad domain'))
+  assertEquals(domain.status, 404)
 })

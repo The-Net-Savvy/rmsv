@@ -84,9 +84,9 @@ export function ContactForm({ title, text }: { title?: string; text?: string }) 
           </Select>
         </Field>
         {(form.topic === 'hotel' || form.topic === 'booking') && (
-          <Field label="Hotel (optional)" hint={hotels.isError ? 'The hotel list could not be loaded; mention the hotel in your message.' : undefined}>
+          <Field label="Property (optional)" hint={hotels.isError ? 'The property list could not be loaded; mention the property in your message.' : undefined}>
             <Select value={form.hotelId} onChange={(e) => set('hotelId', e.target.value)} disabled={!hotels.data}>
-              <option value="">{hotels.isPending ? 'Loading hotels…' : 'Not about one hotel'}</option>
+              <option value="">{hotels.isPending ? 'Loading properties…' : 'Not about one property'}</option>
               {hotels.data?.items.map((h) => <option key={h.id} value={h.id}>{h.name}</option>)}
             </Select>
           </Field>

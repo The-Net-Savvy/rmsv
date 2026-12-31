@@ -12,6 +12,7 @@ import { logDemoEmail } from './hold'
 import { ApiRequestError, fetchAPI } from './http'
 import { isSupabaseConfigured } from './supabase'
 
+import type { PropertyType } from './types'
 import { RESERVED_SLUGS } from './tenant'
 export { RESERVED_SLUGS }
 
@@ -55,6 +56,7 @@ export interface OwnerSignupInput {
   country: string
   phone: string
   currency: string
+  propertyType: PropertyType
 }
 
 /** The form's own checks, so the owner hears about a problem before anything is sent. */
@@ -83,7 +85,7 @@ export async function signUpOwner(f: OwnerSignupInput): Promise<OwnerSignupResul
   const body = {
     email: f.email.trim(), password: f.password, fullName: f.fullName.trim(), organizationName: f.organizationName.trim() || null,
     propertyName: f.propertyName.trim(), slug: f.slug, city: f.city.trim(), country: f.country.trim(),
-    phone: f.phone.trim() || null, currency: f.currency,
+    phone: f.phone.trim() || null, currency: f.currency, propertyType: f.propertyType,
   }
   if (isSupabaseConfigured) {
     try {
@@ -94,10 +96,10 @@ export async function signUpOwner(f: OwnerSignupInput): Promise<OwnerSignupResul
     }
   }
   await latency(null)
-  if (readDemoSettings().ownerSignup === 'off') throw new ApiRequestError(403, 'Hotel sign-ups are closed on this site')
+  if (readDemoSettings().ownerSignup === 'off') throw new ApiRequestError(403, 'Sign-ups are closed on this site')
   if (demoCatalog().hotels.some((h) => h.slug === body.slug)) throw new ApiRequestError(409, 'That address is already taken: choose another')
   const organizationId = demoRecordOrganization({ name: body.organizationName ?? body.propertyName, ownerName: body.fullName, ownerEmail: body.email })
-  demoAddPendingHotel({ name: body.propertyName, slug: body.slug, city: body.city, country: body.country, currency: body.currency, organizationId })
+  demoAddPendingHotel({ name: body.propertyName, slug: body.slug, city: body.city, country: body.country, currency: body.currency, propertyType: body.propertyType, organizationId })
   logDemoEmail(body.email, 'Confirm your email to finish signing up', [
     `Hi ${body.fullName},`, '',
     `Thanks for signing up ${body.propertyName} (${body.organizationName ?? body.propertyName}).`,

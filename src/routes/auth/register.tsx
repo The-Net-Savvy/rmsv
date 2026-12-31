@@ -56,7 +56,7 @@ export function RegisterPage() {
     <AuthShell
       wide
       title="Create your account"
-      subtitle="Book faster, keep track of your stays and save hotels you love."
+      subtitle="Book faster, keep track of your stays and save places you love."
       footer={<p>Already have an account? <Link to="/login" search={{ redirect }} className="font-semibold text-primary hover:underline">Sign in</Link></p>}
     >
       <form onSubmit={submit} className="space-y-4" noValidate>

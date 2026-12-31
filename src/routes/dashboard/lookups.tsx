@@ -23,7 +23,7 @@ export function LookupsPage() {
       <header>
         <h1 className="text-2xl font-bold tracking-tight text-strong sm:text-3xl">Reference data</h1>
         <p className="mt-1 text-sm text-muted">
-          The lists every hotel picks from. {canEdit ? 'Inactive items stay on old records but are hidden from new choices.' : 'Only the main admin can change these lists.'}
+          The lists every property picks from. {canEdit ? 'Inactive items stay on old records but are hidden from new choices.' : 'Only the main admin can change these lists.'}
         </p>
       </header>
       <div className="flex flex-wrap gap-2" role="tablist">
@@ -101,7 +101,7 @@ function LookupListCard({ code, canEdit }: { code: string; canEdit: boolean }) {
       {create.error && <div className="mt-3"><ErrorNote>{create.error.message}</ErrorNote></div>}
       {editing && <RenameModal item={editing} onClose={() => setEditing(null)} />}
       <ConfirmModal open={!!deleting} title={`Delete "${deleting?.label ?? ''}"?`} loading={remove.isPending}
-        message="Hotels can no longer choose it. To keep it on existing records, switch it off instead."
+        message="Properties can no longer choose it. To keep it on existing records, switch it off instead."
         onClose={() => setDeleting(null)}
         onConfirm={() => deleting && remove.mutate(deleting.id, {
           onSuccess: () => { toast.success(`Deleted "${deleting.label}"`); setDeleting(null) },
@@ -133,7 +133,7 @@ function RenameModal({ item, onClose }: { item: LookupItem; onClose: () => void 
   )
 }
 
-const SCOPE_LABEL: Record<Amenity['scope'], string> = { hotel: 'Hotel', room: 'Room', both: 'Hotel and room' }
+const SCOPE_LABEL: Record<Amenity['scope'], string> = { hotel: 'Property', room: 'Room', both: 'Property and room' }
 
 function AmenitiesCard({ canEdit }: { canEdit: boolean }) {
   const { data: amenities } = useSuspenseQuery(amenitiesQuery())
@@ -165,7 +165,7 @@ function AmenitiesCard({ canEdit }: { canEdit: boolean }) {
       </ul>
       {editing && <AmenityModal amenity={editing === 'new' ? null : editing} onClose={() => setEditing(null)} />}
       <ConfirmModal open={!!deleting} title={`Delete ${deleting?.name ?? 'amenity'}?`} loading={remove.isPending}
-        message="It is also removed from every hotel and room type that lists it."
+        message="It is also removed from every property and room type that lists it."
         onClose={() => setDeleting(null)}
         onConfirm={() => deleting && remove.mutate(deleting.id, {
           onSuccess: () => { toast.success(`${deleting.name} deleted`); setDeleting(null) },

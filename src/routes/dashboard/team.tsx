@@ -6,6 +6,10 @@ import { ToneBadge, type StatusTone } from '../../components/shared'
 import { Avatar, Button, Card, ConfirmModal, ErrorNote, Field, IconButton, Input, Modal, Select, Skeleton } from '../../components/ui'
 import { hotelsQuery } from '../../lib/content-queries'
 import { IMG } from '../../lib/seed'
+import { Link } from '@tanstack/react-router'
+import { useStaffAuth } from '../../lib/auth'
+import { useStaffPermissions } from '../../lib/permissions'
+import { PLAN_LIMITS, PLAN_NAME } from '../../lib/plans'
 import { roleOf, TEAM_ROLE_LABEL } from '../../lib/team-api'
 import { teamQuery, useAddStaff, useRemoveStaff, useResendInvite, useUpdateStaff } from '../../lib/team-queries'
 import { toast } from '../../lib/toast'
@@ -22,7 +26,25 @@ const ROLE_HELP: Record<TeamRole, string> = {
 }
 const ROLE_TONE: Record<TeamRole, StatusTone> = { main_admin: 'accent', owner: 'success', manager: 'info', front_desk: 'neutral', website: 'warning' }
 
+/** A shortlet's "front desk" is a host: same login, plainer word. */
+const roleLabel = (r: TeamRole, shortlet: boolean) => (r === 'front_desk' && shortlet ? 'Host' : TEAM_ROLE_LABEL[r])
+
+/** "Business covers 3 people besides you", for plans with a team limit. */
+function TeamLimit() {
+  const org = useStaffAuth().user?.organizations?.find((o) => o.role === 'owner')
+  const plan = org?.subscription !== 'trial' && org?.plan && org.plan !== 'enterprise' ? org.plan : null
+  const team = plan ? PLAN_LIMITS[plan].team : undefined
+  if (!plan || team === undefined) return null
+  return (
+    <p className="mt-3 px-1 text-sm text-muted">
+      {team === 0 ? `${PLAN_NAME[plan]} is for one person.` : `${PLAN_NAME[plan]} covers ${team} team members besides you.`}{' '}
+      <Link to="/dashboard/billing" className="font-semibold text-primary hover:underline">See plans</Link>
+    </p>
+  )
+}
+
 export function TeamPage() {
+  const { shortlet } = useStaffPermissions()
   const { data, error, isPending } = useQuery(teamQuery())
   const { data: hotels = [] } = useQuery(hotelsQuery())
   const [adding, setAdding] = useState(false)
@@ -53,12 +75,12 @@ export function TeamPage() {
         eyebrow="Team"
         title="Who does what,"
         accent="where."
-        subtitle="Owners run the team. Managers run their properties. Front desk handles bookings and payments. Website managers edit the website. The database enforces each role, not just this page."
+        subtitle={`Owners run the team. Managers run their properties. ${shortlet ? 'Hosts handle' : 'Front desk handles'} bookings and payments. Website managers edit the website. The database enforces each role, not just this page.`}
         aside={<BannerStats items={[
           { label: 'Staff', value: data ? items.length : '–' },
           { label: 'Owners', value: data ? count('owner') : '–' },
           { label: 'Managers', value: data ? count('manager') : '–' },
-          { label: 'Front desk', value: data ? count('front_desk') : '–' },
+          { label: shortlet ? 'Hosts' : 'Front desk', value: data ? count('front_desk') : '–' },
         ]} />}
         overlap
       />
@@ -66,6 +88,7 @@ export function TeamPage() {
         <p className="px-3 text-sm text-muted">{canEdit ? 'Invite someone by email: they choose their own password.' : 'Only an owner can change the team.'}</p>
         {canEdit && <Button onClick={() => setAdding(true)}><UserPlus className="size-4" /> Add staff</Button>}
       </BannerBar>
+      <TeamLimit />
 
       <div className="mt-6 space-y-3">
         {error ? <ErrorNote>{error.message}</ErrorNote>
@@ -82,7 +105,7 @@ export function TeamPage() {
                   <div className="flex flex-wrap items-center gap-2">
                     <p className="font-semibold text-strong">{s.fullName || s.email}</p>
                     {s.isMe && <span className="rounded-md bg-surface-3 px-1.5 text-xs text-muted">You</span>}
-                    <ToneBadge tone={ROLE_TONE[role]}>{TEAM_ROLE_LABEL[role]}</ToneBadge>
+                    <ToneBadge tone={ROLE_TONE[role]}>{roleLabel(role, shortlet)}</ToneBadge>
                     {s.role === 'main_admin' && s.memberships.some((m) => m.role === 'owner') && <ToneBadge tone="success">Owner</ToneBadge>}
                     {s.invitePending && <ToneBadge tone="warning">Invite sent</ToneBadge>}
                   </div>
@@ -139,6 +162,7 @@ function StaffModal({ open, onClose, member, hotels, team }: { open: boolean; on
 }
 
 function StaffForm({ member, hotels, team, onDone }: { member: StaffMember | null; hotels: HotelOption[]; team: Team; onDone: () => void }) {
+  const { shortlet } = useStaffPermissions()
   const current = member?.memberships[0]
   const [email, setEmail] = useState(member?.email ?? '')
   const [fullName, setFullName] = useState(member?.fullName ?? '')
@@ -180,7 +204,7 @@ function StaffForm({ member, hotels, team, onDone }: { member: StaffMember | nul
     <form onSubmit={submit} className="space-y-4">
       {!member && (
         <Field label="Work email" hint="New emails get an invite. A guest account can't be made staff.">
-          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@hotel.com" autoFocus />
+          <Input type="email" required value={email} onChange={(e) => setEmail(e.target.value)} placeholder="name@example.com" autoFocus />
         </Field>
       )}
       <Field label="Name">
@@ -188,7 +212,7 @@ function StaffForm({ member, hotels, team, onDone }: { member: StaffMember | nul
       </Field>
       <Field label="Role" hint={lockRole ? "You can't change your own role: ask another owner." : ROLE_HELP[role]}>
         <Select value={role} disabled={lockRole} onChange={(e) => setRole(e.target.value as TeamRole)}>
-          {roles.map((r) => <option key={r} value={r}>{TEAM_ROLE_LABEL[r]}</option>)}
+          {roles.map((r) => <option key={r} value={r}>{roleLabel(r, shortlet)}</option>)}
         </Select>
       </Field>
       {inOrg && team.organizations.length > 1 && !member && (

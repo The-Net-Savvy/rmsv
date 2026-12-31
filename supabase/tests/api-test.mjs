@@ -805,10 +805,10 @@ r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token
 check('staff can switch online payment off for a hotel', r.status === 200 && r.json.acceptOnlinePayment === false, show(r))
 r = await call('/holds', { method: 'POST', json: holdBody(330, 331, 1, 'apitest-pay-2') })
 const ph2 = r.json
-check('… then its holds offer pay at the hotel only', ph2.paymentOptions?.online === false && ph2.paymentOptions?.payAtHotel === true, show(r))
+check('… then its holds offer pay at the property only', ph2.paymentOptions?.online === false && ph2.paymentOptions?.payAtHotel === true, show(r))
 if (payMode) {
   r = await call(`/holds/${ph2.holdGroup}/payments`, { method: 'POST', json: { clientId: 'apitest-pay-2', guest: guestBody } })
-  check('… and Pay now → 409 saying to pay at the hotel', isErr(r, 409, /Pay at the hotel/), show(r))
+  check('… and Pay now → 409 saying to pay at the property', isErr(r, 409, /Pay at the property/), show(r))
 }
 r = await call(`/admin/hotels/${ph.hotel.id}/settings`, { method: 'PATCH', token: adminToken, json: { acceptOnlinePayment: false, acceptPayAtHotel: false } })
 check('a hotel must keep one way to pay → 400', isErr(r, 400, /at least one way to pay/), show(r))
@@ -1291,7 +1291,7 @@ check('PATCH /admin/guests for a guest without an account → 400 that says why'
   const unit14 = r.json
   check('POST /admin/room-types/:id/rooms adds a unit → 201', r.status === 201 && unit14.roomNumber === 'T-901' && unit14.floor === 9 && unit14.roomType.id === type14.id, show(r))
   r = await call(`/admin/room-types/${type14.id}/rooms`, { method: 'POST', token: adminToken, json: { roomNumber: 'T-901' } })
-  check('… a room number the hotel already has → 409', isErr(r, 409, /already has a room T-901/), show(r))
+  check('… a room number the hotel already has → 409', isErr(r, 409, /already has T-901/), show(r))
   r = await call('/admin/bookings', { method: 'POST', token: adminToken, json: { ...body14, roomId: unit14.id } })
   check("a switched-off room type can't be booked at the desk → 409", isErr(r, 409, /switched off/), show(r))
 
@@ -2043,7 +2043,7 @@ if (SERVICE_KEY) {
       && r.json.memberships?.[0]?.role === 'front_desk' && r.json.memberships[0].organizationId === org18.id, show(r))
     const deskToken = await signIn(DESK18)
     r = await call('/me', { token: deskToken })
-    check('18.3 GET /me: front desk at the hotel', JSON.stringify(r.json.hotelRoles) === JSON.stringify([{ hotelId: hotel18.id, role: 'front_desk' }]), show(r))
+    check('18.3 GET /me: front desk at the property', JSON.stringify(r.json.hotelRoles) === JSON.stringify([{ hotelId: hotel18.id, role: 'front_desk' }]), show(r))
     r = await listAll('/admin/bookings/search', deskToken)
     check('18.3 front desk reads bookings', r.status === 200, show(r))
     r = await call(`/admin/hotels/${hotel18.id}`, { token: deskToken })
